@@ -10,6 +10,9 @@ jobs:
   build-release:
     runs-on: ubuntu-latest
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,8 +23,27 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Gradle
+      - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Resolve Gradle executable
+        id: gradle_cmd
+        run: |
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            echo "cmd=./gradlew" >> "$GITHUB_OUTPUT"
+          else
+            echo "gradlew missing in repo; falling back to installed gradle 9.3.1"
+            echo "cmd=gradle" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
 
       - name: Decode release keystore
         env:
@@ -34,7 +56,7 @@ jobs:
           printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "${GITHUB_WORKSPACE}/my-upload-key.jks"
 
       - name: Run pure-Kotlin trading engine tests
-        run: ./gradlew :core:engine:test --no-daemon
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :core:engine:test --no-daemon
 
       - name: Build signed release APK
         env:
@@ -44,7 +66,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
         run: |
           echo "Using release keystore alias: ${KEY_ALIAS:-upload}"
-          ./gradlew :app:assembleRelease --no-daemon
+          ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleRelease --no-daemon
 
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
