@@ -4,10 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -111,10 +109,6 @@ fun InteractiveCandlestickSuite(
         if (ema50Full.isEmpty()) emptyList() else ema50Full.subList(sliceRange.first, sliceRange.last + 1)
     }
 
-    val transformState = rememberTransformableState { zoomChange, _, _ ->
-        visibleCount = (visibleCount / zoomChange).toInt().coerceIn(20, min(120, max(20, candles.size)))
-    }
-
     val activeIdx = selectedIdx.takeIf { it in slice.indices } ?: (slice.lastIndex.coerceAtLeast(0))
     val activeCandle = slice.getOrNull(activeIdx)
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
@@ -160,10 +154,14 @@ fun InteractiveCandlestickSuite(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .transformable(state = transformState)
-                        .pointerInput(slice.size) {
-                            detectHorizontalDragGestures { _, dragAmount ->
-                                panOffset = (panOffset + dragAmount * 0.08f).coerceAtLeast(0f)
+                        .pointerInput(candles.size) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                if (zoom != 1f) {
+                                    visibleCount = (visibleCount / zoom).toInt().coerceIn(20, min(120, max(20, candles.size)))
+                                }
+                                if (pan.x != 0f) {
+                                    panOffset = (panOffset + pan.x * 0.08f).coerceAtLeast(0f)
+                                }
                             }
                         }
                         .pointerInput(slice.size) {

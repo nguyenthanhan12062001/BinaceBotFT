@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -33,11 +35,21 @@ class BotForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observerJob: Job? = null
     private lateinit var runtime: BotRuntimeManager
+    private var connectivityManager: ConnectivityManager? = null
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            runtime.onNetworkAvailable()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         runtime = (application as BotApplication).container.runtime
         ensureChannel()
+        connectivityManager = getSystemService(ConnectivityManager::class.java)
+        runCatching {
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -63,6 +75,7 @@ class BotForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
         observerJob?.cancel()
         scope.cancel()
         super.onDestroy()

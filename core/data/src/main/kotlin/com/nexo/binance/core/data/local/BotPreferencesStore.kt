@@ -9,6 +9,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.nexo.binance.core.model.AppLanguage
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.BotMode
+import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.StrategyId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -56,6 +57,9 @@ class BotPreferencesStore(private val context: Context) {
             maxDrawdownPct = prefs[KEY_MAX_DD]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.06"),
             maxConsecutiveLosses = prefs[KEY_MAX_LOSSES] ?: 3,
             paperBalance = prefs[KEY_PAPER_BALANCE]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("2000"),
+            entryOrderType = EntryOrderType.fromId(prefs[KEY_ENTRY_ORDER_TYPE] ?: EntryOrderType.MARKET.id),
+            partialTpEnabled = prefs[KEY_PARTIAL_TP] ?: false,
+            trailingStopEnabled = prefs[KEY_TRAILING_STOP] ?: false,
             biometricLockEnabled = prefs[KEY_BIOMETRIC] ?: false,
             liveConfirmed = prefs[KEY_LIVE_CONFIRMED] ?: false
         )
@@ -89,6 +93,9 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_MAX_DD] = config.maxDrawdownPct.toPlainString()
             p[KEY_MAX_LOSSES] = config.maxConsecutiveLosses
             p[KEY_PAPER_BALANCE] = config.paperBalance.toPlainString()
+            p[KEY_ENTRY_ORDER_TYPE] = config.entryOrderType.id
+            p[KEY_PARTIAL_TP] = config.partialTpEnabled
+            p[KEY_TRAILING_STOP] = config.trailingStopEnabled
             p[KEY_BIOMETRIC] = config.biometricLockEnabled
             p[KEY_LIVE_CONFIRMED] = config.liveConfirmed
         }
@@ -113,6 +120,9 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_MAX_DD = stringPreferencesKey("max_drawdown_pct")
         private val KEY_MAX_LOSSES = intPreferencesKey("max_consecutive_losses")
         private val KEY_PAPER_BALANCE = stringPreferencesKey("paper_balance")
+        private val KEY_ENTRY_ORDER_TYPE = stringPreferencesKey("entry_order_type")
+        private val KEY_PARTIAL_TP = booleanPreferencesKey("partial_tp_enabled")
+        private val KEY_TRAILING_STOP = booleanPreferencesKey("trailing_stop_enabled")
         private val KEY_BIOMETRIC = booleanPreferencesKey("biometric_lock")
         private val KEY_LIVE_CONFIRMED = booleanPreferencesKey("live_confirmed")
     }

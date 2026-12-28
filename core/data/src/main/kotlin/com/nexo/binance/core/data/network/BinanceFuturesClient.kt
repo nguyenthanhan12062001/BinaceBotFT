@@ -171,6 +171,24 @@ class BinanceFuturesClient(
         BigDecimal(JSONObject(raw).getString("price"))
     }
 
+    suspend fun fetchFundingRate(symbol: String): Double? = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = executePublic("/fapi/v1/premiumIndex", mapOf("symbol" to symbol))
+            JSONObject(raw).optString("lastFundingRate").takeIf { it.isNotBlank() }?.toDoubleOrNull()
+        }.getOrNull()
+    }
+
+    suspend fun fetchBookSpread(symbol: String): Double? = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = executePublic("/fapi/v1/ticker/bookTicker", mapOf("symbol" to symbol))
+            val obj = JSONObject(raw)
+            val bid = obj.optString("bidPrice").toDoubleOrNull() ?: return@runCatching null
+            val ask = obj.optString("askPrice").toDoubleOrNull() ?: return@runCatching null
+            val mid = (bid + ask) / 2.0
+            if (mid > 0.0 && ask >= bid) (ask - bid) / mid else null
+        }.getOrNull()
+    }
+
     override suspend fun equityBalance(): BigDecimal {
         val raw = executeSigned("GET", "/fapi/v2/account", emptyMap())
         val obj = JSONObject(raw)

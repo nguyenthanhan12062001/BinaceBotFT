@@ -32,6 +32,7 @@ data class DashboardUiState(
     val haltReason: String? = null,
     val latencyMs: Long = 0L,
     val timeOffsetMs: Long = 0L,
+    val wsConnected: Boolean = false,
     val openRiskPctUsed: Double = 0.0,
     val marginPctUsed: Double = 0.0,
     val longCount: Int = 0,

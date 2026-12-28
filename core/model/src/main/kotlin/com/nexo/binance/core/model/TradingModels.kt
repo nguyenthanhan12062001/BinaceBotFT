@@ -12,6 +12,15 @@ enum class BotMode(val id: String) {
     }
 }
 
+enum class EntryOrderType(val id: String) {
+    MARKET("market"),
+    LIMIT_MAKER("limit_maker");
+
+    companion object {
+        fun fromId(id: String): EntryOrderType = entries.firstOrNull { it.id.equals(id, true) } ?: MARKET
+    }
+}
+
 enum class PositionSide(val id: String) {
     LONG("LONG"),
     SHORT("SHORT");
@@ -155,6 +164,13 @@ data class BotConfig(
     val maxCooldownMinutes: Int = 240,
     val paperBalance: BigDecimal = BigDecimal("2000"),
     val feeRate: BigDecimal = BigDecimal("0.0005"),
+    val makerFeeRate: BigDecimal = BigDecimal("0.0002"),
+    val entryOrderType: EntryOrderType = EntryOrderType.MARKET,
+    val partialTpEnabled: Boolean = false,
+    val trailingStopEnabled: Boolean = false,
+    val trailingAtrMult: Double = 1.5,
+    val maxFundingRateAbs: Double = 0.0005,
+    val maxSpreadPct: Double = 0.0008,
     val slippageRate: BigDecimal = BigDecimal("0.0001"),
     val maxMarginFraction: BigDecimal = BigDecimal("0.05"),
     val minSlPct: Double = 0.002,
@@ -206,7 +222,9 @@ data class TrendCandle(
 data class ExitPlan(
     val slPct: Double,
     val tpPct: Double,
-    val breakevenMoved: Boolean = false
+    val breakevenMoved: Boolean = false,
+    val partialTpTaken: Boolean = false,
+    val trailingAnchorPrice: Double = 0.0
 )
 
 data class PositionSlot(
@@ -281,7 +299,10 @@ data class SymbolMarketSnapshot(
     val atrRegimeLabel: String,
     val sparkline: List<Double>,
     val strategySignals: Map<StrategyId, PositionSide?>,
-    val consensusCount: Int
+    val consensusCount: Int,
+    val skipHint: String = "",
+    val fundingRate: Double? = null,
+    val spreadPct: Double? = null
 )
 
 data class ClosedTradeRecord(
@@ -298,7 +319,11 @@ data class ClosedTradeRecord(
     val feeUsdt: Double,
     val openTimeMs: Long,
     val closeTimeMs: Long,
-    val exitReason: String
+    val exitReason: String,
+    val signalInterval: String = "",
+    val slPct: Double = 0.0,
+    val tpPct: Double = 0.0,
+    val feeTier: String = "TAKER"
 ) {
     val durationMs: Long get() = (closeTimeMs - openTimeMs).coerceAtLeast(0L)
 }
@@ -354,6 +379,7 @@ data class BacktestConfig(
     val signalInterval: String = "5m",
     val strategies: Set<StrategyId> = setOf(StrategyId.TREND, StrategyId.MOMENTUM),
     val startBalance: Double = 2000.0,
+    val useMakerFee: Boolean = false,
     val botConfig: BotConfig = BotConfig()
 )
 
@@ -371,7 +397,9 @@ data class BacktestResult(
     val outOfSample: BacktestPeriodStats,
     val equityCurve: List<EquityPoint>,
     val buyAndHoldCurve: List<EquityPoint>,
-    val cachedCandleCount: Int
+    val cachedCandleCount: Int,
+    val altFeeInSample: BacktestPeriodStats? = null,
+    val altFeeOutOfSample: BacktestPeriodStats? = null
 )
 
 data class TradeAnalytics(

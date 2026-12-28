@@ -67,12 +67,19 @@ class PaperExchange(
         if (close) {
             val entryCid = cidBySlot[key] ?: cid
             val pos = positionsMap[key] ?: return
-            val pnl = (fillPrice - pos.second) * qty * sign - fee
+            val execQty = qty.min(pos.first)
+            val pnl = (fillPrice - pos.second) * execQty * sign - (execQty * fillPrice * feeRate)
+            val feePartial = execQty * fillPrice * feeRate
             val prior = resultsByCid[entryCid] ?: BigDecimal.ZERO
             resultsByCid[entryCid] = prior + pnl
-            totalFeeByCid[entryCid] = (entryFeeByCid[entryCid] ?: BigDecimal.ZERO) + fee
+            totalFeeByCid[entryCid] = (totalFeeByCid[entryCid] ?: entryFeeByCid[entryCid] ?: BigDecimal.ZERO) + feePartial
             exitPriceByCid[entryCid] = fillPrice
-            positionsMap.remove(key)
+            val remaining = pos.first - execQty
+            if (remaining > BigDecimal.ZERO) {
+                positionsMap[key] = remaining to pos.second
+            } else {
+                positionsMap.remove(key)
+            }
             realizedBalance += pnl
         } else {
             positionsMap[key] = qty to fillPrice

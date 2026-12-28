@@ -59,7 +59,13 @@ class AtomicStateStore(private val context: Context) {
                     qty = BigDecimal(o.optString("qty", "0")),
                     entryPrice = BigDecimal(o.optString("entry", "0")),
                     markPrice = BigDecimal(o.optString("mark", o.optString("entry", "0"))),
-                    plan = ExitPlan(p.getDouble("sl"), p.getDouble("tp"), p.optBoolean("be", false)),
+                    plan = ExitPlan(
+                        slPct = p.getDouble("sl"),
+                        tpPct = p.getDouble("tp"),
+                        breakevenMoved = p.optBoolean("be", false),
+                        partialTpTaken = p.optBoolean("pt", false),
+                        trailingAnchorPrice = p.optDouble("trailAnchor", 0.0)
+                    ),
                     riskUsdt = BigDecimal(o.optString("risk", "0")),
                     marginUsdt = BigDecimal(o.optString("margin", "0")),
                     riskMult = BigDecimal(o.optString("riskMult", "1")),
@@ -137,6 +143,8 @@ class AtomicStateStore(private val context: Context) {
                             put("sl", s.plan.slPct)
                             put("tp", s.plan.tpPct)
                             put("be", s.plan.breakevenMoved)
+                            put("pt", s.plan.partialTpTaken)
+                            put("trailAnchor", s.plan.trailingAnchorPrice)
                         })
                     }
                 )

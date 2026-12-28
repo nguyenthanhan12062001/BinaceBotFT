@@ -33,7 +33,9 @@ class TradingEngine(
     private val onStateChanged: suspend (EngineState) -> Unit,
     private val onTradeClosed: suspend (ClosedTradeRecord) -> Unit,
     private val onLog: (LogLevel, String, String, Boolean) -> Unit,
-    private val nowMs: () -> Long = { System.currentTimeMillis() }
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val telemetryProvider: (String) -> Pair<Double?, Double?> = { null to null },
+    private val atrPctProvider: (String) -> Double? = { null }
 ) {
     private var state: EngineState = initialState
     private val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
@@ -241,13 +243,87 @@ class TradingEngine(
             commit(state.copy(slots = state.slots + (key to slot)))
         }
 
+        // Partial TP: close 50% once at +1R when enabled and exchange minQty/minNotional allow split.
+        if (cfg.partialTpEnabled && !slot.plan.partialTpTaken &&
+            SizingUtils.reachedPartialTp(side, slot.entryPrice, currentMark, slot.plan)
+        ) {
+            val filter = filtersProvider()[symbol]
+            if (filter != null) {
+                val halfQty = DecimalMath.roundStep(
+                    slot.qty.divide(DecimalMath.TWO, 10, RoundingMode.DOWN),
+                    filter.stepSize,
+                    RoundingMode.DOWN
+                )
+                val remaining = slot.qty - halfQty
+                val minNotionalQty = DecimalMath.roundStep(
+                    filter.minNotional.divide(currentMark, 10, RoundingMode.UP),
+                    filter.stepSize,
+                    RoundingMode.UP
+                )
+                val minAllowed = filter.minQty.max(minNotionalQty)
+                if (halfQty >= minAllowed && remaining >= minAllowed) {
+                    runCatching {
+                        exchange.market(symbol, side, halfQty, newId("PT"), close = true)
+                        val updatedPlan = slot.plan.copy(partialTpTaken = true, breakevenMoved = true)
+                        val (newStop, newTarget) = SizingUtils.protectionLevels(side, slot.entryPrice, filter.tickSize, updatedPlan, cfg)
+                        slot = slot.copy(qty = remaining, plan = updatedPlan, stopPrice = newStop, targetPrice = newTarget)
+                        commit(state.copy(slots = state.slots + (key to slot)))
+                        onLog(LogLevel.INFO, "TRADE", "Partial TP 50% closed $key qty=${DecimalMath.formatQty(halfQty)}", true)
+                    }.onFailure { err ->
+                        onLog(LogLevel.WARN, "ENGINE", "Partial TP skipped $key: ${err.message}", false)
+                    }
+                } else {
+                    slot = slot.copy(plan = slot.plan.copy(partialTpTaken = true))
+                    commit(state.copy(slots = state.slots + (key to slot)))
+                }
+            }
+        }
+
+        // ATR Trailing Stop: activates once BE or Partial TP is triggered, only tightens stop.
+        if (cfg.trailingStopEnabled && (slot.plan.breakevenMoved || slot.plan.partialTpTaken)) {
+            val filter = filtersProvider()[symbol]
+            val markD = currentMark.toDouble()
+            val prevAnchor = slot.plan.trailingAnchorPrice
+            val nextAnchor = if (prevAnchor <= 0.0) {
+                markD
+            } else if (side == PositionSide.LONG) {
+                maxOf(prevAnchor, markD)
+            } else {
+                minOf(prevAnchor, markD)
+            }
+            if (filter != null) {
+                val trailed = SizingUtils.computeTrailingStop(
+                    side = side,
+                    anchorPrice = nextAnchor,
+                    currentStop = slot.stopPrice,
+                    atrPct = atrPctProvider(symbol),
+                    tickSize = filter.tickSize,
+                    config = cfg
+                )
+                val tightened = trailed != null && (slot.stopPrice == null || trailed.compareTo(slot.stopPrice) != 0)
+                if (tightened || nextAnchor != prevAnchor) {
+                    slot = slot.copy(
+                        plan = slot.plan.copy(trailingAnchorPrice = nextAnchor),
+                        stopPrice = if (tightened) trailed else slot.stopPrice
+                    )
+                    commit(state.copy(slots = state.slots + (key to slot)))
+                    if (tightened) {
+                        onLog(LogLevel.INFO, "RISK", "Trailing stop tightened $key -> ${DecimalMath.formatQty(trailed)}", false)
+                    }
+                }
+            }
+        }
+
         protectSlot(key, slot)
     }
 
     private suspend fun protectSlot(key: String, slot: PositionSlot) {
         val cfg = configProvider()
         val filter = filtersProvider()[slot.symbol] ?: return
-        val (stop, target) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, slot.plan, cfg)
+        val (baseStop, target) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, slot.plan, cfg)
+        val stop = slot.stopPrice?.let { cur ->
+            if (slot.side == PositionSide.LONG) cur.max(baseStop) else cur.min(baseStop)
+        } ?: baseStop
         val want = setOf("STOP_MARKET" to stop, "TAKE_PROFIT_MARKET" to target)
         val have = exchange.protections(slot.symbol, slot.side)
         val haveSet = have.map { it.type to it.triggerPrice }.toSet()
@@ -354,7 +430,11 @@ class TradingEngine(
                     feeUsdt = res.totalFee.toDouble(),
                     openTimeMs = slot.openTimeMs,
                     closeTimeMs = nowMs(),
-                    exitReason = slot.closeReason ?: "sl_tp"
+                    exitReason = slot.closeReason ?: "sl_tp",
+                    signalInterval = cfg.signalInterval,
+                    slPct = slot.plan.slPct,
+                    tpPct = slot.plan.tpPct,
+                    feeTier = if (cfg.entryOrderType == com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER) "MAKER" else "TAKER"
                 )
             )
             onLog(
@@ -404,14 +484,39 @@ class TradingEngine(
 
         val plan = owner.exitPlan(signalFrame.last(), profile, cfg)
         if (plan == null || !SizingUtils.worthTrading(plan, cfg)) {
-            val cost = 2.0 * (cfg.feeRate.toDouble() + cfg.slippageRate.toDouble())
+            val cost = SizingUtils.effectiveRoundTripCost(cfg).toDouble()
             val reason = if (plan == null || plan.slPct <= 0.0) {
                 "missing ATR/SL plan"
             } else {
                 val costR = cost / plan.slPct
-                "cost/SL too high (costR=${"%.2f".format(costR)} > max ${"%.2f".format(profile.maxCostR)})"
+                "cost/SL too high (costR=${String.format(Locale.US, "%.2f", costR)} > max ${String.format(Locale.US, "%.2f", profile.maxCostR)})"
             }
             onLog(LogLevel.INFO, "ENGINE", "Skip $symbol ${side.id}: $reason", false)
+            return
+        }
+
+        // Funding rate & spread guard (only enforced when live telemetry is available).
+        val (fundingRate, spreadPct) = telemetryProvider(symbol)
+        if (fundingRate != null) {
+            val adverse = (side == PositionSide.LONG && fundingRate > cfg.maxFundingRateAbs) ||
+                (side == PositionSide.SHORT && fundingRate < -cfg.maxFundingRateAbs)
+            if (adverse) {
+                onLog(
+                    LogLevel.INFO,
+                    "RISK",
+                    "Skip $symbol ${side.id}: funding=${String.format(Locale.US, "%.4f%%", fundingRate * 100.0)} exceeds limit",
+                    false
+                )
+                return
+            }
+        }
+        if (spreadPct != null && spreadPct > cfg.maxSpreadPct) {
+            onLog(
+                LogLevel.INFO,
+                "RISK",
+                "Skip $symbol ${side.id}: spread=${String.format(Locale.US, "%.4f%%", spreadPct * 100.0)} too wide",
+                false
+            )
             return
         }
 
@@ -453,7 +558,7 @@ class TradingEngine(
         }
 
         val notional = qty * price
-        val cost = DecimalMath.TWO * (cfg.feeRate + cfg.slippageRate)
+        val cost = SizingUtils.effectiveRoundTripCost(cfg)
         val risk = notional * (BigDecimal.valueOf(plan.slPct) + cost)
         val margin = notional.divide(BigDecimal.valueOf(cfg.leverage.toLong()), 8, RoundingMode.HALF_UP)
 

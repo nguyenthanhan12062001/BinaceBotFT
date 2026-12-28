@@ -24,8 +24,12 @@ object BacktestEngine {
         val entry: Double,
         var stop: Double,
         val target: Double,
+        val slPct: Double,
         val riskFraction: Double,
         var breakevenMoved: Boolean,
+        var partialTaken: Boolean,
+        var sizeFraction: Double,
+        var anchorPrice: Double,
         val openIdx: Int
     )
 
@@ -34,11 +38,36 @@ object BacktestEngine {
         candlesBySymbol: Map<String, List<Candle>>,
         onProgress: (Float, String) -> Unit
     ): BacktestResult {
+        val primaryBotCfg = config.botConfig.copy(
+            signalInterval = config.signalInterval,
+            entryOrderType = if (config.useMakerFee) com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER
+            else com.nexo.binance.core.model.EntryOrderType.MARKET
+        )
+        val altBotCfg = primaryBotCfg.copy(
+            entryOrderType = if (config.useMakerFee) com.nexo.binance.core.model.EntryOrderType.MARKET
+            else com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER
+        )
+
+        val primary = runSingle(config.copy(botConfig = primaryBotCfg), candlesBySymbol) { p, msg ->
+            onProgress(p * 0.8f, msg)
+        }
+        onProgress(0.84f, if (config.useMakerFee) "Comparing Taker fee…" else "Comparing Maker fee…")
+        val alt = runSingle(config.copy(botConfig = altBotCfg), candlesBySymbol) { _, _ -> }
+        onProgress(1.0f, "Backtest complete")
+        return primary.copy(
+            altFeeInSample = alt.inSample,
+            altFeeOutOfSample = alt.outOfSample
+        )
+    }
+
+    private suspend fun runSingle(
+        config: BacktestConfig,
+        candlesBySymbol: Map<String, List<Candle>>,
+        onProgress: (Float, String) -> Unit
+    ): BacktestResult {
         val profile = config.botConfig.activeProfile
         val strategies = StrategyRegistry.build(config.strategies)
-        val fee = config.botConfig.feeRate.toDouble()
-        val slip = config.botConfig.slippageRate.toDouble()
-        val rtCost = 2.0 * (fee + slip)
+        val rtCost = SizingUtils.effectiveRoundTripCost(config.botConfig).toDouble()
 
         val primarySymbol = config.symbols.firstOrNull() ?: "BTCUSDT"
         val raw1mMap = candlesBySymbol.filterKeys { it in config.symbols }
@@ -104,31 +133,44 @@ object BacktestEngine {
             for (sym in openPositions.keys.toList()) {
                 val series = signalSeriesBySym[sym] ?: continue
                 if (i >= series.size) continue
-                val bar = series[i].candle
+                val ac = series[i]
+                val bar = ac.candle
                 val t = openPositions[sym] ?: continue
+                val dir = if (t.side == PositionSide.LONG) 1.0 else -1.0
 
-                if (config.botConfig.breakevenEnabled && !t.breakevenMoved) {
-                    val slDist = (t.entry - t.stop).let { if (t.side == PositionSide.LONG) it else -it } / t.entry
-                    if (slDist > 0.0 && SizingUtils.reachedBreakeven(
-                            t.side,
-                            java.math.BigDecimal.valueOf(t.entry),
-                            java.math.BigDecimal.valueOf(bar.close),
-                            com.nexo.binance.core.model.ExitPlan(slDist, 0.0, false)
-                        )
-                    ) {
-                        val dir = if (t.side == PositionSide.LONG) 1.0 else -1.0
-                        t.stop = t.entry * (1.0 + rtCost * dir)
-                        t.breakevenMoved = true
+                val favReached = ((bar.close / t.entry) - 1.0) * dir >= t.slPct
+                if (config.botConfig.breakevenEnabled && !t.breakevenMoved && favReached) {
+                    t.stop = t.entry * (1.0 + rtCost * dir)
+                    t.breakevenMoved = true
+                }
+                if (config.botConfig.partialTpEnabled && !t.partialTaken && favReached) {
+                    val exitPx = t.entry * (1.0 + t.slPct * dir)
+                    val netRet = ((exitPx / t.entry) - 1.0) * dir - rtCost
+                    val pnlPart = equity * config.botConfig.riskPerTrade.toDouble() / max(0.002, t.riskFraction) * netRet * 0.5
+                    equity = max(1.0, equity + pnlPart)
+                    peak = max(peak, equity)
+                    allPnls += i to pnlPart
+                    t.partialTaken = true
+                    t.sizeFraction = 0.5
+                    t.breakevenMoved = true
+                    t.stop = t.entry * (1.0 + rtCost * dir)
+                }
+                if (config.botConfig.trailingStopEnabled && (t.breakevenMoved || t.partialTaken)) {
+                    t.anchorPrice = if (t.side == PositionSide.LONG) max(t.anchorPrice, bar.high) else min(t.anchorPrice, bar.low)
+                    val atr = ac.atrPct
+                    if (atr != null && atr > 0.0) {
+                        val trailDist = (atr * config.botConfig.trailingAtrMult).coerceIn(config.botConfig.minSlPct, config.botConfig.maxSlPct)
+                        val cand = t.anchorPrice * (1.0 - trailDist * dir)
+                        t.stop = if (t.side == PositionSide.LONG) max(t.stop, cand) else min(t.stop, cand)
                     }
                 }
 
                 val hit = SizingUtils.resolveCandleExit(t.side, bar.open, bar.high, bar.low, t.stop, t.target)
                 if (hit != null) {
                     val exitPx = hit.second
-                    val dir = if (t.side == PositionSide.LONG) 1.0 else -1.0
                     val rawRet = ((exitPx / t.entry) - 1.0) * dir
                     val netRet = rawRet - rtCost
-                    val pnl = equity * config.botConfig.riskPerTrade.toDouble() / max(0.002, t.riskFraction) * netRet
+                    val pnl = equity * config.botConfig.riskPerTrade.toDouble() / max(0.002, t.riskFraction) * netRet * t.sizeFraction
                     equity = max(1.0, equity + pnl)
                     peak = max(peak, equity)
                     allPnls += i to pnl
@@ -180,8 +222,12 @@ object BacktestEngine {
                         entry = entryPx,
                         stop = stop,
                         target = target,
+                        slPct = plan.slPct,
                         riskFraction = plan.slPct + rtCost,
                         breakevenMoved = false,
+                        partialTaken = false,
+                        sizeFraction = 1.0,
+                        anchorPrice = entryPx,
                         openIdx = i
                     )
                     tradesToday++
@@ -200,7 +246,6 @@ object BacktestEngine {
         val inStats = computeStats(allPnls.filter { it.first < cutIdx }.map { it.second }, config.startBalance)
         val outStats = computeStats(allPnls.filter { it.first >= cutIdx }.map { it.second }, config.startBalance)
 
-        onProgress(1.0f, "Backtest complete")
         return BacktestResult(
             config = config,
             inSample = inStats,

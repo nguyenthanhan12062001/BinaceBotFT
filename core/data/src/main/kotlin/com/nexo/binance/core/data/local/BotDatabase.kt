@@ -36,7 +36,11 @@ data class ClosedTradeEntity(
     val feeUsdt: Double,
     val openTimeMs: Long,
     val closeTimeMs: Long,
-    val exitReason: String
+    val exitReason: String,
+    val signalInterval: String = "",
+    val slPct: Double = 0.0,
+    val tpPct: Double = 0.0,
+    val feeTier: String = "TAKER"
 )
 
 @Entity(tableName = "bot_logs")
@@ -135,7 +139,7 @@ interface CandleCacheDao {
         EquitySnapshotEntity::class,
         CachedCandleEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class BotDatabase : RoomDatabase() {
@@ -176,7 +180,11 @@ class LocalBotStore(private val db: BotDatabase) {
                     feeUsdt = e.feeUsdt,
                     openTimeMs = e.openTimeMs,
                     closeTimeMs = e.closeTimeMs,
-                    exitReason = e.exitReason
+                    exitReason = e.exitReason,
+                    signalInterval = e.signalInterval,
+                    slPct = e.slPct,
+                    tpPct = e.tpPct,
+                    feeTier = e.feeTier
                 )
             }
         }
@@ -197,9 +205,18 @@ class LocalBotStore(private val db: BotDatabase) {
                 feeUsdt = record.feeUsdt,
                 openTimeMs = record.openTimeMs,
                 closeTimeMs = record.closeTimeMs,
-                exitReason = record.exitReason
+                exitReason = record.exitReason,
+                signalInterval = record.signalInterval,
+                slPct = record.slPct,
+                tpPct = record.tpPct,
+                feeTier = record.feeTier
             )
         )
+    }
+
+    suspend fun clearModeData(mode: BotMode) {
+        db.tradeDao().clearMode(mode.id)
+        db.equityDao().clearMode(mode.id)
     }
 
     fun observeLogs(): Flow<List<LogEvent>> =

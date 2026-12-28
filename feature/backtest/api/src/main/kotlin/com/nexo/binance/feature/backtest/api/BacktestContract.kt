@@ -15,6 +15,7 @@ data class BacktestUiState(
     val selectedSymbols: Set<String> = setOf("BTCUSDT", "ETHUSDT"),
     val interval: String = "5m",
     val selectedStrategies: Set<StrategyId> = setOf(StrategyId.TREND, StrategyId.MOMENTUM),
+    val useMakerFee: Boolean = false,
     val cachedCandleCount: Int = 0,
     val isRunning: Boolean = false,
     val progress: Float = 0f,
@@ -29,6 +30,7 @@ sealed interface BacktestUiEvent {
     data class SelectInterval(val interval: String) : BacktestUiEvent
     data class ToggleStrategy(val strategy: StrategyId) : BacktestUiEvent
     data class ToggleSymbol(val symbol: String) : BacktestUiEvent
+    data class SetUseMakerFee(val useMaker: Boolean) : BacktestUiEvent
     data object Run : BacktestUiEvent
     data object Cancel : BacktestUiEvent
 }

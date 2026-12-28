@@ -77,6 +77,7 @@ import com.nexo.binance.core.designsystem.i18n.LocalBotStrings
 import com.nexo.binance.core.designsystem.theme.BotColors
 import com.nexo.binance.core.model.AppLanguage
 import com.nexo.binance.core.model.BotMode
+import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.StrategyId
 import com.nexo.binance.feature.settings.api.SettingsUiEvent
 import com.nexo.binance.feature.settings.api.SettingsUiState
@@ -178,6 +179,15 @@ class SettingsViewModel(
             is SettingsUiEvent.SetPaperWickSim -> viewModelScope.launch {
                 runtime.prefs.saveConfig(_state.value.config.copy(paperWickSimulation = event.enabled))
             }
+            is SettingsUiEvent.SetEntryOrderType -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(entryOrderType = event.orderType))
+            }
+            is SettingsUiEvent.SetPartialTp -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(partialTpEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetTrailingStop -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(trailingStopEnabled = event.enabled))
+            }
             is SettingsUiEvent.SetBiometricLock -> viewModelScope.launch {
                 runtime.prefs.saveConfig(_state.value.config.copy(biometricLockEnabled = event.enabled))
             }
@@ -253,6 +263,18 @@ class SettingsViewModel(
                 runtime.resetDailyBaseline()
                 _state.update { it.copy(statusMessage = "Day/Peak baseline reset", statusIsError = false) }
             }
+            SettingsUiEvent.RequestResetPaper -> _state.update { it.copy(showResetPaperDialog = true) }
+            SettingsUiEvent.DismissResetPaper -> _state.update { it.copy(showResetPaperDialog = false) }
+            SettingsUiEvent.ConfirmResetPaper -> viewModelScope.launch {
+                _state.update { it.copy(showResetPaperDialog = false) }
+                val res = runtime.resetPaperAccount()
+                _state.update {
+                    it.copy(
+                        statusMessage = res.fold({ "Paper account reset" }, { e -> e.message ?: "Reset failed" }),
+                        statusIsError = res.isFailure
+                    )
+                }
+            }
             SettingsUiEvent.ClearHalt -> viewModelScope.launch {
                 runtime.clearSafetyHalt()
                 _state.update { it.copy(statusMessage = "Safety Halt cleared", statusIsError = false) }
@@ -298,6 +320,17 @@ fun SettingsScreen(
             confirmColor = BotColors.Warning,
             onDismiss = { viewModel.onEvent(SettingsUiEvent.DismissResetBaseline) },
             onConfirm = { viewModel.onEvent(SettingsUiEvent.ConfirmResetBaseline) }
+        )
+    }
+
+    if (st.showResetPaperDialog) {
+        ConfirmActionDialog(
+            title = s.confirmResetPaperTitle,
+            body = s.confirmResetPaperBody,
+            confirmText = s.confirm,
+            confirmColor = BotColors.Loss,
+            onDismiss = { viewModel.onEvent(SettingsUiEvent.DismissResetPaper) },
+            onConfirm = { viewModel.onEvent(SettingsUiEvent.ConfirmResetPaper) }
         )
     }
 
@@ -525,6 +558,33 @@ fun SettingsScreen(
                 label = s.paperWickToggle,
                 checked = st.config.paperWickSimulation
             ) { viewModel.onEvent(SettingsUiEvent.SetPaperWickSim(it)) }
+
+            SettingsToggleRow(
+                icon = Icons.Filled.SwapVert,
+                iconTint = BotColors.Accent,
+                label = s.makerOrderToggle,
+                checked = st.config.entryOrderType == EntryOrderType.LIMIT_MAKER
+            ) { checked ->
+                viewModel.onEvent(
+                    SettingsUiEvent.SetEntryOrderType(
+                        if (checked) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET
+                    )
+                )
+            }
+
+            SettingsToggleRow(
+                icon = Icons.Filled.PieChart,
+                iconTint = BotColors.Cyan,
+                label = s.partialTpToggle,
+                checked = st.config.partialTpEnabled
+            ) { viewModel.onEvent(SettingsUiEvent.SetPartialTp(it)) }
+
+            SettingsToggleRow(
+                icon = Icons.AutoMirrored.Filled.ShowChart,
+                iconTint = BotColors.Warning,
+                label = s.trailingStopToggle,
+                checked = st.config.trailingStopEnabled
+            ) { viewModel.onEvent(SettingsUiEvent.SetTrailingStop(it)) }
         }
 
         // 3. Risk & Cooldown (uses % of Equity matching TradingEngine!)
@@ -670,6 +730,14 @@ fun SettingsScreen(
                     modifier = Modifier.weight(1f)
                 ) { viewModel.onEvent(SettingsUiEvent.ClearHalt) }
             }
+            Spacer(Modifier.height(8.dp))
+            SettingsOutlinePillAction(
+                label = s.resetPaperAccount,
+                icon = Icons.Filled.AccountBalanceWallet,
+                color = BotColors.Accent,
+                enabled = st.config.mode == BotMode.PAPER,
+                modifier = Modifier.fillMaxWidth()
+            ) { viewModel.onEvent(SettingsUiEvent.RequestResetPaper) }
         }
 
         Row(

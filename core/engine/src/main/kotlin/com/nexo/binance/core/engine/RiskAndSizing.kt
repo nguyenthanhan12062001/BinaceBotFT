@@ -66,6 +66,17 @@ class AdaptiveCooldown(
 }
 
 object SizingUtils {
+    fun effectiveFeeRate(config: BotConfig): BigDecimal =
+        if (config.entryOrderType == com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER) config.makerFeeRate
+        else config.feeRate
+
+    fun effectiveRoundTripCost(config: BotConfig): BigDecimal {
+        val isMaker = config.entryOrderType == com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER
+        val entryCost = effectiveFeeRate(config) + if (isMaker) BigDecimal.ZERO else config.slippageRate
+        val exitCost = config.feeRate + config.slippageRate
+        return entryCost + exitCost
+    }
+
     fun buildExitPlan(
         atrPct: Double?,
         slAtr: Double,
@@ -74,14 +85,14 @@ object SizingUtils {
     ): ExitPlan? {
         if (atrPct == null || atrPct.isNaN() || atrPct <= 0.0) return null
         val sl = (atrPct * slAtr).coerceIn(config.minSlPct, config.maxSlPct)
-        val roundTripCost = 2.0 * (config.feeRate.toDouble() + config.slippageRate.toDouble())
+        val roundTripCost = effectiveRoundTripCost(config).toDouble()
         val tp = sl * rr + (rr + 1.0) * roundTripCost
         return ExitPlan(slPct = sl, tpPct = tp, breakevenMoved = false)
     }
 
     fun worthTrading(plan: ExitPlan?, config: BotConfig): Boolean {
         if (plan == null || plan.slPct <= 0.0) return false
-        val cost = 2.0 * (config.feeRate.toDouble() + config.slippageRate.toDouble())
+        val cost = effectiveRoundTripCost(config).toDouble()
         return (cost / plan.slPct) <= config.activeProfile.maxCostR
     }
 
@@ -89,6 +100,37 @@ object SizingUtils {
         if (entry <= BigDecimal.ZERO) return false
         val dir = if (side == PositionSide.LONG) 1.0 else -1.0
         return (price.toDouble() / entry.toDouble() - 1.0) * dir >= plan.slPct
+    }
+
+    fun reachedPartialTp(side: PositionSide, entry: BigDecimal, price: BigDecimal, plan: ExitPlan): Boolean =
+        reachedBreakeven(side, entry, price, plan)
+
+    fun computeTrailingStop(
+        side: PositionSide,
+        anchorPrice: Double,
+        currentStop: BigDecimal?,
+        atrPct: Double?,
+        tickSize: BigDecimal,
+        config: BotConfig
+    ): BigDecimal? {
+        if (anchorPrice <= 0.0 || atrPct == null || atrPct <= 0.0) return null
+        val trailDist = (atrPct * config.trailingAtrMult).coerceIn(config.minSlPct, config.maxSlPct)
+        val raw = if (side == PositionSide.LONG) {
+            BigDecimal.valueOf(anchorPrice * (1.0 - trailDist))
+        } else {
+            BigDecimal.valueOf(anchorPrice * (1.0 + trailDist))
+        }
+        val candidate = DecimalMath.roundStep(
+            raw,
+            tickSize,
+            if (side == PositionSide.LONG) RoundingMode.DOWN else RoundingMode.UP
+        )
+        if (currentStop == null) return candidate
+        return if (side == PositionSide.LONG) {
+            if (candidate > currentStop) candidate else currentStop
+        } else {
+            if (candidate < currentStop) candidate else currentStop
+        }
     }
 
     fun protectionLevels(
@@ -99,7 +141,7 @@ object SizingUtils {
         config: BotConfig
     ): Pair<BigDecimal, BigDecimal> {
         val sl = if (plan.breakevenMoved) {
-            DecimalMath.TWO.negate().multiply(config.feeRate + config.slippageRate)
+            effectiveRoundTripCost(config).negate()
         } else {
             BigDecimal.valueOf(plan.slPct)
         }
@@ -133,7 +175,7 @@ object SizingUtils {
         }
         var notional = marginCap.multiply(BigDecimal.valueOf(config.leverage.toLong()))
         if (slPct > 0.0) {
-            val cost = DecimalMath.TWO.multiply(config.feeRate + config.slippageRate)
+            val cost = effectiveRoundTripCost(config)
             val riskNotional = equity.multiply(config.riskPerTrade)
                 .divide(BigDecimal.valueOf(slPct) + cost, 10, RoundingMode.DOWN)
             notional = notional.min(riskNotional)

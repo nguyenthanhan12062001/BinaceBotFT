@@ -136,6 +136,7 @@ class DashboardViewModel(
                     haltReason = es.haltReason,
                     latencyMs = snap.latencyMs,
                     timeOffsetMs = snap.timeOffsetMs,
+                    wsConnected = snap.wsConnected,
                     openRiskPctUsed = riskPct,
                     marginPctUsed = marginPct,
                     longCount = es.slots.values.count { it.side == PositionSide.LONG },
@@ -248,9 +249,10 @@ fun DashboardScreen(
                         )
                     }
                     Spacer(Modifier.height(2.dp))
+                    val linkTag = if (st.wsConnected) "WS" else "REST"
                     Text(
                         text = if (st.syncError == null) {
-                            "● ${st.latencyMs}ms • ${if (st.timeOffsetMs >= 0) "+" else ""}${st.timeOffsetMs}ms • V${st.config.version}"
+                            "● $linkTag • ${st.latencyMs}ms • ${if (st.timeOffsetMs >= 0) "+" else ""}${st.timeOffsetMs}ms • V${st.config.version}"
                         } else {
                             "● Sync error • V${st.config.version}"
                         },
@@ -820,6 +822,43 @@ private fun SymbolMatrixCard(
             if (snap.consensusCount >= 2) {
                 Text("${snap.consensusCount}/3", fontSize = 9.sp, fontFamily = MonoFontFamily, color = BotColors.Cyan, fontWeight = FontWeight.Bold)
             }
+        }
+        val secsLeft = ((snap.nextCandleCloseMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+        val hintColor = if (snap.skipHint == "SIGNAL READY") BotColors.Profit else BotColors.Warning
+        if (snap.skipHint.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = snap.skipHint,
+                    fontSize = 8.sp,
+                    fontFamily = MonoFontFamily,
+                    color = hintColor,
+                    maxLines = 1
+                )
+                Text(
+                    text = "${secsLeft}s",
+                    fontSize = 8.sp,
+                    fontFamily = MonoFontFamily,
+                    color = BotColors.TextMuted,
+                    maxLines = 1
+                )
+            }
+        }
+        if (snap.fundingRate != null || snap.spreadPct != null) {
+            val fundTxt = snap.fundingRate?.let { String.format(Locale.US, "F:%.3f%%", it * 100.0) }.orEmpty()
+            val sprdTxt = snap.spreadPct?.let { String.format(Locale.US, "S:%.3f%%", it * 100.0) }.orEmpty()
+            val meta = listOf(fundTxt, sprdTxt).filter { it.isNotEmpty() }.joinToString(" ")
+            Text(
+                text = meta,
+                fontSize = 8.sp,
+                fontFamily = MonoFontFamily,
+                color = BotColors.TextMuted,
+                maxLines = 1
+            )
         }
     }
 }

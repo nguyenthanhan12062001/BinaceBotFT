@@ -3,6 +3,7 @@ package com.nexo.binance.feature.settings.api
 import com.nexo.binance.core.model.AppLanguage
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.BotMode
+import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.StrategyId
 
 object SettingsRoute {
@@ -27,6 +28,7 @@ data class SettingsUiState(
     val statusIsError: Boolean = false,
     val showLiveDialog: Boolean = false,
     val showResetBaselineDialog: Boolean = false,
+    val showResetPaperDialog: Boolean = false,
     val haltReason: String? = null,
     val cachedFiltersCount: Int = 0
 )
@@ -42,6 +44,9 @@ sealed interface SettingsUiEvent {
     data class SelectLeverage(val leverage: Int) : SettingsUiEvent
     data class SetBreakeven(val enabled: Boolean) : SettingsUiEvent
     data class SetPaperWickSim(val enabled: Boolean) : SettingsUiEvent
+    data class SetEntryOrderType(val orderType: EntryOrderType) : SettingsUiEvent
+    data class SetPartialTp(val enabled: Boolean) : SettingsUiEvent
+    data class SetTrailingStop(val enabled: Boolean) : SettingsUiEvent
     data class SetBiometricLock(val enabled: Boolean) : SettingsUiEvent
     data class UpdateRiskFields(
         val maxOpenRisk: String,
@@ -63,5 +68,8 @@ sealed interface SettingsUiEvent {
     data object RequestResetBaseline : SettingsUiEvent
     data object DismissResetBaseline : SettingsUiEvent
     data object ConfirmResetBaseline : SettingsUiEvent
+    data object RequestResetPaper : SettingsUiEvent
+    data object DismissResetPaper : SettingsUiEvent
+    data object ConfirmResetPaper : SettingsUiEvent
     data object ClearHalt : SettingsUiEvent
 }

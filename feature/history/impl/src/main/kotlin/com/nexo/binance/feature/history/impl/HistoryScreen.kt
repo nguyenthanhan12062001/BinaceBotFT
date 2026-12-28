@@ -253,15 +253,25 @@ private fun KpiTile(label: String, value: String, accent: Color, modifier: Modif
 @Composable
 private fun TradeRow(t: ClosedTradeRecord) {
     val durMin = (t.durationMs / 60_000L).coerceAtLeast(1L)
+    val metaParts = buildList {
+        add("${durMin}m")
+        if (t.signalInterval.isNotBlank()) add(t.signalInterval)
+        if (t.feeTier.isNotBlank()) add(t.feeTier)
+        add("Fee ${DecimalMath.formatUsdt(t.feeUsdt)}")
+        if (t.slPct > 0.0) {
+            add("SL ${String.format(java.util.Locale.US, "%.2f%%", t.slPct * 100)} / TP ${String.format(java.util.Locale.US, "%.2f%%", t.tpPct * 100)}")
+        }
+        add(t.exitReason)
+    }
     QuantCard {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.weight(1f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(t.symbol, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     StatusPill(t.side.id, if (t.side == PositionSide.LONG) BotColors.Profit else BotColors.Loss)
                     Text(t.strategy.displayLabel, fontSize = 10.sp, color = BotColors.TextSecondary)
                 }
-                Text("${durMin}m • Fee ${DecimalMath.formatUsdt(t.feeUsdt)} • ${t.exitReason}", fontFamily = MonoFontFamily, fontSize = 10.sp, color = BotColors.TextMuted)
+                Text(metaParts.joinToString(" • "), fontFamily = MonoFontFamily, fontSize = 9.sp, color = BotColors.TextMuted)
             }
             Text(
                 "${DecimalMath.formatUsdt(t.netPnl, true)} USDT",

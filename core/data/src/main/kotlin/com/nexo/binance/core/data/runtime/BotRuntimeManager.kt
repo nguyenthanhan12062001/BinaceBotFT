@@ -5,12 +5,15 @@ import com.nexo.binance.core.data.local.AtomicStateStore
 import com.nexo.binance.core.data.local.BotPreferencesStore
 import com.nexo.binance.core.data.local.LocalBotStore
 import com.nexo.binance.core.data.network.BinanceFuturesClient
+import com.nexo.binance.core.data.network.BinanceStreamEvent
+import com.nexo.binance.core.data.network.BinanceWebSocketClient
 import com.nexo.binance.core.data.network.TelegramNotifier
 import com.nexo.binance.core.data.security.SecureCredentialVault
 import com.nexo.binance.core.engine.AnalyticsCalculator
 import com.nexo.binance.core.engine.BacktestEngine
 import com.nexo.binance.core.engine.ExchangeClient
 import com.nexo.binance.core.engine.PaperExchange
+import com.nexo.binance.core.engine.SizingUtils
 import com.nexo.binance.core.engine.StrategyRegistry
 import com.nexo.binance.core.engine.TradingEngine
 import com.nexo.binance.core.model.AnalyzedCandle
@@ -62,6 +65,7 @@ data class LiveRuntimeSnapshot(
     val latencyMs: Long = 0L,
     val timeOffsetMs: Long = 0L,
     val timeSynced: Boolean = false,
+    val wsConnected: Boolean = false,
     val lastSyncError: String? = null,
     val engineState: EngineState = EngineState(),
     val marketSnapshots: List<SymbolMarketSnapshot> = emptyList(),
@@ -123,14 +127,28 @@ class BotRuntimeManager(
     private val _configState = MutableStateFlow(BotConfig())
     val configState: StateFlow<BotConfig> = _configState.asStateFlow()
 
+    private val wsClient = BinanceWebSocketClient()
+    private var wsCollectorJob: Job? = null
     private var loopJob: Job? = null
     private var engine: TradingEngine? = null
     private var activeExchange: ExchangeClient? = null
     private var filters: Map<String, ExchangeFilter> = emptyMap()
     private val lastCandleBySymbol = mutableMapOf<String, Long>()
     private val latestCandleBySymbol = mutableMapOf<String, Candle>()
+    private val signalRawBySymbol = mutableMapOf<String, MutableList<Candle>>()
+    private val trendRawBySymbol = mutableMapOf<String, MutableList<Candle>>()
+    private val liveMarkPrices = mutableMapOf<String, Double>()
+    private val fundingBySymbol = mutableMapOf<String, Double>()
+    private val spreadBySymbol = mutableMapOf<String, Double>()
+    private val lastAtrPctBySymbol = mutableMapOf<String, Double>()
+    private var lastTelemetryFetchMs: Long = 0L
 
     init {
+        scope.launch {
+            wsClient.connected.collect { ok ->
+                _snapshot.value = _snapshot.value.copy(wsConnected = ok)
+            }
+        }
         scope.launch {
             prefs.configFlow.collect { cfg ->
                 _configState.value = cfg
@@ -236,10 +254,12 @@ class BotRuntimeManager(
 
                 val exchange: ExchangeClient = if (cfg.mode == BotMode.PAPER) {
                     PaperExchange(
-                        priceProvider = { sym -> restClient.price(sym) },
+                        priceProvider = { sym ->
+                            liveMarkPrices[sym]?.let { BigDecimal.valueOf(it) } ?: restClient.price(sym)
+                        },
                         latestCandleProvider = { sym -> latestCandleBySymbol[sym] },
                         initialStore = initialState.paperState,
-                        feeRate = cfg.feeRate,
+                        feeRate = SizingUtils.effectiveFeeRate(cfg),
                         slippageRate = cfg.slippageRate,
                         simulateWicks = { _configState.value.paperWickSimulation }
                     )
@@ -256,10 +276,19 @@ class BotRuntimeManager(
                     initialState = initialState,
                     onStateChanged = { s -> stateStore.save(s) },
                     onTradeClosed = { rec -> localStore.saveTrade(rec) },
-                    onLog = { lvl, tag, msg, isTrade -> logEvent(lvl, tag, msg, isTrade) }
+                    onLog = { lvl, tag, msg, isTrade -> logEvent(lvl, tag, msg, isTrade) },
+                    telemetryProvider = { sym -> fundingBySymbol[sym] to spreadBySymbol[sym] },
+                    atrPctProvider = { sym -> lastAtrPctBySymbol[sym] }
                 )
                 engine = eng
                 lastCandleBySymbol.clear()
+                signalRawBySymbol.clear()
+                trendRawBySymbol.clear()
+
+                // Seed candle buffers once via REST, then let WebSocket keep them warm with zero polling overhead.
+                val (initAnalyzed, initTrend, initSnaps) = loadMarketSnapshots(restClient, cfg, forceRest = true)
+                refreshTelemetryIfDue(restClient, cfg, force = true)
+                startWebSocketFor(cfg)
 
                 _snapshot.value = _snapshot.value.copy(
                     isServiceRunning = true,
@@ -268,6 +297,9 @@ class BotRuntimeManager(
                     timeOffsetMs = sync.offsetMs,
                     timeSynced = true,
                     cachedFiltersCount = filters.size,
+                    analyzedBySymbol = initAnalyzed,
+                    trendBySymbol = initTrend,
+                    marketSnapshots = initSnaps,
                     status = computeStatus(eng.currentState(), false, true)
                 )
                 logEvent(
@@ -285,7 +317,12 @@ class BotRuntimeManager(
                             eng.manage()
                             eq
                         }
-                        val (analyzedMap, trendMap, snaps) = loadMarketSnapshots(restClient, liveCfg)
+                        refreshTelemetryIfDue(restClient, liveCfg, force = false)
+                        val (analyzedMap, trendMap, snaps) = loadMarketSnapshots(
+                            client = restClient,
+                            cfg = liveCfg,
+                            forceRest = !wsClient.connected.value
+                        )
                         for (sym in liveCfg.symbols) {
                             val sigList = analyzedMap[sym].orEmpty()
                             val trList = trendMap[sym].orEmpty()
@@ -367,9 +404,13 @@ class BotRuntimeManager(
                 _snapshot.value = _snapshot.value.copy(lastSyncError = friendly)
                 logEvent(LogLevel.CRITICAL, "BOOT", "Start failed: $friendly")
             } finally {
+                wsCollectorJob?.cancel()
+                wsCollectorJob = null
+                wsClient.disconnect()
                 _snapshot.value = _snapshot.value.copy(
                     isServiceRunning = false,
                     pauseNewEntries = false,
+                    wsConnected = false,
                     status = computeStatus(
                         engine?.currentState() ?: _snapshot.value.engineState,
                         false,
@@ -381,6 +422,9 @@ class BotRuntimeManager(
     }
 
     fun stopBot() {
+        wsCollectorJob?.cancel()
+        wsCollectorJob = null
+        wsClient.disconnect()
         loopJob?.cancel()
         loopJob = null
         logEvent(LogLevel.INFO, "BOOT", "BotFT stopped by operator")
@@ -388,8 +432,47 @@ class BotRuntimeManager(
         _snapshot.value = _snapshot.value.copy(
             isServiceRunning = false,
             pauseNewEntries = false,
+            wsConnected = false,
             status = computeStatus(st, false, false)
         )
+    }
+
+    fun onNetworkAvailable() {
+        scope.launch {
+            if (_snapshot.value.isServiceRunning) {
+                wsClient.triggerReconnectNow()
+            } else if (_snapshot.value.lastSyncError != null) {
+                refreshMarketReadOnly()
+            }
+        }
+    }
+
+    suspend fun resetPaperAccount(): Result<Unit> = runCatching {
+        val cfg = prefs.getConfig()
+        require(cfg.mode == BotMode.PAPER) { "Reset Paper is only available in PAPER mode" }
+        engineMutex.withLock {
+            if (_snapshot.value.isServiceRunning) {
+                stopBot()
+            }
+            val fresh = EngineState(
+                mode = BotMode.PAPER,
+                dayStartEquity = cfg.paperBalance,
+                peakEquity = cfg.paperBalance,
+                paperState = com.nexo.binance.core.model.PaperStoreState(realizedBalance = cfg.paperBalance)
+            )
+            stateStore.save(fresh)
+            localStore.clearModeData(BotMode.PAPER)
+            engine = null
+            _snapshot.value = _snapshot.value.copy(
+                equity = cfg.paperBalance.toDouble(),
+                realizedBalance = cfg.paperBalance.toDouble(),
+                unrealizedPnl = 0.0,
+                engineState = fresh,
+                protections = emptyList(),
+                status = BotRuntimeStatus.STOPPED
+            )
+            logEvent(LogLevel.WARN, "PAPER", "Paper account reset to ${cfg.paperBalance.toPlainString()} USDT")
+        }
     }
 
     fun togglePauseNewEntries() {
@@ -520,14 +603,62 @@ class BotRuntimeManager(
         AnalyticsCalculator.compute(trades, startEquity)
 
     fun buildTradesCsv(trades: List<ClosedTradeRecord>): String = buildString {
-        appendLine("id,mode,symbol,side,strategy,consensus,qty,entry_price,exit_price,net_pnl,fee_usdt,open_ms,close_ms,exit_reason")
+        appendLine("id,mode,symbol,side,strategy,consensus,interval,fee_tier,sl_pct,tp_pct,qty,entry_price,exit_price,net_pnl,fee_usdt,open_ms,close_ms,exit_reason")
         for (t in trades) {
-            appendLine("${t.id},${t.mode.id},${t.symbol},${t.side.id},${t.strategy.id},${t.consensusCount},${t.qty},${t.entryPrice},${t.exitPrice},${t.netPnl},${t.feeUsdt},${t.openTimeMs},${t.closeTimeMs},${t.exitReason}")
+            appendLine("${t.id},${t.mode.id},${t.symbol},${t.side.id},${t.strategy.id},${t.consensusCount},${t.signalInterval},${t.feeTier},${t.slPct},${t.tpPct},${t.qty},${t.entryPrice},${t.exitPrice},${t.netPnl},${t.feeUsdt},${t.openTimeMs},${t.closeTimeMs},${t.exitReason}")
         }
     }
 
     fun buildLogsText(logs: List<LogEvent>): String = logs.joinToString("\n") {
         "[${it.timestampMs}] [${it.level.name}] [${it.tag}] ${it.message}"
+    }
+
+    private fun startWebSocketFor(cfg: BotConfig) {
+        val profile = cfg.activeProfile
+        wsCollectorJob?.cancel()
+        wsClient.connect(cfg.mode, cfg.symbols, profile.signalInterval, profile.trendInterval)
+        wsCollectorJob = scope.launch {
+            wsClient.events.collect { event ->
+                when (event) {
+                    is BinanceStreamEvent.MarkPriceUpdate -> {
+                        liveMarkPrices[event.symbol] = event.markPrice
+                        event.fundingRate?.let { fundingBySymbol[event.symbol] = it }
+                    }
+                    is BinanceStreamEvent.KlineUpdate -> {
+                        if (event.interval == profile.signalInterval && event.isClosed) {
+                            val list = signalRawBySymbol.getOrPut(event.symbol) { mutableListOf() }
+                            upsertClosedCandle(list, event.candle, maxSize = 200)
+                            latestCandleBySymbol[event.symbol] = event.candle
+                        } else if (event.interval == profile.trendInterval && event.isClosed) {
+                            val list = trendRawBySymbol.getOrPut(event.symbol) { mutableListOf() }
+                            upsertClosedCandle(list, event.candle, maxSize = 140)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun upsertClosedCandle(buf: MutableList<Candle>, c: Candle, maxSize: Int) {
+        val idx = buf.indexOfFirst { it.openTimeMs == c.openTimeMs }
+        if (idx >= 0) {
+            buf[idx] = c
+        } else {
+            buf.add(c)
+            if (buf.size > maxSize) {
+                buf.removeAt(0)
+            }
+        }
+    }
+
+    private suspend fun refreshTelemetryIfDue(client: BinanceFuturesClient, cfg: BotConfig, force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastTelemetryFetchMs < 30_000L) return
+        lastTelemetryFetchMs = now
+        for (sym in cfg.symbols) {
+            client.fetchFundingRate(sym)?.let { fundingBySymbol[sym] = it }
+            client.fetchBookSpread(sym)?.let { spreadBySymbol[sym] = it }
+        }
     }
 
     private fun buildClient(cfg: BotConfig): BinanceFuturesClient = BinanceFuturesClient(
@@ -540,7 +671,8 @@ class BotRuntimeManager(
 
     private suspend fun loadMarketSnapshots(
         client: BinanceFuturesClient,
-        cfg: BotConfig
+        cfg: BotConfig,
+        forceRest: Boolean = true
     ): Triple<Map<String, List<AnalyzedCandle>>, Map<String, List<TrendCandle>>, List<SymbolMarketSnapshot>> {
         val profile = cfg.activeProfile
         val analyzedMap = mutableMapOf<String, List<AnalyzedCandle>>()
@@ -549,8 +681,20 @@ class BotRuntimeManager(
         val allStrats = StrategyRegistry.all()
 
         for (sym in cfg.symbols) {
-            val sigRaw = client.fetchKlines(sym, profile.signalInterval, limit = 180, dropForming = true)
-            val trRaw = client.fetchKlines(sym, profile.trendInterval, limit = 120, dropForming = true)
+            val sigRaw = if (forceRest || signalRawBySymbol[sym].isNullOrEmpty()) {
+                val fetched = client.fetchKlines(sym, profile.signalInterval, limit = 180, dropForming = true)
+                signalRawBySymbol[sym] = fetched.toMutableList()
+                fetched
+            } else {
+                signalRawBySymbol[sym].orEmpty().toList()
+            }
+            val trRaw = if (forceRest || trendRawBySymbol[sym].isNullOrEmpty()) {
+                val fetched = client.fetchKlines(sym, profile.trendInterval, limit = 120, dropForming = true)
+                trendRawBySymbol[sym] = fetched.toMutableList()
+                fetched
+            } else {
+                trendRawBySymbol[sym].orEmpty().toList()
+            }
             if (sigRaw.isNotEmpty()) latestCandleBySymbol[sym] = sigRaw.last()
 
             val analyzed = Indicators.analyzeSignal(sigRaw)
@@ -559,8 +703,10 @@ class BotRuntimeManager(
             trendMap[sym] = trend
 
             val last = analyzed.lastOrNull() ?: continue
+            last.atrPct?.let { lastAtrPctBySymbol[sym] = it }
             val first = analyzed.takeLast(48).firstOrNull() ?: last
-            val change = if (first.candle.close > 0.0) ((last.candle.close - first.candle.close) / first.candle.close) * 100.0 else 0.0
+            val displayPrice = liveMarkPrices[sym] ?: last.candle.close
+            val change = if (first.candle.close > 0.0) ((displayPrice - first.candle.close) / first.candle.close) * 100.0 else 0.0
             val trLast = trend.lastOrNull()
             val trSide = trLast?.trendEma?.let { if (trLast.candle.close > it) PositionSide.LONG else PositionSide.SHORT }
             val slopeOk = trLast?.slope?.let { s ->
@@ -584,10 +730,13 @@ class BotRuntimeManager(
             val consensus = if (nonNull.isNotEmpty() && nonNull.toSet().size == 1) nonNull.size else 0
             val intervalMs = profile.intervalMinutes * 60_000L
             val nextClose = ((System.currentTimeMillis() / intervalMs) + 1) * intervalMs
+            val funding = fundingBySymbol[sym]
+            val spread = spreadBySymbol[sym]
+            val skipHint = buildSkipHint(last, funding, spread, consensus, cfg)
 
             snaps += SymbolMarketSnapshot(
                 symbol = sym,
-                price = last.candle.close,
+                price = displayPrice,
                 changePct = change,
                 nextCandleCloseMs = nextClose,
                 trendDirection = trSide,
@@ -598,10 +747,41 @@ class BotRuntimeManager(
                 atrRegimeLabel = atrRegime,
                 sparkline = analyzed.takeLast(28).map { it.candle.close },
                 strategySignals = signals,
-                consensusCount = consensus
+                consensusCount = consensus,
+                skipHint = skipHint,
+                fundingRate = funding,
+                spreadPct = spread
             )
         }
         return Triple(analyzedMap, trendMap, snaps)
+    }
+
+    private fun buildSkipHint(
+        last: AnalyzedCandle,
+        funding: Double?,
+        spread: Double?,
+        consensus: Int,
+        cfg: BotConfig
+    ): String {
+        val profile = cfg.activeProfile
+        if (consensus >= 1) return "SIGNAL READY"
+        val rtCost = SizingUtils.effectiveRoundTripCost(cfg).toDouble()
+        val minSlForFee = rtCost / profile.maxCostR
+        val minAtrForFee = minSlForFee / profile.slAtr
+        val minAtr = maxOf(cfg.minAtrPctBase * profile.atrScale, minAtrForFee)
+        val atr = last.atrPct
+        val adx = last.adx
+        return when {
+            atr != null && atr < minAtr ->
+                "ATR ${String.format(java.util.Locale.US, "%.2f%%", atr * 100)} < ${String.format(java.util.Locale.US, "%.2f%%", minAtr * 100)}"
+            adx != null && adx < profile.minAdx ->
+                "ADX ${String.format(java.util.Locale.US, "%.1f", adx)} < ${String.format(java.util.Locale.US, "%.0f", profile.minAdx)}"
+            spread != null && spread > cfg.maxSpreadPct ->
+                "SPREAD ${String.format(java.util.Locale.US, "%.3f%%", spread * 100)}"
+            funding != null && kotlin.math.abs(funding) > cfg.maxFundingRateAbs ->
+                "FUND ${String.format(java.util.Locale.US, "%.3f%%", funding * 100)}"
+            else -> "WAIT CROSS"
+        }
     }
 
     private fun formatNetworkError(err: Throwable): String {

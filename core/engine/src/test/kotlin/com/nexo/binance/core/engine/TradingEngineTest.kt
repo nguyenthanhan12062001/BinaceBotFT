@@ -82,4 +82,48 @@ class TradingEngineTest {
         assertEquals("BUY", params["side"])
         assertEquals("SHORT", params["positionSide"])
     }
+
+    @Test
+    fun makerCost_isLowerThanTakerCost() {
+        val takerCfg = BotConfig(entryOrderType = com.nexo.binance.core.model.EntryOrderType.MARKET)
+        val makerCfg = BotConfig(entryOrderType = com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER)
+        assertTrue(SizingUtils.effectiveRoundTripCost(makerCfg) < SizingUtils.effectiveRoundTripCost(takerCfg))
+    }
+
+    @Test
+    fun trailingStop_onlyTightensInFavorOfPosition() {
+        val cfg = BotConfig(trailingStopEnabled = true, trailingAtrMult = 1.5, minSlPct = 0.002, maxSlPct = 0.012)
+        val tick = BigDecimal("0.1")
+        val longTight = SizingUtils.computeTrailingStop(PositionSide.LONG, 105.0, BigDecimal("100.0"), 0.01, tick, cfg)
+        assertTrue(longTight != null && longTight > BigDecimal("100.0"))
+        val longNoLoosen = SizingUtils.computeTrailingStop(PositionSide.LONG, 101.0, longTight, 0.01, tick, cfg)
+        assertEquals(longTight, longNoLoosen)
+
+        val shortTight = SizingUtils.computeTrailingStop(PositionSide.SHORT, 95.0, BigDecimal("100.0"), 0.01, tick, cfg)
+        assertTrue(shortTight != null && shortTight < BigDecimal("100.0"))
+        val shortNoLoosen = SizingUtils.computeTrailingStop(PositionSide.SHORT, 99.0, shortTight, 0.01, tick, cfg)
+        assertEquals(shortTight, shortNoLoosen)
+    }
+
+    @Test
+    fun paperExchange_partialCloseKeepsRemainingPosition() = runBlocking {
+        val prices = mutableMapOf("BTCUSDT" to BigDecimal("50000"))
+        val paper = PaperExchange(
+            priceProvider = { prices.getValue(it) },
+            initialStore = PaperStoreState(realizedBalance = BigDecimal("2000")),
+            feeRate = BigDecimal("0.0005"),
+            slippageRate = BigDecimal("0.0001")
+        )
+        paper.market("BTCUSDT", PositionSide.LONG, BigDecimal("0.02"), "CID-P1", close = false)
+        prices["BTCUSDT"] = BigDecimal("51000")
+        paper.market("BTCUSDT", PositionSide.LONG, BigDecimal("0.01"), "CID-PT-1", close = true)
+        val openAfterPartial = paper.positions()["BTCUSDT" to PositionSide.LONG]
+        assertTrue(openAfterPartial != null && openAfterPartial.first.compareTo(BigDecimal("0.01")) == 0)
+
+        prices["BTCUSDT"] = BigDecimal("52000")
+        paper.market("BTCUSDT", PositionSide.LONG, BigDecimal("0.01"), "CID-CL-1", close = true)
+        assertTrue(paper.positions().isEmpty())
+        val summary = paper.tradeResult("BTCUSDT", PositionSide.LONG, "CID-P1", 0L)
+        assertTrue(summary != null && summary.netPnl > BigDecimal.ZERO)
+    }
 }

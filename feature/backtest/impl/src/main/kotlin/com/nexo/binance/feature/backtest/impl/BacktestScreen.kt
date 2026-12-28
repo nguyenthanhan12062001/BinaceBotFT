@@ -93,6 +93,7 @@ class BacktestViewModel(
                 if (!next.add(event.symbol) && next.size > 1) next.remove(event.symbol)
                 cur.copy(selectedSymbols = next)
             }
+            is BacktestUiEvent.SetUseMakerFee -> _state.update { it.copy(useMakerFee = event.useMaker) }
             BacktestUiEvent.Run -> startBacktest()
             BacktestUiEvent.Cancel -> {
                 btJob?.cancel()
@@ -117,6 +118,7 @@ class BacktestViewModel(
                         signalInterval = cur.interval,
                         strategies = cur.selectedStrategies,
                         startBalance = baseCfg.paperBalance.toDouble(),
+                        useMakerFee = cur.useMakerFee,
                         botConfig = baseCfg
                     )
                 ) { pct, msg ->
@@ -189,6 +191,15 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                     }
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SegPill("Taker 0.05%", !st.useMakerFee, Modifier.weight(1f)) {
+                    viewModel.onEvent(BacktestUiEvent.SetUseMakerFee(false))
+                }
+                SegPill("Maker 0.02%", st.useMakerFee, Modifier.weight(1f)) {
+                    viewModel.onEvent(BacktestUiEvent.SetUseMakerFee(true))
+                }
+            }
             Spacer(Modifier.height(12.dp))
             if (st.isRunning) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -236,10 +247,25 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                     lineColor = BotColors.Accent
                 )
             }
+            val altIs = res.altFeeInSample
+            val altOos = res.altFeeOutOfSample
+            if (altIs != null && altOos != null) {
+                val altLabel = if (res.config.useMakerFee) "TAKER 0.05%" else "MAKER 0.02%"
+                QuantCard(containerColor = BotColors.SurfaceTerminal) {
+                    Text("${s.feeComparisonLabel} ($altLabel)", style = MaterialTheme.typography.titleSmall, color = BotColors.Cyan, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        StatsColumn("IS ($altLabel)", altIs, BotColors.TextSecondary, Modifier.weight(1f))
+                        Box(Modifier.width(1.dp).height(96.dp).background(BotColors.Border))
+                        StatsColumn("OOS ($altLabel)", altOos, BotColors.TextSecondary, Modifier.weight(1f))
+                    }
+                }
+            }
             // Consistent status footer matching actual result mode!
             QuantCard(containerColor = BotColors.SurfaceTerminal) {
+                val feeTag = if (res.config.useMakerFee) "MAKER" else "TAKER"
                 Text(
-                    "Mode: ${res.config.mode.name} | Period: ${res.config.days}d | Profile: ${res.config.signalInterval} | Symbols: ${res.config.symbols.size}",
+                    "Mode: ${res.config.mode.name} | Fee: $feeTag | Period: ${res.config.days}d | Profile: ${res.config.signalInterval} | Symbols: ${res.config.symbols.size}",
                     fontFamily = MonoFontFamily,
                     fontSize = 10.sp,
                     color = BotColors.TextSecondary
