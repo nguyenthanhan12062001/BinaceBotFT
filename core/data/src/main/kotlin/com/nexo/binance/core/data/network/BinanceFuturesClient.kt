@@ -9,6 +9,7 @@ import com.nexo.binance.core.model.Candle
 import com.nexo.binance.core.model.ExchangeFilter
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.ProtectionOrder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -146,7 +147,7 @@ class BinanceFuturesClient(
             val eq = equityBalance()
             "Signed OK • Equity ${eq.setScale(2, java.math.RoundingMode.HALF_UP)} USDT • ${sync.latencyMs}ms"
         }
-    }
+    }.onFailure { if (it is CancellationException) throw it }
 
     override suspend fun setup() {
         syncServerTime()
@@ -175,7 +176,7 @@ class BinanceFuturesClient(
         runCatching {
             val raw = executePublic("/fapi/v1/premiumIndex", mapOf("symbol" to symbol))
             JSONObject(raw).optString("lastFundingRate").takeIf { it.isNotBlank() }?.toDoubleOrNull()
-        }.getOrNull()
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
     }
 
     suspend fun fetchBookSpread(symbol: String): Double? = withContext(Dispatchers.IO) {
@@ -186,7 +187,7 @@ class BinanceFuturesClient(
             val ask = obj.optString("askPrice").toDoubleOrNull() ?: return@runCatching null
             val mid = (bid + ask) / 2.0
             if (mid > 0.0 && ask >= bid) (ask - bid) / mid else null
-        }.getOrNull()
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
     }
 
     override suspend fun equityBalance(): BigDecimal {
@@ -395,6 +396,8 @@ class BinanceFuturesClient(
                     }
                     throw ExchangeException.Ambiguous("Binance HTTP ${resp.code}: $msg")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: ExchangeException.Rejected) {
                 throw e
             } catch (e: Exception) {

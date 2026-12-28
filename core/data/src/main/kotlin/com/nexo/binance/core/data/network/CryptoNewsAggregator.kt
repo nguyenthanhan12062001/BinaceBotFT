@@ -25,6 +25,8 @@ data class NewsAggregationResult(
  */
 class CryptoNewsAggregator(
     private val client: OkHttpClient = OkHttpClient.Builder()
+        .dns(Ipv4FirstDns)
+        .retryOnConnectionFailure(true)
         .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()

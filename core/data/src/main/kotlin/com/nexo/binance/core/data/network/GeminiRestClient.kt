@@ -12,15 +12,30 @@ import com.nexo.binance.core.model.GeminiModelOption
 import com.nexo.binance.core.model.NewsHeadline
 import com.nexo.binance.core.model.PositionSlot
 import com.nexo.binance.core.model.SymbolMarketSnapshot
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
+
+internal object Ipv4FirstDns : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        val all = Dns.SYSTEM.lookup(hostname)
+        val ipv4 = all.filterIsInstance<Inet4Address>()
+        val ipv6 = all.filterNot { it is Inet4Address }
+        return if (ipv4.isNotEmpty()) ipv4 + ipv6 else all
+    }
+}
 
 /**
  * Direct Gemini Free-Tier REST API client via OkHttp.
@@ -28,10 +43,7 @@ import java.util.concurrent.TimeUnit
  */
 class GeminiRestClient(
     private val apiKeyProvider: () -> String,
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(28, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient = defaultHttpClient()
 ) {
     @Volatile
     var preferredModel: String = ""
@@ -39,7 +51,15 @@ class GeminiRestClient(
     @Volatile
     private var autoDiscoveredModel: String? = null
 
+    @Volatile
+    private var cachedLiveModels: List<GeminiModelOption> = emptyList()
+
     fun isConfigured(): Boolean = resolveKey().isNotBlank()
+
+    fun hasLoadedLiveModels(): Boolean = cachedLiveModels.isNotEmpty()
+
+    fun currentAvailableModels(): List<GeminiModelOption> =
+        if (cachedLiveModels.isNotEmpty()) cachedLiveModels else BUILTIN_FREE_TIER_MODELS
 
     private fun resolveKey(): String {
         val raw = apiKeyProvider().trim()
@@ -51,29 +71,38 @@ class GeminiRestClient(
         if (key.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Chưa có Gemini API Key. Nhập key miễn phí trước khi tải model."))
         }
+        val probeClient = client.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
         runCatching {
             val collected = mutableListOf<GeminiModelOption>()
             var pageToken: String? = null
             var pages = 0
             while (pages < 2) {
                 pages++
-                val baseUrl = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
+                val baseUrl = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
                 val url = if (pageToken.isNullOrBlank()) baseUrl else "$baseUrl&pageToken=$pageToken"
                 val req = Request.Builder()
                     .url(url)
                     .header("x-goog-api-key", key)
                     .get()
                     .build()
-                val raw = client.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (resp.code == 401 || resp.code == 403) {
-                        error("Gemini API Key không hợp lệ hoặc bị từ chối (HTTP ${resp.code}).")
+                val raw = try {
+                    probeClient.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (resp.code == 401 || resp.code == 403) {
+                            error("Gemini API Key không hợp lệ hoặc bị từ chối (HTTP ${resp.code}).")
+                        }
+                        if (!resp.isSuccessful) {
+                            val msg = runCatching { JSONObject(body).optJSONObject("error")?.optString("message") }.getOrNull().orEmpty()
+                            error("Load models HTTP ${resp.code}${if (msg.isNotBlank()) ": $msg" else ""}")
+                        }
+                        body
                     }
-                    if (!resp.isSuccessful) {
-                        val msg = runCatching { JSONObject(body).optJSONObject("error")?.optString("message") }.getOrNull().orEmpty()
-                        error("Load models HTTP ${resp.code}${if (msg.isNotBlank()) ": $msg" else ""}")
-                    }
-                    body
+                } catch (io: IOException) {
+                    client.connectionPool.evictAll()
+                    throw io
                 }
                 val root = JSONObject(raw)
                 val arr = root.optJSONArray("models") ?: JSONArray()
@@ -101,14 +130,17 @@ class GeminiRestClient(
                 if (pageToken == null) break
             }
             val sorted = collected.distinctBy { it.id }.sortedBy { modelPriority(it.id) }
-            sorted.firstOrNull()?.let { autoDiscoveredModel = it.id }
+            if (sorted.isNotEmpty()) {
+                cachedLiveModels = sorted
+                autoDiscoveredModel = sorted.first().id
+            }
             sorted
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
         val prompt = "Reply ONLY with JSON: {\"status\":\"ok\"}"
-        generateJsonWithModel(prompt, maxTokens = 80).map { (usedModel, _) ->
+        generateJsonWithModel(prompt, maxTokens = 80, fastProbe = true).map { (usedModel, _) ->
             "Gemini OK ($usedModel)"
         }
     }
@@ -161,12 +193,21 @@ class GeminiRestClient(
     }
 
     private suspend fun generateJson(prompt: String, maxTokens: Int): Result<JSONObject> =
-        generateJsonWithModel(prompt, maxTokens).map { it.second }
+        generateJsonWithModel(prompt, maxTokens, fastProbe = false).map { it.second }
 
-    private suspend fun generateJsonWithModel(prompt: String, maxTokens: Int): Result<Pair<String, JSONObject>> {
+    private suspend fun generateJsonWithModel(
+        prompt: String,
+        maxTokens: Int,
+        fastProbe: Boolean
+    ): Result<Pair<String, JSONObject>> {
         val key = resolveKey()
         if (key.isBlank()) {
             return Result.failure(IllegalStateException("Chưa có Gemini API Key. Nhập key miễn phí trong Cài đặt → API & Bảo mật."))
+        }
+        val activeClient = if (fastProbe) {
+            client.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+        } else {
+            client
         }
         val candidates = LinkedHashSet<String>()
         preferredModel.trim().takeIf { it.isNotEmpty() }?.let { candidates += it }
@@ -174,26 +215,32 @@ class GeminiRestClient(
         candidates.addAll(DEFAULT_FALLBACK_MODELS)
 
         var lastFailure: Throwable? = null
+        var transientRetries = 0
         for (modelId in candidates) {
-            val res = callGeminiModel(modelId, key, prompt, maxTokens)
+            val res = callGeminiModel(activeClient, modelId, key, prompt, maxTokens)
             if (res.isSuccess) return Result.success(modelId to res.getOrThrow())
             lastFailure = res.exceptionOrNull()
-            if (!isModelNotFoundError(lastFailure)) return Result.failure(lastFailure!!)
+            if (isModelNotFoundError(lastFailure)) continue
+            if (isTransientModelError(lastFailure) && transientRetries < 2) {
+                transientRetries++
+                continue
+            }
+            return Result.failure(friendlyFailure(lastFailure!!))
         }
 
         // All static/cached candidates 404'd: dynamically query GET /v1beta/models for this key.
         val liveModels = listSupportedModels().getOrNull().orEmpty()
         for (opt in liveModels) {
             if (opt.id in candidates) continue
-            val res = callGeminiModel(opt.id, key, prompt, maxTokens)
+            val res = callGeminiModel(activeClient, opt.id, key, prompt, maxTokens)
             if (res.isSuccess) {
                 autoDiscoveredModel = opt.id
                 return Result.success(opt.id to res.getOrThrow())
             }
             lastFailure = res.exceptionOrNull()
-            if (!isModelNotFoundError(lastFailure)) return Result.failure(lastFailure!!)
+            if (!isModelNotFoundError(lastFailure)) return Result.failure(friendlyFailure(lastFailure!!))
         }
-        return Result.failure(lastFailure ?: IllegalStateException("Không tìm thấy model Gemini khả dụng cho API Key này."))
+        return Result.failure(lastFailure?.let(::friendlyFailure) ?: IllegalStateException("Không tìm thấy model Gemini khả dụng cho API Key này."))
     }
 
     private fun isModelNotFoundError(err: Throwable?): Boolean {
@@ -201,21 +248,39 @@ class GeminiRestClient(
         return msg.contains("HTTP 404") || msg.contains("not found", ignoreCase = true) || msg.contains("not supported for generateContent", ignoreCase = true)
     }
 
+    private fun isTransientModelError(err: Throwable?): Boolean {
+        if (err is SocketTimeoutException) return true
+        val msg = err?.message.orEmpty()
+        return msg.contains("HTTP 500") || msg.contains("HTTP 502") || msg.contains("HTTP 503") || msg.contains("HTTP 504") ||
+            msg.contains("timeout", ignoreCase = true)
+    }
+
+    private fun friendlyFailure(err: Throwable): Throwable =
+        if (err is SocketTimeoutException || err.message?.contains("timeout", ignoreCase = true) == true) {
+            SocketTimeoutException("Gemini bị timeout — kiểm tra mạng/VPN hoặc bấm Tải Models để chọn model nhẹ hơn (vd: gemini-3.5-flash-lite).")
+        } else {
+            err
+        }
+
     private fun modelPriority(id: String): Int {
         val low = id.lowercase()
         return when {
-            low == "gemini-flash-latest" -> 0
-            low == "gemini-2.5-flash-lite" -> 1
-            low.startsWith("gemini-3") && low.contains("flash-lite") -> 2
-            low.startsWith("gemini-3") && low.contains("flash") -> 3
-            low.contains("flash-lite") -> 4
-            low.contains("flash") -> 5
-            low.contains("pro") -> 6
-            else -> 7
+            low == "gemini-3.5-flash-lite" -> 0
+            low == "gemini-helium" -> 1
+            low == "gemini-4-hydrogen" -> 2
+            low == "gemini-3.8-flash" -> 3
+            low == "gemini-3.6-flash" -> 4
+            low == "gemini-flash-latest" -> 5
+            low == "gemini-2.5-flash-lite" -> 6
+            low.contains("flash-lite") -> 7
+            low.contains("flash") -> 8
+            low.contains("pro") -> 9
+            else -> 10
         }
     }
 
     private fun callGeminiModel(
+        http: OkHttpClient,
         model: String,
         apiKey: String,
         prompt: String,
@@ -240,32 +305,37 @@ class GeminiRestClient(
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
-        client.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (resp.code == 429) {
-                error("Gemini Free-Tier đạt giới hạn tốc độ (HTTP 429). Vui lòng đợi 30–60s rồi thử lại.")
+        try {
+            http.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (resp.code == 429) {
+                    error("Gemini Free-Tier đạt giới hạn tốc độ (HTTP 429). Vui lòng đợi 30–60s rồi thử lại.")
+                }
+                if (resp.code == 401 || resp.code == 403) {
+                    error("Gemini API Key không hợp lệ hoặc bị từ chối (HTTP ${resp.code}).")
+                }
+                if (!resp.isSuccessful) {
+                    val msg = runCatching {
+                        JSONObject(raw).optJSONObject("error")?.optString("message")
+                    }.getOrNull().orEmpty()
+                    error("Gemini HTTP ${resp.code} ($model)${if (msg.isNotBlank()) ": $msg" else ""}")
+                }
+                val root = JSONObject(raw)
+                val text = root.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text")
+                    .orEmpty()
+                if (text.isBlank()) error("Gemini trả về nội dung trống")
+                extractJsonObject(text)
             }
-            if (resp.code == 401 || resp.code == 403) {
-                error("Gemini API Key không hợp lệ hoặc bị từ chối (HTTP ${resp.code}).")
-            }
-            if (!resp.isSuccessful) {
-                val msg = runCatching {
-                    JSONObject(raw).optJSONObject("error")?.optString("message")
-                }.getOrNull().orEmpty()
-                error("Gemini HTTP ${resp.code} ($model)${if (msg.isNotBlank()) ": $msg" else ""}")
-            }
-            val root = JSONObject(raw)
-            val text = root.optJSONArray("candidates")
-                ?.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?.optJSONObject(0)
-                ?.optString("text")
-                .orEmpty()
-            if (text.isBlank()) error("Gemini trả về nội dung trống")
-            extractJsonObject(text)
+        } catch (io: IOException) {
+            client.connectionPool.evictAll()
+            throw io
         }
-    }
+    }.onFailure { if (it is CancellationException) throw it }
 
     private fun extractJsonObject(text: String): JSONObject {
         val cleaned = text.trim()
@@ -281,10 +351,29 @@ class GeminiRestClient(
 
     companion object {
         private val DEFAULT_FALLBACK_MODELS = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-helium",
+            "gemini-4-hydrogen",
             "gemini-flash-latest",
-            "gemini-2.5-flash-lite",
-            "gemini-3-flash-preview",
-            "gemini-2.5-flash"
+            "gemini-2.5-flash-lite"
         )
+
+        val BUILTIN_FREE_TIER_MODELS = listOf(
+            GeminiModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Free Tier • Siêu nhanh"),
+            GeminiModelOption("gemini-helium", "Gemini Helium", "Free Tier • Nhanh & thông minh"),
+            GeminiModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Free Tier • Cân bằng"),
+            GeminiModelOption("gemini-3.8-flash", "Gemini 3.8 Flash", "Free Tier • Flash mới"),
+            GeminiModelOption("gemini-3.6-flash", "Gemini 3.6 Flash", "Free Tier • Flash"),
+            GeminiModelOption("gemini-flash-latest", "Gemini Flash Latest", "Alias Flash mới nhất"),
+            GeminiModelOption("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", "Legacy Flash-Lite")
+        )
+
+        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .dns(Ipv4FirstDns)
+            .retryOnConnectionFailure(true)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .build()
     }
 }

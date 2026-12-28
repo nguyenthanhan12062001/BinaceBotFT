@@ -40,6 +40,10 @@ class AiRuntimeCoordinator(
 
     suspend fun loadSupportedModels(): Result<List<GeminiModelOption>> = gemini.listSupportedModels()
 
+    fun availableModels(): List<GeminiModelOption> = gemini.currentAvailableModels()
+
+    fun hasLoadedLiveModels(): Boolean = gemini.hasLoadedLiveModels()
+
     fun triggerAutoGateCheckIfDue(snapshots: List<SymbolMarketSnapshot>) {
         if (!gemini.isConfigured()) return
         if (gateJob?.isActive == true) return

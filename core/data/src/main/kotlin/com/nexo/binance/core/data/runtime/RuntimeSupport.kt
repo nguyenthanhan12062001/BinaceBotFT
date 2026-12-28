@@ -189,6 +189,9 @@ internal fun applyNewsGateTransition(
             pause = false
             aiPaused = false
             onLog(LogLevel.INFO, "AI", "Auto-Resumed entries [NORMAL]: ${status.summaryVi}")
+        } else {
+            val lvl = if (status.riskLevel == AiRiskLevel.ELEVATED) LogLevel.WARN else LogLevel.INFO
+            onLog(lvl, "AI", "News Gate [${status.riskLevel.name} | ${status.sentiment.name} | ${status.sourceCount} src]: ${status.summaryVi}")
         }
     }
     return snap.copy(

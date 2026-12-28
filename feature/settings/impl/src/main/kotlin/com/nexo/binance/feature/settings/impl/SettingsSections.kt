@@ -242,6 +242,14 @@ internal fun SettingsCredentialsCard(
                 modifier = Modifier.weight(1f)
             ) { onEvent(SettingsUiEvent.RefreshFilters) }
         }
+        st.statusMessage?.let { msg ->
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = msg,
+                fontSize = 11.sp,
+                color = if (st.statusIsError) BotColors.Loss else BotColors.Profit
+            )
+        }
     }
 }
 

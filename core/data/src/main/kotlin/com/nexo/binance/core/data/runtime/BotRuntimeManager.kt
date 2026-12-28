@@ -38,6 +38,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +51,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.math.BigDecimal
 
 /**
@@ -101,6 +103,7 @@ class BotRuntimeManager(
         logEvent(lvl, tag, msg)
     }
     private var loopJob: Job? = null
+    private val networkWakeChannel = Channel<Unit>(Channel.CONFLATED)
     private var engine: TradingEngine? = null
     private var filters: Map<String, ExchangeFilter> = emptyMap()
 
@@ -353,9 +356,12 @@ class BotRuntimeManager(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Exception) {
-                logEvent(LogLevel.WARN, "LOOP", "Loop error; retry in 20s: ${err.message}")
-                _snapshot.value = _snapshot.value.copy(lastSyncError = err.message)
-                delay(20_000L)
+                if (!scope.isActive || loopJob?.isActive != true || err.cause is CancellationException) break
+                val msg = formatNetworkError(err)
+                logEvent(LogLevel.WARN, "LOOP", "Loop error; retry in 8s: $msg")
+                _snapshot.value = _snapshot.value.copy(lastSyncError = msg)
+                while (networkWakeChannel.tryReceive().isSuccess) Unit
+                withTimeoutOrNull(8_000L) { networkWakeChannel.receive() }
             }
         }
     }
@@ -376,6 +382,7 @@ class BotRuntimeManager(
     }
 
     fun onNetworkAvailable() {
+        networkWakeChannel.trySend(Unit)
         scope.launch {
             if (_snapshot.value.isServiceRunning) {
                 marketFeed.triggerReconnectNow()
@@ -463,35 +470,26 @@ class BotRuntimeManager(
         logEvent(LogLevel.INFO, "NET", "Exchange filters refreshed (${filters.size} symbols)")
         filters.size
     }
-
     suspend fun testBinanceApi(): Result<String> = buildClient(prefs.getConfig()).testConnection()
 
     suspend fun runBacktest(btConfig: BacktestConfig, onProgress: (Float, String) -> Unit): BacktestResult =
         BacktestEngine.run(btConfig, loadCandlesForBacktest(localStore, btConfig, onProgress), onProgress)
-
     suspend fun runBacktestGridSearch(btConfig: BacktestConfig, onProgress: (Float, String) -> Unit): List<BacktestGridCandidate> =
         BacktestEngine.runGridSearch(btConfig, loadCandlesForBacktest(localStore, btConfig, onProgress), onProgress)
-
     private fun handleAiNewsGate(status: AiNewsGateStatus) {
         val snap = _snapshot.value
-        val st = engine?.currentState() ?: snap.engineState
-        _snapshot.value = applyNewsGateTransition(snap, _configState.value, st, status) { l, t, m -> logEvent(l, t, m) }
+        _snapshot.value = applyNewsGateTransition(snap, _configState.value, engine?.currentState() ?: snap.engineState, status) { l, t, m -> logEvent(l, t, m) }
     }
-
     suspend fun applyBacktestPreset(
         symbols: List<String>, interval: String, strategies: Set<StrategyId>, useMakerFee: Boolean,
         strictFilters: Boolean? = null, trendPullback: Boolean? = null, slAtrOverride: Double? = null, rrOverride: Double? = null
     ) {
-        val updated = mergeBacktestPreset(prefs.getConfig(), symbols, interval, strategies, useMakerFee, strictFilters, trendPullback, slAtrOverride, rrOverride)
-        prefs.saveConfig(updated)
+        prefs.saveConfig(mergeBacktestPreset(prefs.getConfig(), symbols, interval, strategies, useMakerFee, strictFilters, trendPullback, slAtrOverride, rrOverride))
         logEvent(LogLevel.INFO, "BT", "Applied config [$interval | ${if (useMakerFee) "MAKER" else "TAKER"} | SL=${slAtrOverride ?: "prof"} RR=${rrOverride ?: "prof"}]")
     }
-
     suspend fun getCachedCandleSummary(symbols: List<String>): Int = symbols.sumOf { localStore.cachedCandleCount(it, "1m") }
     fun computeAnalytics(trades: List<ClosedTradeRecord>, startEquity: Double): TradeAnalytics = AnalyticsCalculator.compute(trades, startEquity)
     fun buildTradesCsv(trades: List<ClosedTradeRecord>): String = formatTradesCsv(trades)
     fun buildLogsText(logs: List<LogEvent>): String = formatLogsText(logs)
-    private fun buildClient(cfg: BotConfig): BinanceFuturesClient = BinanceFuturesClient(
-        mode = cfg.mode, apiKey = vault.binanceApiKey, apiSecret = vault.binanceApiSecret, symbols = cfg.symbols, leverage = cfg.leverage
-    )
+    private fun buildClient(cfg: BotConfig) = BinanceFuturesClient(cfg.mode, vault.binanceApiKey, vault.binanceApiSecret, cfg.symbols, cfg.leverage)
 }

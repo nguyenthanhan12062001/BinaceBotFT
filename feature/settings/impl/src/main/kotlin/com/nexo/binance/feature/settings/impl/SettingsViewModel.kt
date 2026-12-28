@@ -25,12 +25,20 @@ class SettingsViewModel(
             apiSecret = runtime.vault.binanceApiSecret,
             telegramToken = runtime.vault.telegramToken,
             telegramChatId = runtime.vault.telegramChatId,
-            geminiApiKey = runtime.vault.geminiApiKey
+            geminiApiKey = runtime.vault.geminiApiKey,
+            geminiModels = runtime.ai.availableModels()
         )
     )
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
 
     init {
+        if (runtime.ai.isGeminiConfigured() && !runtime.ai.hasLoadedLiveModels()) {
+            viewModelScope.launch {
+                runtime.ai.loadSupportedModels().onSuccess { models ->
+                    if (models.isNotEmpty()) _state.update { it.copy(geminiModels = models) }
+                }
+            }
+        }
         viewModelScope.launch {
             combine(runtime.languageFlow, runtime.configFlow, runtime.snapshot) { lang, cfg, snap ->
                 Triple(lang, cfg, snap)
@@ -165,6 +173,13 @@ class SettingsViewModel(
                         statusIsError = false
                     )
                 }
+                if (event.geminiApiKey.isNotBlank()) {
+                    viewModelScope.launch {
+                        runtime.ai.loadSupportedModels().onSuccess { models ->
+                            if (models.isNotEmpty()) _state.update { it.copy(geminiModels = models) }
+                        }
+                    }
+                }
             }
             is SettingsUiEvent.SelectGeminiModel -> viewModelScope.launch {
                 val label = event.modelId.ifBlank { "Auto" }
@@ -180,9 +195,10 @@ class SettingsViewModel(
                 _state.update { it.copy(isLoadingModels = true) }
                 val res = runtime.ai.loadSupportedModels()
                 res.onSuccess { models ->
+                    val list = models.ifEmpty { runtime.ai.availableModels() }
                     _state.update {
                         it.copy(
-                            geminiModels = models,
+                            geminiModels = list,
                             isLoadingModels = false,
                             statusMessage = "Loaded ${models.size} Gemini models",
                             statusIsError = false
@@ -191,6 +207,7 @@ class SettingsViewModel(
                 }.onFailure { err ->
                     _state.update {
                         it.copy(
+                            geminiModels = runtime.ai.availableModels(),
                             isLoadingModels = false,
                             statusMessage = err.message ?: "Failed to load Gemini models",
                             statusIsError = true
@@ -217,9 +234,9 @@ class SettingsViewModel(
                     _state.update { it.copy(geminiApiKey = draft) }
                 }
                 val res = runtime.ai.testGemini()
-                if (res.isSuccess && _state.value.geminiModels.isEmpty()) {
+                if (res.isSuccess && !runtime.ai.hasLoadedLiveModels()) {
                     runtime.ai.loadSupportedModels().onSuccess { models ->
-                        _state.update { it.copy(geminiModels = models) }
+                        if (models.isNotEmpty()) _state.update { it.copy(geminiModels = models) }
                     }
                 }
                 _state.update { it.copy(statusMessage = res.getOrElse { e -> e.message ?: "Gemini test failed" }, statusIsError = res.isFailure) }
