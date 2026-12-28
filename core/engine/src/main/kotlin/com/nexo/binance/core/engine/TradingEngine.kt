@@ -380,7 +380,11 @@ class TradingEngine(
 
         val found = strategies.associateWith { it.generateSignal(signalFrame, trendFrame, profile, cfg) }
         val nonNullSides = found.values.filterNotNull().toSet()
-        if (nonNullSides.size != 1) return
+        if (nonNullSides.size > 1) {
+            onLog(LogLevel.INFO, "ENGINE", "Skip $symbol: conflicting strategy signals", false)
+            return
+        }
+        if (nonNullSides.isEmpty()) return
 
         val side = nonNullSides.first()
         val agreeing = found.filterValues { it == side }.keys.toList()
@@ -399,7 +403,17 @@ class TradingEngine(
         if (key in state.slots) return
 
         val plan = owner.exitPlan(signalFrame.last(), profile, cfg)
-        if (!SizingUtils.worthTrading(plan, cfg) || plan == null) return
+        if (plan == null || !SizingUtils.worthTrading(plan, cfg)) {
+            val cost = 2.0 * (cfg.feeRate.toDouble() + cfg.slippageRate.toDouble())
+            val reason = if (plan == null || plan.slPct <= 0.0) {
+                "missing ATR/SL plan"
+            } else {
+                val costR = cost / plan.slPct
+                "cost/SL too high (costR=${"%.2f".format(costR)} > max ${"%.2f".format(profile.maxCostR)})"
+            }
+            onLog(LogLevel.INFO, "ENGINE", "Skip $symbol ${side.id}: $reason", false)
+            return
+        }
 
         val equity = account()
         val block = blockReason(equity, pauseNewEntries)
@@ -408,7 +422,11 @@ class TradingEngine(
             return
         }
 
-        val filter = filtersProvider()[symbol] ?: return
+        val filter = filtersProvider()[symbol]
+        if (filter == null) {
+            onLog(LogLevel.WARN, "ENGINE", "Skip $symbol ${side.id}: exchange filter missing", false)
+            return
+        }
         val price = exchange.price(symbol)
         val baseQtyResult = SizingUtils.calcBaseQty(price, filter, equity, plan.slPct, cfg)
         val baseQty = baseQtyResult.getOrElse {

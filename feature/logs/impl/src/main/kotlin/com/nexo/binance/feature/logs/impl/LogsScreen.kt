@@ -109,7 +109,7 @@ fun LogsScreen(
 ) {
     val s = LocalBotStrings.current
     val st = viewModel.state.collectAsStateWithLifecycle().value
-    val fmt = SimpleDateFormat("HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+    val fmt = SimpleDateFormat("HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getDefault() }
 
     LaunchedEffect(Unit) {
         viewModel.effects.collect { eff ->

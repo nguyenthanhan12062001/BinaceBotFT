@@ -86,10 +86,11 @@ class BotRuntimeManager(
         val friendly = formatNetworkError(err)
         _snapshot.value = _snapshot.value.copy(
             isServiceRunning = false,
+            pauseNewEntries = false,
             lastSyncError = friendly,
             status = computeStatus(
                 engine?.currentState() ?: _snapshot.value.engineState,
-                _snapshot.value.pauseNewEntries,
+                false,
                 false
             )
         )
@@ -262,11 +263,12 @@ class BotRuntimeManager(
 
                 _snapshot.value = _snapshot.value.copy(
                     isServiceRunning = true,
+                    pauseNewEntries = false,
                     latencyMs = sync.latencyMs,
                     timeOffsetMs = sync.offsetMs,
                     timeSynced = true,
                     cachedFiltersCount = filters.size,
-                    status = computeStatus(eng.currentState(), _snapshot.value.pauseNewEntries, true)
+                    status = computeStatus(eng.currentState(), false, true)
                 )
                 logEvent(
                     LogLevel.INFO,
@@ -293,6 +295,22 @@ class BotRuntimeManager(
                                 if (prevOpen != null && openTime != prevOpen) {
                                     engineMutex.withLock {
                                         eng.onCandle(sym, sigList, trList, _snapshot.value.pauseNewEntries)
+                                    }
+                                    snaps.firstOrNull { it.symbol == sym }?.let { snap ->
+                                        val sigSummary = snap.strategySignals.entries.joinToString(" ") { (id, side) ->
+                                            val arrow = when (side) {
+                                                PositionSide.LONG -> "↑"
+                                                PositionSide.SHORT -> "↓"
+                                                null -> "-"
+                                            }
+                                            "${id.shortCode}:$arrow"
+                                        }
+                                        val stateTag = if (_snapshot.value.pauseNewEntries) " [PAUSED]" else ""
+                                        logEvent(
+                                            LogLevel.INFO,
+                                            "SCAN",
+                                            "Scan $sym [${liveCfg.signalInterval}]$stateTag • ${snap.atrRegimeLabel} • $sigSummary"
+                                        )
                                     }
                                 }
                                 lastCandleBySymbol[sym] = openTime
@@ -351,9 +369,10 @@ class BotRuntimeManager(
             } finally {
                 _snapshot.value = _snapshot.value.copy(
                     isServiceRunning = false,
+                    pauseNewEntries = false,
                     status = computeStatus(
                         engine?.currentState() ?: _snapshot.value.engineState,
-                        _snapshot.value.pauseNewEntries,
+                        false,
                         false
                     )
                 )
@@ -368,13 +387,19 @@ class BotRuntimeManager(
         val st = engine?.currentState() ?: _snapshot.value.engineState
         _snapshot.value = _snapshot.value.copy(
             isServiceRunning = false,
-            status = computeStatus(st, _snapshot.value.pauseNewEntries, false)
+            pauseNewEntries = false,
+            status = computeStatus(st, false, false)
         )
     }
 
     fun togglePauseNewEntries() {
+        if (!_snapshot.value.isServiceRunning) return
         val next = !_snapshot.value.pauseNewEntries
-        logEvent(LogLevel.WARN, "ENGINE", if (next) "New entries PAUSED" else "New entries RESUMED")
+        logEvent(
+            if (next) LogLevel.WARN else LogLevel.INFO,
+            "ENGINE",
+            if (next) "New entries PAUSED (keeping open positions protected)" else "New entries RESUMED (allowing new trades)"
+        )
         _snapshot.value = _snapshot.value.copy(
             pauseNewEntries = next,
             status = computeStatus(

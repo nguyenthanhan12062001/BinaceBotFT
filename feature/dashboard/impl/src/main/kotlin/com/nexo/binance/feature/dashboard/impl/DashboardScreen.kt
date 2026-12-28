@@ -374,7 +374,7 @@ fun DashboardScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1.55f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        val dayLossUsed = (-dayDeltaPct).coerceAtLeast(0.0)
+                        val dayLossUsed = (-dayDeltaPct).coerceAtLeast(0.0).let { if (abs(it) < 0.0001) 0.0 else it }
                         GuardMeter(
                             label = s.dayLoss,
                             valueText = "${DecimalMath.formatPct(dayLossUsed)} / ${DecimalMath.formatPct(maxDayLossPct)}",
@@ -473,8 +473,9 @@ fun DashboardScreen(
                 )
                 Spacer(Modifier.height(4.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    val ddText = if (abs(ddPct) < 0.005) "0.00%" else "-${DecimalMath.formatPct(ddPct)}"
                     Text("${s.peak}: ${DecimalMath.formatUsdt(st.peakEquity)}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.Accent)
-                    Text("${s.underwaterDrawdown}: -${DecimalMath.formatPct(ddPct)}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.Loss)
+                    Text("${s.underwaterDrawdown}: $ddText", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.Loss)
                 }
             }
         }
@@ -522,45 +523,67 @@ fun DashboardScreen(
 
         // Control Bar
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { viewModel.onEvent(DashboardUiEvent.TogglePauseEntries) },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    border = BorderStroke(1.dp, BotColors.Warning)
-                ) {
-                    Icon(if (st.pauseNewEntries) Icons.Filled.PlayArrow else Icons.Filled.Pause, null, tint = BotColors.Warning, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (st.pauseNewEntries) s.resumeEntries else s.pauseEntries, fontSize = 11.sp, color = BotColors.Warning, maxLines = 1)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val pauseTint = if (st.isServiceRunning) BotColors.Warning else BotColors.TextMuted
+                    val showResume = st.isServiceRunning && st.pauseNewEntries
+                    OutlinedButton(
+                        onClick = { viewModel.onEvent(DashboardUiEvent.TogglePauseEntries) },
+                        enabled = st.isServiceRunning,
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        border = BorderStroke(1.dp, if (st.isServiceRunning) BotColors.Warning else BotColors.BorderStrong)
+                    ) {
+                        Icon(if (showResume) Icons.Filled.PlayArrow else Icons.Filled.Pause, null, tint = pauseTint, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (showResume) s.resumeEntries else s.pauseEntries, fontSize = 11.sp, color = pauseTint, maxLines = 1)
+                    }
+                    Button(
+                        onClick = { viewModel.onEvent(DashboardUiEvent.ToggleStartStop) },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = if (st.isServiceRunning) BotColors.SurfaceElevated else BotColors.Profit)
+                    ) {
+                        Icon(
+                            if (st.isServiceRunning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                            null,
+                            tint = if (st.isServiceRunning) BotColors.TextPrimary else BotColors.Background,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (st.isServiceRunning) s.stopBot else s.startBot,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (st.isServiceRunning) BotColors.TextPrimary else BotColors.Background,
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.onEvent(DashboardUiEvent.RequestEmergencyClose) },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        border = BorderStroke(1.dp, BotColors.Loss)
+                    ) {
+                        Icon(Icons.Filled.Warning, null, tint = BotColors.Loss, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(s.emergencyClose, fontSize = 10.sp, color = BotColors.Loss, maxLines = 1)
+                    }
                 }
-                Button(
-                    onClick = { viewModel.onEvent(DashboardUiEvent.ToggleStartStop) },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (st.isServiceRunning) BotColors.SurfaceElevated else BotColors.Profit)
-                ) {
-                    Icon(
-                        if (st.isServiceRunning) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                        null,
-                        tint = if (st.isServiceRunning) BotColors.TextPrimary else BotColors.Background,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        if (st.isServiceRunning) s.stopBot else s.startBot,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (st.isServiceRunning) BotColors.TextPrimary else BotColors.Background,
-                        maxLines = 1
-                    )
+                val hintText = when {
+                    !st.isServiceRunning -> s.controlHintStopped
+                    st.pauseNewEntries -> s.controlHintPaused
+                    else -> s.controlHintActive
                 }
-                OutlinedButton(
-                    onClick = { viewModel.onEvent(DashboardUiEvent.RequestEmergencyClose) },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    border = BorderStroke(1.dp, BotColors.Loss)
-                ) {
-                    Icon(Icons.Filled.Warning, null, tint = BotColors.Loss, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(s.emergencyClose, fontSize = 10.sp, color = BotColors.Loss, maxLines = 1)
+                val hintColor = when {
+                    !st.isServiceRunning -> BotColors.TextMuted
+                    st.pauseNewEntries -> BotColors.Warning
+                    else -> BotColors.Profit
                 }
+                Text(
+                    text = "● $hintText",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.sp,
+                    color = hintColor,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
             }
         }
 
@@ -686,7 +709,7 @@ fun DashboardScreen(
                 if (st.recentEvents.isEmpty()) {
                     Text(s.noDataYet, style = MaterialTheme.typography.bodySmall, color = BotColors.TextMuted)
                 } else {
-                    val fmt = SimpleDateFormat("HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+                    val fmt = SimpleDateFormat("HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getDefault() }
                     st.recentEvents.forEach { ev ->
                         val stripe = when {
                             ev.isTradeEvent -> BotColors.Profit
