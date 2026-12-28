@@ -3,8 +3,8 @@ package com.nexo.binance.core.data.network
 import com.nexo.binance.core.model.AiEntryDecision
 import com.nexo.binance.core.model.AiNewsGateStatus
 import com.nexo.binance.core.model.AiPositionWatchAdvice
-import com.nexo.binance.core.model.AiRegimeProposal
 import com.nexo.binance.core.model.AiPostTradeAudit
+import com.nexo.binance.core.model.AiRegimeProposal
 import com.nexo.binance.core.model.AiWatchAction
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BotConfig
@@ -19,7 +19,7 @@ import java.util.Locale
 
 /**
  * Prompts and strict-JSON decoders for Autonomous Bot AI tasks:
- * Pre-Entry Filter, Position Watcher, Regime Auto-Tuner, and Post-Trade Coach.
+ * Pre-Entry Filter, Position Watcher, Regime Auto-Tuner, and Post-Trade Coach + Mistake Learning.
  */
 internal object AiAutopilotCodec {
 
@@ -31,7 +31,8 @@ internal object AiAutopilotCodec {
         trendFrame: List<TrendCandle>?,
         newsStatus: AiNewsGateStatus?,
         fundingRate: Double?,
-        spreadPct: Double?
+        spreadPct: Double?,
+        memoryContext: String = ""
     ): String {
         val last = signalFrame.lastOrNull()
         val tail = signalFrame.takeLast(8).joinToString(" | ") { ac ->
@@ -39,12 +40,15 @@ internal object AiAutopilotCodec {
             "C=${fmt(c.close)} H=${fmt(c.high)} L=${fmt(c.low)} RSI=${ac.rsi?.let(::fmt) ?: "-"} ADX=${ac.adx?.let(::fmt) ?: "-"}"
         }
         val tr = trendFrame?.lastOrNull()
-        val trendInfo = tr?.let { "Close=${fmt(it.candle.close)} EMA=${it.trendEma?.let(::fmt) ?: "-"} Slope=${it.slope?.let { s -> String.format(Locale.US, "%.4f", s) } ?: "-"}" } ?: "N/A"
+        val trendInfo = tr?.let {
+            "Close=${fmt(it.candle.close)} EMA=${it.trendEma?.let(::fmt) ?: "-"} Slope=${it.slope?.let { s -> String.format(Locale.US, "%.4f", s) } ?: "-"}"
+        } ?: "N/A"
         val newsLine = newsStatus?.let { "${it.riskLevel.name}/${it.sentiment.name}: ${it.summaryVi}" } ?: "NORMAL"
+        val memBlock = if (memoryContext.isNotBlank()) "\n$memoryContext\n" else ""
 
         return """
 You are BotFT Pre-Entry Risk Filter. Decide quickly whether to ALLOW or SKIP this validated strategy signal, and optionally scale risk (0.5 to 1.25).
-Only SKIP when there is clear wick exhaustion, news headwind, or adverse funding/structure risk.
+Respect MISTAKE warnings in LONG-TERM MEMORY: SKIP or reduce riskScale=0.5..0.7 if this setup repeats a past losing mistake, wick exhaustion, news headwind, or adverse funding.
 
 SIGNAL: $symbol ${side.id} via ${strategy.displayLabel}
 LAST METRICS: ATR=${last?.atrPct?.let { fmt(it * 100) } ?: "-"}% RSI=${last?.rsi?.let(::fmt) ?: "-"} ADX=${last?.adx?.let(::fmt) ?: "-"} VWAP=${last?.vwap?.let(::fmt) ?: "-"}
@@ -52,7 +56,7 @@ TELEMETRY: Funding=${fundingRate?.let { String.format(Locale.US, "%.4f%%", it * 
 HIGHER TF TREND: $trendInfo
 RECENT BARS: $tail
 NEWS CONTEXT: $newsLine
-
+$memBlock
 Return STRICT JSON only:
 {
   "allow": true | false,
@@ -73,7 +77,8 @@ Return STRICT JSON only:
     fun buildPositionWatcherPrompt(
         slots: Map<String, PositionSlot>,
         analyzedBySymbol: Map<String, List<AnalyzedCandle>>,
-        newsStatus: AiNewsGateStatus?
+        newsStatus: AiNewsGateStatus?,
+        memoryContext: String = ""
     ): String {
         val slotsText = slots.entries.joinToString("\n") { (key, slot) ->
             val last = analyzedBySymbol[slot.symbol]?.lastOrNull()
@@ -84,11 +89,12 @@ Return STRICT JSON only:
             "- $key [${slot.strategy.displayLabel}]: entry=${slot.entryPrice.toPlainString()} mark=${slot.markPrice.toPlainString()} R=${fmt(curR)} BE=${slot.plan.breakevenMoved} RSI=${last?.rsi?.let(::fmt) ?: "-"} ADX=${last?.adx?.let(::fmt) ?: "-"}"
         }
         val newsLine = newsStatus?.let { "${it.riskLevel.name}/${it.sentiment.name}: ${it.summaryVi}" } ?: "No breaking alert"
+        val memBlock = if (memoryContext.isNotBlank()) "\n$memoryContext\n" else ""
 
         return """
 You are BotFT Active Position Watcher. Protect open positions conservatively.
 Rules:
-- Use "HOLD" by default unless price/structure clearly warrants action.
+- Use "HOLD" by default unless price/structure/past-mistake pattern warrants action.
 - Use "MOVE_BE" only if position is comfortably > +0.5R and breakeven is false.
 - Use "TIGHTEN_TRAIL" if profit > +1.0R or momentum is slowing.
 - Use "CLOSE_EARLY" ONLY with confidence >= 80 during severe reversal or HIGH news shock.
@@ -97,7 +103,7 @@ OPEN POSITIONS:
 $slotsText
 
 NEWS: $newsLine
-
+$memBlock
 Return STRICT JSON only:
 {
   "advices": [
@@ -130,16 +136,18 @@ Return STRICT JSON only:
         cfg: BotConfig,
         snapshots: List<SymbolMarketSnapshot>,
         newsStatus: AiNewsGateStatus?,
-        recentSkipHints: List<String>
+        recentSkipHints: List<String>,
+        memoryContext: String = ""
     ): String {
         val snapDesc = snapshots.joinToString("\n") { s ->
             "- ${s.symbol}: ATR=${s.atrRegimeLabel} (${s.atrPct?.let { fmt(it * 100) } ?: "-"}%), ADX=${s.adx?.let(::fmt) ?: "-"}, RSI=${s.rsi?.let(::fmt) ?: "-"}, Hint=${s.skipHint}"
         }.ifBlank { "No snapshot" }
         val skips = recentSkipHints.takeLast(8).joinToString("; ").ifBlank { "None" }
         val newsLine = newsStatus?.let { "${it.riskLevel.name}/${it.sentiment.name}: ${it.summaryVi}" } ?: "NORMAL"
+        val memBlock = if (memoryContext.isNotBlank()) "\n$memoryContext\n" else ""
 
         return """
-You are BotFT Regime Auto-Tuner. Recommend optimal BotConfig adjustments for the current market regime. Your proposal will be backtest-verified automatically before being applied.
+You are BotFT Regime Auto-Tuner. Recommend optimal BotConfig adjustments for the current market regime, avoiding configs that failed in LONG-TERM MEMORY. Your proposal will be backtest-verified automatically before being applied.
 Allowed targetInterval: "1m", "5m", "15m".
 Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION".
 
@@ -147,8 +155,8 @@ CURRENT CONFIG: tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.join
 LIVE SNAPSHOTS:
 $snapDesc
 RECENT SKIP HINTS: $skips
-NEWS: $newsLine
-
+NEWS & MACRO: $newsLine
+$memBlock
 Return STRICT JSON only:
 {
   "regimeLabel": "TRENDING"|"RANGE"|"LOW_VOL"|"HIGH_VOL",
@@ -187,28 +195,33 @@ Return STRICT JSON only:
 
     fun buildPostTradeAuditPrompt(
         trades: List<ClosedTradeRecord>,
-        cfg: BotConfig
+        cfg: BotConfig,
+        memoryContext: String = ""
     ): String {
         val sample = trades.take(20).joinToString("\n") { t ->
             "- ${t.symbol} ${t.side.id} [${t.strategy.displayLabel}] tf=${t.signalInterval.ifBlank { cfg.signalInterval }} fee=${t.feeTier} net=${fmt(t.netPnl)} feeCost=${fmt(t.feeUsdt)} reason=${t.exitReason}"
         }
+        val memBlock = if (memoryContext.isNotBlank()) "\n$memoryContext\n" else ""
+
         return """
-You are BotFT Post-Trade Coach. Audit the real closed trade history to diagnose fee drag, timeframe mismatch, overtrading, or wrong strategy for current market behavior, and suggest concrete parameters.
+You are BotFT Post-Trade Coach & Mistake Learner. Audit real closed trades to diagnose fee drag, timeframe mismatch, overtrading, or wrong strategy, and distill 1 durable rule for future AI long-term memory so mistakes are NOT repeated.
 Allowed suggestedInterval: null | "1m" | "5m" | "15m".
 Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION".
 
 CURRENT CONFIG: tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, entryOrder=${cfg.entryOrderType.name}
 RECENT CLOSED TRADES (${trades.size} total, showing up to 20):
 $sample
-
+$memBlock
 Return STRICT JSON only (concise Vietnamese):
 {
   "summary_vi": "Nhận xét nhanh hiệu suất & tỷ lệ thắng/phí",
-  "root_cause_vi": "Nguyên nhân chính gây lỗ hoặc kéo tụt lợi nhuận (hoặc Điểm mạnh nếu đang lãi)",
+  "root_cause_vi": "Sai lầm/nguyên nhân chính gây lỗ hoặc điểm mạnh nổi bật",
   "recommendation_vi": "Đề xuất chỉnh khung thời gian, chiến lược hoặc Maker fee",
   "suggestedInterval": null | "1m" | "5m" | "15m",
   "suggestedStrategies": ["TREND", "VWAP_REVERSION"] | null,
-  "suggestedMaker": true | false | null
+  "suggestedMaker": true | false | null,
+  "learned_rule_vi": "1 câu quy tắc rút kinh nghiệm ngắn gọn để AI ghi nhớ dài hạn cho các lệnh sau",
+  "learned_rule_scope": "ALL:ALL" | "BTCUSDT:TREND" | "ETHUSDT:MEAN_REVERSION"
 }
         """.trimIndent()
     }
@@ -229,6 +242,8 @@ Return STRICT JSON only (concise Vietnamese):
             }.takeIf { it.isNotEmpty() }
         }
         val maker = if (json.isNull("suggestedMaker")) null else json.optBoolean("suggestedMaker")
+        val rule = json.optString("learned_rule_vi", "").trim().takeIf { it.isNotBlank() && it != "null" }
+        val scope = json.optString("learned_rule_scope", "").trim().takeIf { it.isNotBlank() && it != "null" }
 
         return AiPostTradeAudit(
             summaryVi = json.optString("summary_vi", ""),
@@ -237,6 +252,8 @@ Return STRICT JSON only (concise Vietnamese):
             suggestedInterval = interval,
             suggestedStrategies = strats,
             suggestedMaker = maker,
+            learnedRuleVi = rule,
+            learnedRuleScope = scope,
             generatedAtMs = System.currentTimeMillis()
         )
     }

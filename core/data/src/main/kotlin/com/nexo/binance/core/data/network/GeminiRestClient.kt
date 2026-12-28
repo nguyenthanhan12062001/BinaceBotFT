@@ -158,11 +158,13 @@ class GeminiRestClient(
     suspend fun evaluateNewsGate(
         headlines: List<NewsHeadline>,
         sourceCount: Int,
-        snapshots: List<SymbolMarketSnapshot>
+        snapshots: List<SymbolMarketSnapshot>,
+        macroCount: Int = 0,
+        memoryContext: String = ""
     ): Result<AiNewsGateStatus> = withContext(Dispatchers.IO) {
-        val prompt = GeminiPromptCodec.buildNewsGatePrompt(headlines, sourceCount, snapshots)
+        val prompt = GeminiPromptCodec.buildNewsGatePrompt(headlines, sourceCount, macroCount, snapshots, memoryContext)
         generateJson(prompt, maxTokens = 550).map { json ->
-            GeminiPromptCodec.parseNewsGate(json, headlines, sourceCount)
+            GeminiPromptCodec.parseNewsGate(json, headlines, sourceCount, macroCount)
         }
     }
 
@@ -173,11 +175,15 @@ class GeminiRestClient(
         slot: PositionSlot?,
         snapshot: SymbolMarketSnapshot?,
         headlines: List<NewsHeadline>,
-        sourceCount: Int
+        sourceCount: Int,
+        macroCount: Int = 0,
+        memoryContext: String = ""
     ): Result<AiChartAnalysis> = withContext(Dispatchers.IO) {
-        val prompt = GeminiPromptCodec.buildChartAnalysisPrompt(symbol, interval, candles, slot, snapshot, headlines, sourceCount)
+        val prompt = GeminiPromptCodec.buildChartAnalysisPrompt(
+            symbol, interval, candles, slot, snapshot, headlines, sourceCount, macroCount, memoryContext
+        )
         generateJson(prompt, maxTokens = 700).map { json ->
-            GeminiPromptCodec.parseChartAnalysis(json, symbol, headlines, sourceCount)
+            GeminiPromptCodec.parseChartAnalysis(json, symbol, headlines, sourceCount, macroCount)
         }
     }
 
@@ -210,9 +216,12 @@ class GeminiRestClient(
         trendFrame: List<TrendCandle>?,
         newsStatus: AiNewsGateStatus?,
         fundingRate: Double?,
-        spreadPct: Double?
+        spreadPct: Double?,
+        memoryContext: String = ""
     ): Result<AiEntryDecision> = withContext(Dispatchers.IO) {
-        val prompt = AiAutopilotCodec.buildPreEntryPrompt(symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct)
+        val prompt = AiAutopilotCodec.buildPreEntryPrompt(
+            symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, memoryContext
+        )
         generateJsonWithModel(
             prompt = prompt,
             maxTokens = 180,
@@ -226,9 +235,10 @@ class GeminiRestClient(
     suspend fun watchOpenPositions(
         slots: Map<String, PositionSlot>,
         analyzedBySymbol: Map<String, List<AnalyzedCandle>>,
-        newsStatus: AiNewsGateStatus?
+        newsStatus: AiNewsGateStatus?,
+        memoryContext: String = ""
     ): Result<List<AiPositionWatchAdvice>> = withContext(Dispatchers.IO) {
-        val prompt = AiAutopilotCodec.buildPositionWatcherPrompt(slots, analyzedBySymbol, newsStatus)
+        val prompt = AiAutopilotCodec.buildPositionWatcherPrompt(slots, analyzedBySymbol, newsStatus, memoryContext)
         generateJson(
             prompt = prompt,
             maxTokens = 400,
@@ -241,9 +251,10 @@ class GeminiRestClient(
         cfg: BotConfig,
         snapshots: List<SymbolMarketSnapshot>,
         newsStatus: AiNewsGateStatus?,
-        recentSkipHints: List<String>
+        recentSkipHints: List<String>,
+        memoryContext: String = ""
     ): Result<AiRegimeProposal> = withContext(Dispatchers.IO) {
-        val prompt = AiAutopilotCodec.buildRegimeTunerPrompt(cfg, snapshots, newsStatus, recentSkipHints)
+        val prompt = AiAutopilotCodec.buildRegimeTunerPrompt(cfg, snapshots, newsStatus, recentSkipHints, memoryContext)
         generateJson(
             prompt = prompt,
             maxTokens = 400,
@@ -255,9 +266,10 @@ class GeminiRestClient(
     suspend fun auditClosedTrades(
         trades: List<ClosedTradeRecord>,
         cfg: BotConfig,
-        manual: Boolean
+        manual: Boolean,
+        memoryContext: String = ""
     ): Result<AiPostTradeAudit> = withContext(Dispatchers.IO) {
-        val prompt = AiAutopilotCodec.buildPostTradeAuditPrompt(trades, cfg)
+        val prompt = AiAutopilotCodec.buildPostTradeAuditPrompt(trades, cfg, memoryContext)
         val prio = if (manual) AiQuotaPriority.CRITICAL_OR_MANUAL else AiQuotaPriority.STANDARD_AUTO
         generateJson(prompt, maxTokens = 550, track = AiModelTrack.DEEP, priority = prio)
             .map { AiAutopilotCodec.parsePostTradeAudit(it) }

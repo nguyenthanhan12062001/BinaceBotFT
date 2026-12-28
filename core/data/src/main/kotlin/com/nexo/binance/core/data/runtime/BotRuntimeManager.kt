@@ -65,7 +65,7 @@ class BotRuntimeManager(
     val vault: SecureCredentialVault,
     val telegram: TelegramNotifier,
     geminiClient: GeminiRestClient = GeminiRestClient(apiKeyProvider = { vault.geminiApiKey }),
-    newsAggregator: CryptoNewsAggregator = CryptoNewsAggregator()
+    newsAggregator: CryptoNewsAggregator = CryptoNewsAggregator(localStore = localStore)
 ) {
     private val exceptionHandler: CoroutineExceptionHandler = CoroutineExceptionHandler { _, err ->
         val friendly = formatNetworkError(err)
@@ -99,9 +99,10 @@ class BotRuntimeManager(
     val configState: StateFlow<BotConfig> = _configState.asStateFlow()
 
     private val marketFeed = MarketDataFeed(scope) { lvl, tag, msg, isTrade -> logEvent(lvl, tag, msg, isTrade) }
-    val ai = AiRuntimeCoordinator(scope, geminiClient, newsAggregator, ::handleAiNewsGate) { lvl, tag, msg ->
+    val ai = AiRuntimeCoordinator(scope, geminiClient, newsAggregator, localStore, ::handleAiNewsGate) { lvl, tag, msg ->
         logEvent(lvl, tag, msg)
     }
+    val aiMemoriesFlow = localStore.observeAiMemories()
     private var loopJob: Job? = null
     private val networkWakeChannel = Channel<Unit>(Channel.CONFLATED)
     private var engine: TradingEngine? = null
@@ -232,7 +233,7 @@ class BotRuntimeManager(
                     configProvider = { _configState.value },
                     initialState = initialState,
                     onStateChanged = { s -> stateStore.save(s) },
-                    onTradeClosed = { rec -> localStore.saveTrade(rec) },
+                    onTradeClosed = { rec -> localStore.saveTrade(rec); ai.onTradeClosed(rec) },
                     onLog = { lvl, tag, msg, isTrade -> logEvent(lvl, tag, msg, isTrade) },
                     telemetryProvider = { sym -> marketFeed.telemetryFor(sym) },
                     atrPctProvider = { sym -> marketFeed.atrPctFor(sym) },
@@ -481,6 +482,8 @@ class BotRuntimeManager(
         prefs.saveConfig(mergePostTradeAuditConfig(prefs.getConfig(), audit))
         logEvent(LogLevel.INFO, "AI", "Applied Post-Trade Coach config [${audit.suggestedInterval ?: "same"} | Maker=${audit.suggestedMaker ?: "same"}]")
     }
+    suspend fun deleteAiMemory(id: Long) = ai.deleteMemory(id)
+    suspend fun clearAiMemories() = ai.clearMemories()
     suspend fun getCachedCandleSummary(symbols: List<String>): Int = symbols.sumOf { localStore.cachedCandleCount(it, "1m") }
     fun computeAnalytics(trades: List<ClosedTradeRecord>, startEquity: Double): TradeAnalytics = AnalyticsCalculator.compute(trades, startEquity)
     fun buildTradesCsv(trades: List<ClosedTradeRecord>): String = formatTradesCsv(trades)

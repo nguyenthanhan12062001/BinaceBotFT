@@ -1,5 +1,6 @@
 package com.nexo.binance.feature.history.api
 
+import com.nexo.binance.core.model.AiMemoryLesson
 import com.nexo.binance.core.model.AiPostTradeAudit
 import com.nexo.binance.core.model.BotMode
 import com.nexo.binance.core.model.ClosedTradeRecord
@@ -18,6 +19,7 @@ data class HistoryUiState(
     val trades: List<ClosedTradeRecord> = emptyList(),
     val analytics: TradeAnalytics = TradeAnalytics(0, 0.0, 0.0, 0.0, 0.0, emptyList(), emptyMap()),
     val aiAudit: AiPostTradeAudit? = null,
+    val aiMemories: List<AiMemoryLesson> = emptyList(),
     val isAuditingTrades: Boolean = false,
     val auditError: String? = null,
     val auditApplied: Boolean = false
@@ -30,6 +32,8 @@ sealed interface HistoryUiEvent {
     data object ExportCsv : HistoryUiEvent
     data object AuditTradesWithAi : HistoryUiEvent
     data object ApplyAuditAdvice : HistoryUiEvent
+    data class DeleteMemory(val id: Long) : HistoryUiEvent
+    data object ClearMemories : HistoryUiEvent
 }
 
 sealed interface HistoryEffect {

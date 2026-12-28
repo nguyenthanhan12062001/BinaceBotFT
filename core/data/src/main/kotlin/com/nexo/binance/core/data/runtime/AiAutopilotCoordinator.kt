@@ -35,6 +35,8 @@ import java.util.concurrent.atomic.AtomicLong
  */
 internal class AiAutopilotCoordinator(
     private val gemini: GeminiRestClient,
+    private val localStore: LocalBotStore,
+    private val memory: AiMemoryManager,
     private val onLog: (LogLevel, String, String) -> Unit
 ) {
     private val lastWatchMs = AtomicLong(0L)
@@ -42,6 +44,9 @@ internal class AiAutopilotCoordinator(
     private val lastSmartScanMs = AtomicLong(0L)
     private var lastAutoAuditTradeId: String? = null
     private val recentSkipHints = ArrayDeque<String>()
+    private val aiScaledEntries = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var cachedRecentTrades: List<ClosedTradeRecord> = emptyList()
+    @Volatile private var cachedTradesLoadedMs: Long = 0L
 
     fun recordSkipHints(snaps: List<SymbolMarketSnapshot>) {
         for (s in snaps) {
@@ -65,10 +70,15 @@ internal class AiAutopilotCoordinator(
         if (!gemini.isConfigured()) {
             return AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "No Gemini key")
         }
+        val memCtx = memory.buildMemoryContext(symbol, strategy, recentTradesSnapshot())
         val res = withTimeoutOrNull(3_500L) {
-            gemini.evaluatePreEntry(symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct)
+            gemini.evaluatePreEntry(symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, memCtx)
         }
-        return res?.getOrNull() ?: AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "Fail-open")
+        val decision = res?.getOrNull() ?: AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "Fail-open")
+        if (decision.allow && decision.riskScale > 1.05) {
+            aiScaledEntries.add("$symbol:${side.id}:${strategy.name}")
+        }
+        return decision
     }
 
     suspend fun watchPositionsIfDue(
@@ -83,7 +93,8 @@ internal class AiAutopilotCoordinator(
         if (now - prev < WATCHER_INTERVAL_MS) return
         if (!lastWatchMs.compareAndSet(prev, now)) return
 
-        gemini.watchOpenPositions(slots, analyzedBySymbol, newsStatus)
+        val memCtx = memory.buildMemoryContext(recentTrades = recentTradesSnapshot())
+        gemini.watchOpenPositions(slots, analyzedBySymbol, newsStatus, memCtx)
             .onSuccess { advices ->
                 for (adv in advices) {
                     applyAdvice(adv)
@@ -110,7 +121,8 @@ internal class AiAutopilotCoordinator(
         if (now - prev < TUNER_INTERVAL_MS) return
         if (!lastTunerMs.compareAndSet(prev, now)) return
 
-        val proposalRes = gemini.proposeRegimeAdaptation(cfg, snapshots, newsStatus, recentSkipHints.toList())
+        val memCtx = memory.buildMemoryContext(recentTrades = recentTradesSnapshot())
+        val proposalRes = gemini.proposeRegimeAdaptation(cfg, snapshots, newsStatus, recentSkipHints.toList(), memCtx)
         val rawProposal = proposalRes.getOrElse { err ->
             if (err is CancellationException) throw err
             onLog(LogLevel.WARN, "AI", "Auto-Tuner skipped: ${err.message}")
@@ -170,6 +182,7 @@ internal class AiAutopilotCoordinator(
                 "AI",
                 "Verified Auto-Tuner APPLIED [${verified.regimeLabel}]: ${verified.targetInterval} | ${verified.targetStrategies.joinToString { it.shortCode }} | OOS PF=${String.format(Locale.US, "%.2f", oos.profitFactor)} (${oos.trades} trades)"
             )
+            memory.recordRegimeOutcome(verified)
             onVerifiedApply(verified, candidateBotCfg)
         } else {
             val rejected = rawProposal.copy(
@@ -182,6 +195,7 @@ internal class AiAutopilotCoordinator(
                 "AI",
                 "Auto-Tuner đề xuất ${rejected.targetInterval} chưa đạt ngưỡng OOS (PF=${oos?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "-"}, ${oos?.trades ?: 0} trades) — giữ cấu hình cũ"
             )
+            memory.recordRegimeOutcome(rejected)
             onProposedOnly(rejected)
         }
     }
@@ -197,15 +211,41 @@ internal class AiAutopilotCoordinator(
         val latestId = trades.first().id
         if (latestId == lastAutoAuditTradeId) return
         lastAutoAuditTradeId = latestId
-        gemini.auditClosedTrades(trades, cfg, manual = false)
+        val memCtx = memory.buildMemoryContext(recentTrades = trades)
+        gemini.auditClosedTrades(trades, cfg, manual = false, memoryContext = memCtx)
             .onSuccess { audit ->
+                memory.recordCoachAuditLesson(audit, trades)
                 onLog(LogLevel.WARN, "AI", "Post-Trade Coach (Loss streak $consecutiveLosses): ${audit.summaryVi}")
                 onAudit(audit)
             }
     }
 
-    suspend fun auditTradesManual(trades: List<ClosedTradeRecord>, cfg: BotConfig): Result<AiPostTradeAudit> =
-        gemini.auditClosedTrades(trades, cfg, manual = true)
+    suspend fun auditTradesManual(trades: List<ClosedTradeRecord>, cfg: BotConfig): Result<AiPostTradeAudit> {
+        val memCtx = memory.buildMemoryContext(recentTrades = trades)
+        return gemini.auditClosedTrades(trades, cfg, manual = true, memoryContext = memCtx)
+            .onSuccess { audit -> memory.recordCoachAuditLesson(audit, trades) }
+    }
+
+    suspend fun onTradeClosed(closed: ClosedTradeRecord) {
+        val key = "${closed.symbol}:${closed.side.id}:${closed.strategy.name}"
+        val wasScaled = aiScaledEntries.remove(key)
+        val trades = localStore.loadClosedTrades(200)
+        cachedRecentTrades = trades
+        cachedTradesLoadedMs = System.currentTimeMillis()
+        memory.learnFromClosedTrade(closed, trades, wasScaled)
+        if (closed.netPnl < 0) {
+            onLog(LogLevel.INFO, "AI", "Memory updated from ${closed.symbol} ${closed.strategy.shortCode} loss (${String.format(Locale.US, "%.2f", closed.netPnl)} USDT)")
+        }
+    }
+
+    private suspend fun recentTradesSnapshot(): List<ClosedTradeRecord> {
+        val now = System.currentTimeMillis()
+        if (now - cachedTradesLoadedMs > 60_000L) {
+            cachedRecentTrades = runCatching { localStore.loadClosedTrades(200) }.getOrDefault(emptyList())
+            cachedTradesLoadedMs = now
+        }
+        return cachedRecentTrades
+    }
 
     suspend fun scanSmartWatchlistIfDue(
         cfg: BotConfig,

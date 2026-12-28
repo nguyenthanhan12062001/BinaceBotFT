@@ -222,7 +222,10 @@ data class BotStrings(
     val aiCoachTitle: String,
     val aiAuditTradesBtn: String,
     val aiApplyCoachBtn: String,
-    val aiCoachRootCauseLabel: String
+    val aiCoachRootCauseLabel: String,
+    val aiLongTermMemoryTitle: String,
+    val aiMemoryEmptyHint: String,
+    val clearMemoryBtn: String
 )
 
 fun stringsFor(language: AppLanguage): BotStrings {

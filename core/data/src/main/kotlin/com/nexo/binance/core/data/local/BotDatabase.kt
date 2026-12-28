@@ -10,12 +10,16 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.nexo.binance.core.model.AiMemoryLesson
 import com.nexo.binance.core.model.BotMode
 import com.nexo.binance.core.model.Candle
 import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.EquityPoint
 import com.nexo.binance.core.model.LogEvent
 import com.nexo.binance.core.model.LogLevel
+import com.nexo.binance.core.model.NewsHeadline
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.StrategyId
 import kotlinx.coroutines.flow.Flow
@@ -78,10 +82,36 @@ data class CachedCandleEntity(
     val closeTimeMs: Long
 )
 
+@Entity(tableName = "cached_news")
+data class CachedNewsEntity(
+    @PrimaryKey val dedupKey: String,
+    val title: String,
+    val source: String,
+    val summary: String,
+    val publishedAt: String,
+    val publishedAtMs: Long,
+    val fetchedAtMs: Long
+)
+
+@Entity(tableName = "ai_memory")
+data class AiMemoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val category: String,
+    val symbol: String,
+    val strategyTag: String,
+    val lessonVi: String,
+    val confidence: Int,
+    val hitCount: Int,
+    val updatedAtMs: Long
+)
+
 @Dao
 interface TradeDao {
     @Query("SELECT * FROM closed_trades ORDER BY closeTimeMs DESC")
     fun observeAll(): Flow<List<ClosedTradeEntity>>
+
+    @Query("SELECT * FROM closed_trades ORDER BY closeTimeMs DESC LIMIT :limit")
+    suspend fun loadRecent(limit: Int): List<ClosedTradeEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: ClosedTradeEntity)
@@ -132,14 +162,49 @@ interface CandleCacheDao {
     suspend fun insertAll(items: List<CachedCandleEntity>)
 }
 
+@Dao
+interface NewsDao {
+    @Query("SELECT * FROM cached_news WHERE publishedAtMs >= :sinceMs ORDER BY publishedAtMs DESC LIMIT :limit")
+    suspend fun loadRecent(sinceMs: Long, limit: Int): List<CachedNewsEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<CachedNewsEntity>)
+
+    @Query("DELETE FROM cached_news WHERE publishedAtMs < :olderThanMs")
+    suspend fun pruneOlderThan(olderThanMs: Long)
+}
+
+@Dao
+interface AiMemoryDao {
+    @Query("SELECT * FROM ai_memory ORDER BY confidence DESC, updatedAtMs DESC")
+    fun observeAll(): Flow<List<AiMemoryEntity>>
+
+    @Query("SELECT * FROM ai_memory ORDER BY confidence DESC, updatedAtMs DESC LIMIT :limit")
+    suspend fun loadTop(limit: Int): List<AiMemoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: AiMemoryEntity): Long
+
+    @Query("DELETE FROM ai_memory WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM ai_memory")
+    suspend fun clearAll()
+
+    @Query("DELETE FROM ai_memory WHERE id NOT IN (SELECT id FROM ai_memory ORDER BY confidence DESC, updatedAtMs DESC LIMIT :keep)")
+    suspend fun trimToTop(keep: Int)
+}
+
 @Database(
     entities = [
         ClosedTradeEntity::class,
         BotLogEntity::class,
         EquitySnapshotEntity::class,
-        CachedCandleEntity::class
+        CachedCandleEntity::class,
+        CachedNewsEntity::class,
+        AiMemoryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class BotDatabase : RoomDatabase() {
@@ -147,9 +212,37 @@ abstract class BotDatabase : RoomDatabase() {
     abstract fun logDao(): LogDao
     abstract fun equityDao(): EquityDao
     abstract fun candleCacheDao(): CandleCacheDao
+    abstract fun newsDao(): NewsDao
+    abstract fun aiMemoryDao(): AiMemoryDao
 
     companion object {
         @Volatile private var instance: BotDatabase? = null
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `cached_news` (" +
+                        "`dedupKey` TEXT NOT NULL PRIMARY KEY, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`source` TEXT NOT NULL, " +
+                        "`summary` TEXT NOT NULL, " +
+                        "`publishedAt` TEXT NOT NULL, " +
+                        "`publishedAtMs` INTEGER NOT NULL, " +
+                        "`fetchedAtMs` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `ai_memory` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`category` TEXT NOT NULL, " +
+                        "`symbol` TEXT NOT NULL, " +
+                        "`strategyTag` TEXT NOT NULL, " +
+                        "`lessonVi` TEXT NOT NULL, " +
+                        "`confidence` INTEGER NOT NULL, " +
+                        "`hitCount` INTEGER NOT NULL, " +
+                        "`updatedAtMs` INTEGER NOT NULL)"
+                )
+            }
+        }
 
         fun get(context: Context): BotDatabase =
             instance ?: synchronized(this) {
@@ -157,7 +250,9 @@ abstract class BotDatabase : RoomDatabase() {
                     context.applicationContext,
                     BotDatabase::class.java,
                     "botft_local.db"
-                ).fallbackToDestructiveMigration(true).build().also { instance = it }
+                ).addMigrations(MIGRATION_2_3)
+                    .fallbackToDestructiveMigration(true)
+                    .build().also { instance = it }
             }
     }
 }
@@ -187,6 +282,18 @@ class LocalBotStore(private val db: BotDatabase) {
                     feeTier = e.feeTier
                 )
             }
+        }
+
+    suspend fun loadClosedTrades(limit: Int = 200): List<ClosedTradeRecord> =
+        db.tradeDao().loadRecent(limit).map { e ->
+            ClosedTradeRecord(
+                id = e.id, mode = BotMode.fromId(e.mode), symbol = e.symbol,
+                side = PositionSide.valueOf(e.side), strategy = StrategyId.fromId(e.strategy),
+                consensusCount = e.consensusCount, qty = e.qty, entryPrice = e.entryPrice,
+                exitPrice = e.exitPrice, netPnl = e.netPnl, feeUsdt = e.feeUsdt,
+                openTimeMs = e.openTimeMs, closeTimeMs = e.closeTimeMs, exitReason = e.exitReason,
+                signalInterval = e.signalInterval, slPct = e.slPct, tpPct = e.tpPct, feeTier = e.feeTier
+            )
         }
 
     suspend fun saveTrade(record: ClosedTradeRecord) {
@@ -288,4 +395,68 @@ class LocalBotStore(private val db: BotDatabase) {
             }
         )
     }
+
+    suspend fun saveNewsHeadlines(items: List<NewsHeadline>, nowMs: Long = System.currentTimeMillis()) {
+        val storable = items.filter { it.title.isNotBlank() && it.source != "Fear&Greed" }
+        if (storable.isNotEmpty()) {
+            db.newsDao().upsertAll(
+                storable.map { h ->
+                    val ts = h.publishedAtMs.takeIf { it > 0L } ?: nowMs
+                    CachedNewsEntity(
+                        dedupKey = h.title.lowercase().replace(Regex("[^a-z0-9]"), "").take(64).ifBlank { h.title.take(64) },
+                        title = h.title,
+                        source = h.source,
+                        summary = h.summary,
+                        publishedAt = h.publishedAt,
+                        publishedAtMs = ts,
+                        fetchedAtMs = nowMs
+                    )
+                }
+            )
+        }
+        db.newsDao().pruneOlderThan(nowMs - 30L * 86_400_000L)
+    }
+
+    suspend fun loadArchivedNews(daysBack: Int = 30, limit: Int = 80): List<NewsHeadline> {
+        val sinceMs = System.currentTimeMillis() - daysBack.toLong() * 86_400_000L
+        return db.newsDao().loadRecent(sinceMs, limit).map { e ->
+            NewsHeadline(
+                title = e.title,
+                source = e.source,
+                summary = e.summary,
+                publishedAt = e.publishedAt,
+                publishedAtMs = e.publishedAtMs
+            )
+        }
+    }
+
+    fun observeAiMemories(): Flow<List<AiMemoryLesson>> =
+        db.aiMemoryDao().observeAll().map { list ->
+            list.map { AiMemoryLesson(it.id, it.category, it.symbol, it.strategyTag, it.lessonVi, it.confidence, it.hitCount, it.updatedAtMs) }
+        }
+
+    suspend fun loadTopAiMemories(limit: Int = 30): List<AiMemoryLesson> =
+        db.aiMemoryDao().loadTop(limit).map {
+            AiMemoryLesson(it.id, it.category, it.symbol, it.strategyTag, it.lessonVi, it.confidence, it.hitCount, it.updatedAtMs)
+        }
+
+    suspend fun upsertAiMemory(lesson: AiMemoryLesson, maxKeep: Int = 30) {
+        db.aiMemoryDao().upsert(
+            AiMemoryEntity(
+                id = lesson.id,
+                category = lesson.category,
+                symbol = lesson.symbol,
+                strategyTag = lesson.strategyTag,
+                lessonVi = lesson.lessonVi,
+                confidence = lesson.confidence.coerceIn(10, 99),
+                hitCount = lesson.hitCount.coerceAtLeast(1),
+                updatedAtMs = lesson.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+            )
+        )
+        db.aiMemoryDao().trimToTop(maxKeep)
+    }
+
+    suspend fun deleteAiMemory(id: Long) = db.aiMemoryDao().deleteById(id)
+
+    suspend fun clearAiMemories() = db.aiMemoryDao().clearAll()
 }

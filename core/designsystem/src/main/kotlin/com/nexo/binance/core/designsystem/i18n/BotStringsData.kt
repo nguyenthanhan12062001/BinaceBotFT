@@ -206,7 +206,10 @@ internal val EN_STRINGS = BotStrings(
     aiCoachTitle = "AI Post-Trade Coach",
     aiAuditTradesBtn = "AI Audit Trades",
     aiApplyCoachBtn = "Apply Advice",
-    aiCoachRootCauseLabel = "Root Cause"
+    aiCoachRootCauseLabel = "Root Cause",
+    aiLongTermMemoryTitle = "AI Long-Term Memory & Mistakes",
+    aiMemoryEmptyHint = "Lessons & mistake warnings accumulate automatically after closed trades.",
+    clearMemoryBtn = "Clear"
 )
 
 internal val VI_STRINGS = BotStrings(
@@ -415,5 +418,8 @@ internal val VI_STRINGS = BotStrings(
     aiCoachTitle = "AI Kiểm toán Lệnh",
     aiAuditTradesBtn = "AI Kiểm toán Lệnh",
     aiApplyCoachBtn = "Áp dụng đề xuất",
-    aiCoachRootCauseLabel = "Nguyên nhân"
+    aiCoachRootCauseLabel = "Nguyên nhân",
+    aiLongTermMemoryTitle = "Bộ nhớ Dài hạn & Rút kinh nghiệm",
+    aiMemoryEmptyHint = "AI tự động rút kinh nghiệm và ghi nhớ bài học sau mỗi lệnh đóng.",
+    clearMemoryBtn = "Xóa"
 )

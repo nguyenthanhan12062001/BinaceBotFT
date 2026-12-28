@@ -39,12 +39,14 @@ class AiRuntimeCoordinator(
     private val scope: CoroutineScope,
     val gemini: GeminiRestClient,
     val newsAggregator: CryptoNewsAggregator,
+    private val localStore: LocalBotStore,
     private val onNewsGateEvaluated: (AiNewsGateStatus) -> Unit,
     private val onLog: (LogLevel, String, String) -> Unit
 ) {
     private val lastGateCheckMs = AtomicLong(0L)
     private var gateJob: Job? = null
-    private val autopilot = AiAutopilotCoordinator(gemini, onLog)
+    private val memory = AiMemoryManager(localStore)
+    private val autopilot = AiAutopilotCoordinator(gemini, localStore, memory, onLog)
 
     fun isGeminiConfigured(): Boolean = gemini.isConfigured()
 
@@ -80,8 +82,12 @@ class AiRuntimeCoordinator(
         forceNewsRefresh: Boolean = true
     ): Result<AiNewsGateStatus> {
         val news = newsAggregator.fetchMultiSourceNews(forceRefresh = forceNewsRefresh)
-        return gemini.evaluateNewsGate(news.headlines, news.activeSourceCount, snapshots)
-            .onSuccess { status -> onNewsGateEvaluated(status) }
+        val memCtx = memory.buildMemoryContext()
+        return gemini.evaluateNewsGate(news.headlines, news.activeSourceCount, snapshots, news.macroCount, memCtx)
+            .onSuccess { status ->
+                memory.recordMacroThesis(status)
+                onNewsGateEvaluated(status)
+            }
     }
 
     suspend fun analyzeChartWithNews(
@@ -93,6 +99,8 @@ class AiRuntimeCoordinator(
         forceNewsRefresh: Boolean = true
     ): Result<AiChartAnalysis> {
         val news = newsAggregator.fetchMultiSourceNews(forceRefresh = forceNewsRefresh)
+        val trades = runCatching { localStore.loadClosedTrades(100) }.getOrDefault(emptyList())
+        val memCtx = memory.buildMemoryContext(symbol = symbol, recentTrades = trades)
         return gemini.analyzeChartWithNews(
             symbol = symbol,
             interval = interval,
@@ -100,9 +108,15 @@ class AiRuntimeCoordinator(
             slot = slot,
             snapshot = snapshot,
             headlines = news.headlines,
-            sourceCount = news.activeSourceCount
+            sourceCount = news.activeSourceCount,
+            macroCount = news.macroCount,
+            memoryContext = memCtx
         )
     }
+
+    suspend fun onTradeClosed(closed: ClosedTradeRecord) = autopilot.onTradeClosed(closed)
+    suspend fun deleteMemory(id: Long) = localStore.deleteAiMemory(id)
+    suspend fun clearMemories() = localStore.clearAiMemories()
 
     suspend fun buildBacktestFromPrompt(
         promptText: String,

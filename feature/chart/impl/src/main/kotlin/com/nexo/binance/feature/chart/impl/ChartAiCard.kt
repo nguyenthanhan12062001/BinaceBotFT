@@ -105,7 +105,8 @@ internal fun ChartAiCopilotSection(
         }
         QuantCard(borderColor = riskColor.copy(alpha = 0.65f), containerColor = BotColors.SurfaceTerminal) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("${s.multiSourceNewsTitle} (${gate.sourceCount} feeds)", style = MaterialTheme.typography.titleSmall, color = BotColors.Cyan, fontWeight = FontWeight.Bold)
+                val macroSuffix = if (gate.macroCount > 0) " • ${gate.macroCount} tin 3-30d" else ""
+                Text("${s.multiSourceNewsTitle} (${gate.sourceCount} feeds$macroSuffix)", style = MaterialTheme.typography.titleSmall, color = BotColors.Cyan, fontWeight = FontWeight.Bold)
                 StatusPill("${gate.riskLevel.name} • ${gate.sentiment.name}", riskColor)
             }
             if (gate.summaryVi.isNotBlank()) {
@@ -152,10 +153,11 @@ internal fun ChartAiCopilotSection(
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider(color = BotColors.Border)
                 Spacer(Modifier.height(6.dp))
-                Text("${s.multiSourceNewsTitle} (${ai.sourceCount})", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = BotColors.TextSecondary)
+                val macroInfo = if (ai.macroCount > 0) " | ${ai.macroCount} macro 3-30d" else ""
+                Text("${s.multiSourceNewsTitle} (${ai.sourceCount}$macroInfo)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = BotColors.TextSecondary)
                 Spacer(Modifier.height(4.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    ai.headlines.take(8).forEach { h ->
+                    ai.headlines.take(10).forEach { h ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -166,12 +168,13 @@ internal fun ChartAiCopilotSection(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.Top
                         ) {
+                            val badge = if (h.ageTag.isNotBlank()) "${h.source}·${h.ageTag}" else h.source
                             Text(
-                                text = h.source,
+                                text = badge,
                                 fontSize = 9.sp,
                                 fontFamily = MonoFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                color = BotColors.Cyan
+                                color = if (h.ageTag.endsWith("d")) BotColors.Warning else BotColors.Cyan
                             )
                             Text(
                                 text = h.title,

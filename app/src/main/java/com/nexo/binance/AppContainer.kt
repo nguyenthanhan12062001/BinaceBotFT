@@ -36,7 +36,7 @@ class AppContainer(context: Context) {
             apiKeyProvider = { vault.geminiApiKey.ifBlank { buildConfigKey } }
         )
     }
-    val newsAggregator: CryptoNewsAggregator by lazy { CryptoNewsAggregator() }
+    val newsAggregator: CryptoNewsAggregator by lazy { CryptoNewsAggregator(localStore = localStore) }
     val runtime: BotRuntimeManager by lazy {
         BotRuntimeManager(
             prefs = prefs,

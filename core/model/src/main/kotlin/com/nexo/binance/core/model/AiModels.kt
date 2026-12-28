@@ -32,7 +32,9 @@ data class NewsHeadline(
     val title: String,
     val source: String,
     val summary: String = "",
-    val publishedAt: String = ""
+    val publishedAt: String = "",
+    val publishedAtMs: Long = 0L,
+    val ageTag: String = ""
 )
 
 data class AiNewsGateStatus(
@@ -42,6 +44,7 @@ data class AiNewsGateStatus(
     val summaryVi: String = "",
     val reasonsVi: List<String> = emptyList(),
     val sourceCount: Int = 0,
+    val macroCount: Int = 0,
     val headlines: List<NewsHeadline> = emptyList(),
     val updatedAtMs: Long = 0L
 )
@@ -56,6 +59,7 @@ data class AiChartAnalysis(
     val riskNoteVi: String = "",
     val headlines: List<NewsHeadline> = emptyList(),
     val sourceCount: Int = 0,
+    val macroCount: Int = 0,
     val generatedAtMs: Long = 0L
 )
 
@@ -122,7 +126,20 @@ data class AiPostTradeAudit(
     val suggestedInterval: String? = null,
     val suggestedStrategies: Set<StrategyId>? = null,
     val suggestedMaker: Boolean? = null,
+    val learnedRuleVi: String? = null,
+    val learnedRuleScope: String? = null,
     val generatedAtMs: Long = 0L
+)
+
+data class AiMemoryLesson(
+    val id: Long = 0L,
+    val category: String = "LESSON",
+    val symbol: String = "ALL",
+    val strategyTag: String = "ALL",
+    val lessonVi: String = "",
+    val confidence: Int = 65,
+    val hitCount: Int = 1,
+    val updatedAtMs: Long = 0L
 )
 
 data class SmartScanPick(

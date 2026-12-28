@@ -83,10 +83,10 @@ class HistoryViewModel(
             combine(
                 runtime.tradesFlow,
                 runtime.configState,
-                runtime.snapshot,
+                combine(runtime.snapshot, runtime.aiMemoriesFlow, ::Pair),
                 filtersFlow,
                 auditUiFlow
-            ) { allTrades, cfg, snap, (mode, sym, strat), (auditing, err, applied) ->
+            ) { allTrades, cfg, (snap, memories), (mode, sym, strat), (auditing, err, applied) ->
                 val filtered = allTrades.filter { t ->
                     (mode == null || t.mode == mode) &&
                         (sym == null || t.symbol == sym) &&
@@ -101,6 +101,7 @@ class HistoryViewModel(
                     trades = filtered,
                     analytics = analytics,
                     aiAudit = snap.aiPostTradeAudit,
+                    aiMemories = memories,
                     isAuditingTrades = auditing,
                     auditError = err,
                     auditApplied = applied
@@ -128,6 +129,8 @@ class HistoryViewModel(
                 runtime.applyPostTradeAuditAdvice(audit)
                 auditUiFlow.update { it.copy(third = true) }
             }
+            is HistoryUiEvent.DeleteMemory -> viewModelScope.launch { runtime.deleteAiMemory(event.id) }
+            HistoryUiEvent.ClearMemories -> viewModelScope.launch { runtime.clearAiMemories() }
         }
     }
 }
