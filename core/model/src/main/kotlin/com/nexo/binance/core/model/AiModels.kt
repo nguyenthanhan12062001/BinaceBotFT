@@ -72,3 +72,64 @@ data class GeminiModelOption(
     val displayName: String,
     val description: String = ""
 )
+
+data class AiEntryDecision(
+    val allow: Boolean = true,
+    val riskScale: Double = 1.0,
+    val confidence: Int = 50,
+    val reasonVi: String = ""
+)
+
+enum class AiWatchAction {
+    HOLD,
+    MOVE_BE,
+    TIGHTEN_TRAIL,
+    CLOSE_EARLY;
+
+    companion object {
+        fun fromRaw(raw: String): AiWatchAction = when (raw.trim().uppercase()) {
+            "MOVE_BE", "BREAKEVEN", "BE" -> MOVE_BE
+            "TIGHTEN_TRAIL", "TIGHTEN", "TRAIL" -> TIGHTEN_TRAIL
+            "CLOSE_EARLY", "CLOSE", "EXIT" -> CLOSE_EARLY
+            else -> HOLD
+        }
+    }
+}
+
+data class AiPositionWatchAdvice(
+    val slotKey: String,
+    val action: AiWatchAction = AiWatchAction.HOLD,
+    val confidence: Int = 50,
+    val reasonVi: String = ""
+)
+
+data class AiRegimeProposal(
+    val regimeLabel: String = "",
+    val targetInterval: String = "5m",
+    val targetStrategies: Set<StrategyId> = emptySet(),
+    val useMakerFee: Boolean = true,
+    val reasonVi: String = "",
+    val verifiedPf: Double? = null,
+    val verifiedTrades: Int = 0,
+    val applied: Boolean = false,
+    val generatedAtMs: Long = 0L
+)
+
+data class AiPostTradeAudit(
+    val summaryVi: String = "",
+    val rootCauseVi: String = "",
+    val recommendationVi: String = "",
+    val suggestedInterval: String? = null,
+    val suggestedStrategies: Set<StrategyId>? = null,
+    val suggestedMaker: Boolean? = null,
+    val generatedAtMs: Long = 0L
+)
+
+data class SmartScanPick(
+    val symbol: String,
+    val score: Double,
+    val atrPct: Double,
+    val adx: Double,
+    val reason: String
+)
+

@@ -10,26 +10,26 @@ import com.nexo.binance.core.model.TimeframeProfile
 import com.nexo.binance.core.model.TrendCandle
 import kotlin.math.abs
 
-private fun closeLocationRatio(candle: Candle): Double {
+internal fun closeLocationRatio(candle: Candle): Double {
     val range = candle.high - candle.low
     if (range <= 0.0) return 0.5
     return ((candle.close - candle.low) / range).coerceIn(0.0, 1.0)
 }
 
-private fun bodyRatio(candle: Candle): Double {
+internal fun bodyRatio(candle: Candle): Double {
     val range = candle.high - candle.low
     if (range <= 0.0) return 0.0
     return (abs(candle.close - candle.open) / range).coerceIn(0.0, 1.0)
 }
 
-private fun bbWidth(ac: AnalyzedCandle): Double? {
+internal fun bbWidth(ac: AnalyzedCandle): Double? {
     val mid = ac.bbMid ?: return null
     val upper = ac.bbUpper ?: return null
     val lower = ac.bbLower ?: return null
     return if (mid > 0.0) (upper - lower) / mid else null
 }
 
-private fun hasAlignedSlope(trend: List<TrendCandle>?, minSlopePct: Double = 0.00002): Pair<PositionSide?, Boolean> {
+internal fun hasAlignedSlope(trend: List<TrendCandle>?, minSlopePct: Double = 0.00002): Pair<PositionSide?, Boolean> {
     if (trend.isNullOrEmpty()) return null to true
     val t = trend.last()
     val ema = t.trendEma ?: return null to false
@@ -272,7 +272,10 @@ object StrategyRegistry {
     private val orderedAll: List<TradingStrategy> = listOf(
         TrendStrategy(),
         MomentumStrategy(),
-        MeanReversionStrategy()
+        MeanReversionStrategy(),
+        SqueezeBreakoutStrategy(),
+        LiquiditySweepStrategy(),
+        VwapReversionStrategy()
     )
 
     fun all(): List<TradingStrategy> = orderedAll

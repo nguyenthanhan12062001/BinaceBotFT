@@ -238,10 +238,14 @@ fun SettingsScreen(
                 Text(s.strategies, fontSize = 12.sp, color = BotColors.TextPrimary)
             }
             Spacer(Modifier.height(6.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StrategyId.entries.forEach { id ->
-                    val shortLabel = if (id == StrategyId.MEAN_REVERSION) "Mean Rev" else id.displayLabel
-                    StrategyCheckPill(shortLabel, id in st.config.activeStrategies, { viewModel.onEvent(SettingsUiEvent.ToggleStrategy(id)) }, Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                StrategyId.entries.chunked(3).forEach { rowItems ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rowItems.forEach { id ->
+                            val shortLabel = if (id == StrategyId.MEAN_REVERSION) "Mean Rev" else id.displayLabel
+                            StrategyCheckPill(shortLabel, id in st.config.activeStrategies, { viewModel.onEvent(SettingsUiEvent.ToggleStrategy(id)) }, Modifier.weight(1f))
+                        }
+                    }
                 }
             }
 
@@ -286,10 +290,10 @@ fun SettingsScreen(
             SettingsToggleRow(Icons.Filled.CalendarToday, BotColors.TextSecondary, s.weekendSkipToggle, st.config.sessionFilterEnabled) {
                 viewModel.onEvent(SettingsUiEvent.SetSessionFilter(it))
             }
-            SettingsToggleRow(Icons.Filled.AutoAwesome, BotColors.Cyan, s.aiAutoNewsGateToggle, st.config.aiAutoNewsGateEnabled) {
-                viewModel.onEvent(SettingsUiEvent.SetAiAutoNewsGate(it))
-            }
         }
+
+        // 2b. AI Autopilot & Smart Scanner
+        SettingsAiAutopilotCard(s = s, st = st, onEvent = viewModel::onEvent)
 
         // 3. Risk & Cooldown
         SettingsRiskCard(

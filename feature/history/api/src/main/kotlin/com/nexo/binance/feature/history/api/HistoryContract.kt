@@ -1,5 +1,6 @@
 package com.nexo.binance.feature.history.api
 
+import com.nexo.binance.core.model.AiPostTradeAudit
 import com.nexo.binance.core.model.BotMode
 import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.StrategyId
@@ -15,7 +16,11 @@ data class HistoryUiState(
     val strategyFilter: StrategyId? = null,
     val availableSymbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
     val trades: List<ClosedTradeRecord> = emptyList(),
-    val analytics: TradeAnalytics = TradeAnalytics(0, 0.0, 0.0, 0.0, 0.0, emptyList(), emptyMap())
+    val analytics: TradeAnalytics = TradeAnalytics(0, 0.0, 0.0, 0.0, 0.0, emptyList(), emptyMap()),
+    val aiAudit: AiPostTradeAudit? = null,
+    val isAuditingTrades: Boolean = false,
+    val auditError: String? = null,
+    val auditApplied: Boolean = false
 )
 
 sealed interface HistoryUiEvent {
@@ -23,6 +28,8 @@ sealed interface HistoryUiEvent {
     data class SelectSymbol(val symbol: String?) : HistoryUiEvent
     data class SelectStrategy(val strategy: StrategyId?) : HistoryUiEvent
     data object ExportCsv : HistoryUiEvent
+    data object AuditTradesWithAi : HistoryUiEvent
+    data object ApplyAuditAdvice : HistoryUiEvent
 }
 
 sealed interface HistoryEffect {

@@ -41,7 +41,10 @@ enum class SlotStatus(val id: String) {
 enum class StrategyId(val id: String, val shortCode: String, val displayLabel: String) {
     TREND("trend", "T", "Trend"),
     MEAN_REVERSION("mean_reversion", "MR", "Mean Rev"),
-    MOMENTUM("momentum", "M", "Momentum");
+    MOMENTUM("momentum", "M", "Momentum"),
+    SQUEEZE("squeeze", "SQ", "Squeeze"),
+    LIQUIDITY_SWEEP("liquidity_sweep", "SW", "Sweep"),
+    VWAP_REVERSION("vwap_reversion", "VW", "VWAP");
 
     companion object {
         fun fromId(id: String): StrategyId = entries.firstOrNull { it.id.equals(id, true) } ?: TREND
@@ -185,11 +188,16 @@ data class BotConfig(
     val maxAtrPctBase: Double = 0.004,
     val biometricLockEnabled: Boolean = false,
     val aiAutoNewsGateEnabled: Boolean = false,
+    val aiPreEntryFilterEnabled: Boolean = false,
+    val aiPositionWatcherEnabled: Boolean = false,
+    val aiAutoTunerEnabled: Boolean = false,
+    val aiPostTradeCoachEnabled: Boolean = false,
+    val smartScannerEnabled: Boolean = false,
     val geminiModel: String = "",
     val slAtrOverride: Double? = null,
     val rrOverride: Double? = null,
     val liveConfirmed: Boolean = false,
-    val version: String = "7.1.2"
+    val version: String = "7.2.0"
 ) {
     val activeProfile: TimeframeProfile get() = TimeframeProfile.forInterval(signalInterval)
     val maxDailyTrades: Int get() = maxDailyTradesOverride ?: activeProfile.maxDailyTrades
@@ -220,7 +228,9 @@ data class AnalyzedCandle(
     val adx: Double?,
     val bbMid: Double?,
     val bbUpper: Double?,
-    val bbLower: Double?
+    val bbLower: Double?,
+    val vwap: Double? = null,
+    val vwapStd: Double? = null
 )
 
 data class TrendCandle(

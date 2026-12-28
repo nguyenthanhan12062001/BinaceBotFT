@@ -1,6 +1,8 @@
 package com.nexo.binance.core.engine
 
 import com.nexo.binance.core.common.DecimalMath
+import com.nexo.binance.core.model.AiPositionWatchAdvice
+import com.nexo.binance.core.model.AiWatchAction
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.EntryOrderType
@@ -222,3 +224,89 @@ internal suspend fun evaluateTrailingStopUpdate(
         stopPrice = if (tightened) trailed else slot.stopPrice
     )
 }
+
+internal fun computeAiSlotUpdate(
+    slot: PositionSlot,
+    advice: AiPositionWatchAdvice,
+    currentMark: BigDecimal,
+    atrPct: Double?,
+    filter: ExchangeFilter,
+    cfg: BotConfig
+): PositionSlot? {
+    if (slot.entryPrice <= BigDecimal.ZERO || currentMark <= BigDecimal.ZERO) return null
+    val inProfit = if (slot.side == PositionSide.LONG) {
+        currentMark > slot.entryPrice
+    } else {
+        currentMark < slot.entryPrice
+    }
+    return when (advice.action) {
+        AiWatchAction.MOVE_BE -> {
+            if (!inProfit || slot.plan.breakevenMoved) return null
+            val updatedPlan = slot.plan.copy(breakevenMoved = true)
+            val (newStop, newTarget) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, updatedPlan, cfg)
+            val safeStop = slot.stopPrice?.let { cur ->
+                if (slot.side == PositionSide.LONG) cur.max(newStop) else cur.min(newStop)
+            } ?: newStop
+            slot.copy(plan = updatedPlan, stopPrice = safeStop, targetPrice = newTarget)
+        }
+        AiWatchAction.TIGHTEN_TRAIL -> {
+            val trailCandidate = SizingUtils.computeTrailingStop(
+                side = slot.side,
+                anchorPrice = currentMark.toDouble(),
+                currentStop = slot.stopPrice,
+                atrPct = atrPct,
+                tickSize = filter.tickSize,
+                config = cfg
+            )
+            val curStop = slot.stopPrice
+            val better = when {
+                trailCandidate == null -> null
+                curStop == null -> trailCandidate
+                slot.side == PositionSide.LONG && trailCandidate > curStop && trailCandidate < currentMark -> trailCandidate
+                slot.side == PositionSide.SHORT && trailCandidate < curStop && trailCandidate > currentMark -> trailCandidate
+                else -> null
+            } ?: return null
+            slot.copy(
+                plan = slot.plan.copy(trailingAnchorPrice = currentMark.toDouble()),
+                stopPrice = better
+            )
+        }
+        AiWatchAction.HOLD, AiWatchAction.CLOSE_EARLY -> null
+    }
+}
+
+internal data class SizedEntryMetrics(
+    val mult: BigDecimal,
+    val qty: BigDecimal,
+    val notional: BigDecimal,
+    val risk: BigDecimal,
+    val margin: BigDecimal
+)
+
+internal fun applyAiRiskScale(
+    current: SizedEntryMetrics,
+    aiScaleRaw: Double,
+    baseQty: BigDecimal,
+    floorQty: BigDecimal,
+    price: BigDecimal,
+    slPct: Double,
+    equity: BigDecimal,
+    currentRisk: BigDecimal,
+    currentMargin: BigDecimal,
+    sameSideCount: Int,
+    filter: ExchangeFilter,
+    cfg: BotConfig,
+    riskMgr: PortfolioRiskManager
+): SizedEntryMetrics {
+    val aiScale = aiScaleRaw.coerceIn(0.5, 1.25)
+    if (abs(aiScale - 1.0) < 0.05) return current
+    val candMult = current.mult.multiply(BigDecimal.valueOf(aiScale)).coerceIn(BigDecimal("0.25"), BigDecimal("1.50"))
+    val candQty = DecimalMath.roundStep(baseQty.multiply(candMult), filter.stepSize, RoundingMode.DOWN)
+    if (candQty < floorQty || candQty > filter.maxQty) return current
+    val candNotional = candQty * price
+    val candRisk = candNotional * (BigDecimal.valueOf(slPct) + SizingUtils.effectiveRoundTripCost(cfg))
+    val candMargin = candNotional.divide(BigDecimal.valueOf(cfg.leverage.toLong()), 8, RoundingMode.HALF_UP)
+    val (candOk, _) = riskMgr.authorize(equity, currentRisk, candRisk, currentMargin, candMargin, sameSideCount)
+    return if (candOk) SizedEntryMetrics(candMult, candQty, candNotional, candRisk, candMargin) else current
+}
+

@@ -143,6 +143,21 @@ class SettingsViewModel(
             is SettingsUiEvent.SetAiAutoNewsGate -> viewModelScope.launch {
                 runtime.prefs.saveConfig(_state.value.config.copy(aiAutoNewsGateEnabled = event.enabled))
             }
+            is SettingsUiEvent.SetAiPreEntryFilter -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(aiPreEntryFilterEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetAiPositionWatcher -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(aiPositionWatcherEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetAiAutoTuner -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(aiAutoTunerEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetAiPostTradeCoach -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(aiPostTradeCoachEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetSmartScanner -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(smartScannerEnabled = event.enabled))
+            }
             is SettingsUiEvent.UpdateRiskFields -> viewModelScope.launch {
                 val cur = _state.value.config
                 val updated = cur.copy(

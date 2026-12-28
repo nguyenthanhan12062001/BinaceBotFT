@@ -212,7 +212,17 @@ data class BotStrings(
     val aiReviewBtn: String,
     val aiReviewTitle: String,
     val applyToBotBtn: String,
-    val appliedToBotMsg: String
+    val appliedToBotMsg: String,
+    val aiAutopilotTitle: String,
+    val aiPreEntryFilterToggle: String,
+    val aiPositionWatcherToggle: String,
+    val aiAutoTunerToggle: String,
+    val aiPostTradeCoachToggle: String,
+    val smartScannerToggle: String,
+    val aiCoachTitle: String,
+    val aiAuditTradesBtn: String,
+    val aiApplyCoachBtn: String,
+    val aiCoachRootCauseLabel: String
 )
 
 fun stringsFor(language: AppLanguage): BotStrings {

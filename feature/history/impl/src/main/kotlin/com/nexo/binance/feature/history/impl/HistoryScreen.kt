@@ -76,10 +76,17 @@ class HistoryViewModel(
     val effects = _effects.receiveAsFlow()
 
     private val filtersFlow = MutableStateFlow(Triple<BotMode?, String?, StrategyId?>(null, null, null))
+    private val auditUiFlow = MutableStateFlow(Triple(false, null as String?, false))
 
     init {
         viewModelScope.launch {
-            combine(runtime.tradesFlow, runtime.configState, filtersFlow) { allTrades, cfg, (mode, sym, strat) ->
+            combine(
+                runtime.tradesFlow,
+                runtime.configState,
+                runtime.snapshot,
+                filtersFlow,
+                auditUiFlow
+            ) { allTrades, cfg, snap, (mode, sym, strat), (auditing, err, applied) ->
                 val filtered = allTrades.filter { t ->
                     (mode == null || t.mode == mode) &&
                         (sym == null || t.symbol == sym) &&
@@ -92,7 +99,11 @@ class HistoryViewModel(
                     strategyFilter = strat,
                     availableSymbols = (cfg.symbols + allTrades.map { it.symbol }).distinct(),
                     trades = filtered,
-                    analytics = analytics
+                    analytics = analytics,
+                    aiAudit = snap.aiPostTradeAudit,
+                    isAuditingTrades = auditing,
+                    auditError = err,
+                    auditApplied = applied
                 )
             }.collect { _state.value = it }
         }
@@ -106,6 +117,16 @@ class HistoryViewModel(
             HistoryUiEvent.ExportCsv -> viewModelScope.launch {
                 val csv = runtime.buildTradesCsv(_state.value.trades)
                 _effects.send(HistoryEffect.ShareCsv("botft_trades.csv", csv))
+            }
+            HistoryUiEvent.AuditTradesWithAi -> viewModelScope.launch {
+                auditUiFlow.value = Triple(true, null, false)
+                val res = runtime.auditTradesWithAi(_state.value.trades)
+                auditUiFlow.value = Triple(false, res.exceptionOrNull()?.message, false)
+            }
+            HistoryUiEvent.ApplyAuditAdvice -> viewModelScope.launch {
+                val audit = _state.value.aiAudit ?: return@launch
+                runtime.applyPostTradeAuditAdvice(audit)
+                auditUiFlow.update { it.copy(third = true) }
             }
         }
     }
@@ -198,11 +219,24 @@ fun HistoryScreen(
         }
 
         item {
+            HistoryAiCoachCard(s = s, st = st, onEvent = viewModel::onEvent)
+        }
+
+        item {
             QuantCard {
                 Text(s.strategyBreakdown, style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 val maxAbs = max(1.0, st.analytics.strategyBreakdown.values.maxOfOrNull { abs(it) } ?: 1.0)
-                listOf(StrategyId.TREND to BotColors.Profit, StrategyId.MOMENTUM to BotColors.Accent, StrategyId.MEAN_REVERSION to BotColors.Purple).forEach { (id, color) ->
+                val palette = mapOf(
+                    StrategyId.TREND to BotColors.Profit,
+                    StrategyId.MOMENTUM to BotColors.Accent,
+                    StrategyId.MEAN_REVERSION to BotColors.Purple,
+                    StrategyId.SQUEEZE to BotColors.Cyan,
+                    StrategyId.LIQUIDITY_SWEEP to BotColors.Warning,
+                    StrategyId.VWAP_REVERSION to BotColors.Profit
+                )
+                StrategyId.entries.forEach { id ->
+                    val color = palette[id] ?: BotColors.Accent
                     val v = st.analytics.strategyBreakdown[id] ?: 0.0
                     val m = st.analytics.strategyMetrics[id]
                     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {

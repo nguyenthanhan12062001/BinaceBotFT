@@ -84,6 +84,7 @@ object Indicators {
         val volAvg = rollingMean(vols, volPeriod)
         val bbMid = rollingMean(closes, bbPeriod)
         val bbStd = rollingStdDdof0(closes, bbPeriod)
+        val (vwapArr, vwapStdArr) = rollingSessionVwap(candles)
 
         return List(n) { i ->
             val mid = bbMid[i]; val std = bbStd[i]
@@ -100,7 +101,9 @@ object Indicators {
                 adx = adx[i],
                 bbMid = mid,
                 bbUpper = if (mid != null && std != null) mid + 2.0 * std else null,
-                bbLower = if (mid != null && std != null) mid - 2.0 * std else null
+                bbLower = if (mid != null && std != null) mid - 2.0 * std else null,
+                vwap = vwapArr[i],
+                vwapStd = vwapStdArr[i]
             )
         }
     }
@@ -203,5 +206,39 @@ object Indicators {
             out[i] = sqrt(sq / window)
         }
         return out
+    }
+
+    private fun rollingSessionVwap(candles: List<Candle>): Pair<Array<Double?>, Array<Double?>> {
+        val n = candles.size
+        val vwap = Array<Double?>(n) { null }
+        val vwapStd = Array<Double?>(n) { null }
+        var dayBucket = -1L
+        var cumPv = 0.0
+        var cumPv2 = 0.0
+        var cumVol = 0.0
+        for (i in 0 until n) {
+            val c = candles[i]
+            val day = c.openTimeMs / 86_400_000L
+            if (day != dayBucket) {
+                dayBucket = day
+                cumPv = 0.0
+                cumPv2 = 0.0
+                cumVol = 0.0
+            }
+            val typical = (c.high + c.low + c.close) / 3.0
+            val v = c.volume.coerceAtLeast(0.0)
+            if (v > 0.0) {
+                cumPv += typical * v
+                cumPv2 += typical * typical * v
+                cumVol += v
+            }
+            if (cumVol > 0.0) {
+                val mean = cumPv / cumVol
+                val variance = (cumPv2 / cumVol - mean * mean).coerceAtLeast(0.0)
+                vwap[i] = mean
+                vwapStd[i] = sqrt(variance)
+            }
+        }
+        return vwap to vwapStd
     }
 }

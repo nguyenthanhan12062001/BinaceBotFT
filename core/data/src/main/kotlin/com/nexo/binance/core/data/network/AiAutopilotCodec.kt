@@ -1,0 +1,245 @@
+package com.nexo.binance.core.data.network
+
+import com.nexo.binance.core.model.AiEntryDecision
+import com.nexo.binance.core.model.AiNewsGateStatus
+import com.nexo.binance.core.model.AiPositionWatchAdvice
+import com.nexo.binance.core.model.AiRegimeProposal
+import com.nexo.binance.core.model.AiPostTradeAudit
+import com.nexo.binance.core.model.AiWatchAction
+import com.nexo.binance.core.model.AnalyzedCandle
+import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.ClosedTradeRecord
+import com.nexo.binance.core.model.PositionSide
+import com.nexo.binance.core.model.PositionSlot
+import com.nexo.binance.core.model.StrategyId
+import com.nexo.binance.core.model.SymbolMarketSnapshot
+import com.nexo.binance.core.model.TrendCandle
+import org.json.JSONObject
+import java.util.Locale
+
+/**
+ * Prompts and strict-JSON decoders for Autonomous Bot AI tasks:
+ * Pre-Entry Filter, Position Watcher, Regime Auto-Tuner, and Post-Trade Coach.
+ */
+internal object AiAutopilotCodec {
+
+    fun buildPreEntryPrompt(
+        symbol: String,
+        side: PositionSide,
+        strategy: StrategyId,
+        signalFrame: List<AnalyzedCandle>,
+        trendFrame: List<TrendCandle>?,
+        newsStatus: AiNewsGateStatus?,
+        fundingRate: Double?,
+        spreadPct: Double?
+    ): String {
+        val last = signalFrame.lastOrNull()
+        val tail = signalFrame.takeLast(8).joinToString(" | ") { ac ->
+            val c = ac.candle
+            "C=${fmt(c.close)} H=${fmt(c.high)} L=${fmt(c.low)} RSI=${ac.rsi?.let(::fmt) ?: "-"} ADX=${ac.adx?.let(::fmt) ?: "-"}"
+        }
+        val tr = trendFrame?.lastOrNull()
+        val trendInfo = tr?.let { "Close=${fmt(it.candle.close)} EMA=${it.trendEma?.let(::fmt) ?: "-"} Slope=${it.slope?.let { s -> String.format(Locale.US, "%.4f", s) } ?: "-"}" } ?: "N/A"
+        val newsLine = newsStatus?.let { "${it.riskLevel.name}/${it.sentiment.name}: ${it.summaryVi}" } ?: "NORMAL"
+
+        return """
+You are BotFT Pre-Entry Risk Filter. Decide quickly whether to ALLOW or SKIP this validated strategy signal, and optionally scale risk (0.5 to 1.25).
+Only SKIP when there is clear wick exhaustion, news headwind, or adverse funding/structure risk.
+
+SIGNAL: $symbol ${side.id} via ${strategy.displayLabel}
+LAST METRICS: ATR=${last?.atrPct?.let { fmt(it * 100) } ?: "-"}% RSI=${last?.rsi?.let(::fmt) ?: "-"} ADX=${last?.adx?.let(::fmt) ?: "-"} VWAP=${last?.vwap?.let(::fmt) ?: "-"}
+TELEMETRY: Funding=${fundingRate?.let { String.format(Locale.US, "%.4f%%", it * 100) } ?: "-"}, Spread=${spreadPct?.let { String.format(Locale.US, "%.4f%%", it * 100) } ?: "-"}
+HIGHER TF TREND: $trendInfo
+RECENT BARS: $tail
+NEWS CONTEXT: $newsLine
+
+Return STRICT JSON only:
+{
+  "allow": true | false,
+  "riskScale": 0.5..1.25,
+  "confidence": 0..100,
+  "reason_vi": "1 câu ngắn tiếng Việt"
+}
+        """.trimIndent()
+    }
+
+    fun parseEntryDecision(json: JSONObject): AiEntryDecision = AiEntryDecision(
+        allow = json.optBoolean("allow", true),
+        riskScale = json.optDouble("riskScale", 1.0).coerceIn(0.5, 1.25),
+        confidence = json.optInt("confidence", 60).coerceIn(0, 100),
+        reasonVi = json.optString("reason_vi", "OK")
+    )
+
+    fun buildPositionWatcherPrompt(
+        slots: Map<String, PositionSlot>,
+        analyzedBySymbol: Map<String, List<AnalyzedCandle>>,
+        newsStatus: AiNewsGateStatus?
+    ): String {
+        val slotsText = slots.entries.joinToString("\n") { (key, slot) ->
+            val last = analyzedBySymbol[slot.symbol]?.lastOrNull()
+            val curR = if (slot.entryPrice.toDouble() > 0 && slot.plan.slPct > 0) {
+                val dir = if (slot.side == PositionSide.LONG) 1.0 else -1.0
+                ((slot.markPrice.toDouble() / slot.entryPrice.toDouble()) - 1.0) * dir / slot.plan.slPct
+            } else 0.0
+            "- $key [${slot.strategy.displayLabel}]: entry=${slot.entryPrice.toPlainString()} mark=${slot.markPrice.toPlainString()} R=${fmt(curR)} BE=${slot.plan.breakevenMoved} RSI=${last?.rsi?.let(::fmt) ?: "-"} ADX=${last?.adx?.let(::fmt) ?: "-"}"
+        }
+        val newsLine = newsStatus?.let { "${it.riskLevel.name}/${it.sentiment.name}: ${it.summaryVi}" } ?: "No breaking alert"
+
+        return """
+You are BotFT Active Position Watcher. Protect open positions conservatively.
+Rules:
+- Use "HOLD" by default unless price/structure clearly warrants action.
+- Use "MOVE_BE" only if position is comfortably > +0.5R and breakeven is false.
+- Use "TIGHTEN_TRAIL" if profit > +1.0R or momentum is slowing.
+- Use "CLOSE_EARLY" ONLY with confidence >= 80 during severe reversal or HIGH news shock.
+
+OPEN POSITIONS:
+$slotsText
+
+NEWS: $newsLine
+
+Return STRICT JSON only:
+{
+  "advices": [
+    {"slotKey": "BTCUSDT:LONG", "action": "HOLD"|"MOVE_BE"|"TIGHTEN_TRAIL"|"CLOSE_EARLY", "confidence": 0..100, "reason_vi": "1 câu ngắn"}
+  ]
+}
+        """.trimIndent()
+    }
+
+    fun parsePositionWatchList(json: JSONObject): List<AiPositionWatchAdvice> {
+        val arr = json.optJSONArray("advices") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val key = obj.optString("slotKey").trim()
+                if (key.isEmpty()) continue
+                add(
+                    AiPositionWatchAdvice(
+                        slotKey = key,
+                        action = AiWatchAction.fromRaw(obj.optString("action", "HOLD")),
+                        confidence = obj.optInt("confidence", 50).coerceIn(0, 100),
+                        reasonVi = obj.optString("reason_vi", "")
+                    )
+                )
+            }
+        }
+    }
+
+    fun buildRegimeTunerPrompt(
+        cfg: BotConfig,
+        snapshots: List<SymbolMarketSnapshot>,
+        newsStatus: AiNewsGateStatus?,
+        recentSkipHints: List<String>
+    ): String {
+        val snapDesc = snapshots.joinToString("\n") { s ->
+            "- ${s.symbol}: ATR=${s.atrRegimeLabel} (${s.atrPct?.let { fmt(it * 100) } ?: "-"}%), ADX=${s.adx?.let(::fmt) ?: "-"}, RSI=${s.rsi?.let(::fmt) ?: "-"}, Hint=${s.skipHint}"
+        }.ifBlank { "No snapshot" }
+        val skips = recentSkipHints.takeLast(8).joinToString("; ").ifBlank { "None" }
+        val newsLine = newsStatus?.let { "${it.riskLevel.name}/${it.sentiment.name}: ${it.summaryVi}" } ?: "NORMAL"
+
+        return """
+You are BotFT Regime Auto-Tuner. Recommend optimal BotConfig adjustments for the current market regime. Your proposal will be backtest-verified automatically before being applied.
+Allowed targetInterval: "1m", "5m", "15m".
+Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION".
+
+CURRENT CONFIG: tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, fee=${cfg.entryOrderType.name}
+LIVE SNAPSHOTS:
+$snapDesc
+RECENT SKIP HINTS: $skips
+NEWS: $newsLine
+
+Return STRICT JSON only:
+{
+  "regimeLabel": "TRENDING"|"RANGE"|"LOW_VOL"|"HIGH_VOL",
+  "targetInterval": "1m"|"5m"|"15m",
+  "targetStrategies": ["TREND", "SQUEEZE"],
+  "useMakerFee": true|false,
+  "reason_vi": "1-2 câu giải thích lý do điều chỉnh"
+}
+        """.trimIndent()
+    }
+
+    fun parseRegimeProposal(json: JSONObject, fallback: BotConfig): AiRegimeProposal {
+        val interval = json.optString("targetInterval", fallback.signalInterval)
+            .takeIf { it in setOf("1m", "5m", "15m") } ?: fallback.signalInterval
+        val arr = json.optJSONArray("targetStrategies")
+        val strats = buildSet {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val raw = arr.optString(i).trim()
+                    StrategyId.entries.firstOrNull {
+                        it.name.equals(raw, true) || it.id.equals(raw, true)
+                    }?.let(::add)
+                }
+            }
+        }.ifEmpty { fallback.activeStrategies }
+
+        return AiRegimeProposal(
+            regimeLabel = json.optString("regimeLabel", "ADAPTIVE"),
+            targetInterval = interval,
+            targetStrategies = strats,
+            useMakerFee = json.optBoolean("useMakerFee", true),
+            reasonVi = json.optString("reason_vi", ""),
+            generatedAtMs = System.currentTimeMillis()
+        )
+    }
+
+    fun buildPostTradeAuditPrompt(
+        trades: List<ClosedTradeRecord>,
+        cfg: BotConfig
+    ): String {
+        val sample = trades.take(20).joinToString("\n") { t ->
+            "- ${t.symbol} ${t.side.id} [${t.strategy.displayLabel}] tf=${t.signalInterval.ifBlank { cfg.signalInterval }} fee=${t.feeTier} net=${fmt(t.netPnl)} feeCost=${fmt(t.feeUsdt)} reason=${t.exitReason}"
+        }
+        return """
+You are BotFT Post-Trade Coach. Audit the real closed trade history to diagnose fee drag, timeframe mismatch, overtrading, or wrong strategy for current market behavior, and suggest concrete parameters.
+Allowed suggestedInterval: null | "1m" | "5m" | "15m".
+Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION".
+
+CURRENT CONFIG: tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, entryOrder=${cfg.entryOrderType.name}
+RECENT CLOSED TRADES (${trades.size} total, showing up to 20):
+$sample
+
+Return STRICT JSON only (concise Vietnamese):
+{
+  "summary_vi": "Nhận xét nhanh hiệu suất & tỷ lệ thắng/phí",
+  "root_cause_vi": "Nguyên nhân chính gây lỗ hoặc kéo tụt lợi nhuận (hoặc Điểm mạnh nếu đang lãi)",
+  "recommendation_vi": "Đề xuất chỉnh khung thời gian, chiến lược hoặc Maker fee",
+  "suggestedInterval": null | "1m" | "5m" | "15m",
+  "suggestedStrategies": ["TREND", "VWAP_REVERSION"] | null,
+  "suggestedMaker": true | false | null
+}
+        """.trimIndent()
+    }
+
+    fun parsePostTradeAudit(json: JSONObject): AiPostTradeAudit {
+        val interval = if (json.isNull("suggestedInterval")) null
+        else json.optString("suggestedInterval").takeIf { it in setOf("1m", "5m", "15m") }
+
+        val stratsArr = if (json.isNull("suggestedStrategies")) null else json.optJSONArray("suggestedStrategies")
+        val strats = stratsArr?.let { arr ->
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    val raw = arr.optString(i).trim()
+                    StrategyId.entries.firstOrNull {
+                        it.name.equals(raw, true) || it.id.equals(raw, true)
+                    }?.let(::add)
+                }
+            }.takeIf { it.isNotEmpty() }
+        }
+        val maker = if (json.isNull("suggestedMaker")) null else json.optBoolean("suggestedMaker")
+
+        return AiPostTradeAudit(
+            summaryVi = json.optString("summary_vi", ""),
+            rootCauseVi = json.optString("root_cause_vi", ""),
+            recommendationVi = json.optString("recommendation_vi", ""),
+            suggestedInterval = interval,
+            suggestedStrategies = strats,
+            suggestedMaker = maker,
+            generatedAtMs = System.currentTimeMillis()
+        )
+    }
+
+    private fun fmt(v: Double): String = String.format(Locale.US, "%.2f", v)
+}

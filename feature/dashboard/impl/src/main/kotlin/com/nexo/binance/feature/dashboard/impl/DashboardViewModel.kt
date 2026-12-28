@@ -81,7 +81,10 @@ class DashboardViewModel(
                     strategyBreakdown = analytics.strategyBreakdown,
                     recentEvents = logs.take(4),
                     telegramConfigured = runtime.telegram.isConfigured(),
-                    syncError = snap.lastSyncError
+                    syncError = snap.lastSyncError,
+                    aiQuotaStatus = snap.aiQuotaStatus,
+                    aiRegimeProposal = snap.aiRegimeProposal,
+                    smartScannerPicks = snap.smartScannerPicks
                 )
             }.collect { _state.value = it }
         }

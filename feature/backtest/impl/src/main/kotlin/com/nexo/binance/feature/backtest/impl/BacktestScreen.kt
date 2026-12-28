@@ -98,10 +98,14 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
             Spacer(Modifier.height(10.dp))
             Text(s.strategies, style = MaterialTheme.typography.bodySmall, color = BotColors.TextSecondary)
             Spacer(Modifier.height(6.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StrategyId.entries.forEach { id ->
-                    SegPill(id.displayLabel, id in st.selectedStrategies, Modifier.weight(1f)) {
-                        viewModel.onEvent(BacktestUiEvent.ToggleStrategy(id))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                StrategyId.entries.chunked(3).forEach { rowStrats ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rowStrats.forEach { id ->
+                            SegPill(id.displayLabel, id in st.selectedStrategies, Modifier.weight(1f)) {
+                                viewModel.onEvent(BacktestUiEvent.ToggleStrategy(id))
+                            }
+                        }
                     }
                 }
             }

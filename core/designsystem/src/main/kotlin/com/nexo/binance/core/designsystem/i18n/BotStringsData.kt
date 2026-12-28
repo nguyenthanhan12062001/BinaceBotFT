@@ -196,7 +196,17 @@ internal val EN_STRINGS = BotStrings(
     aiReviewBtn = "AI Overfit Review",
     aiReviewTitle = "AI Quant Audit",
     applyToBotBtn = "Apply to Bot",
-    appliedToBotMsg = "Applied config to live Bot!"
+    appliedToBotMsg = "Applied config to live Bot!",
+    aiAutopilotTitle = "AI Autopilot & Smart Scanner",
+    aiPreEntryFilterToggle = "AI Pre-Entry Filter & Risk Scale",
+    aiPositionWatcherToggle = "AI Position Watcher (5m)",
+    aiAutoTunerToggle = "AI Verified Auto-Tuner (OOS)",
+    aiPostTradeCoachToggle = "AI Post-Trade Loss Coach",
+    smartScannerToggle = "Smart Multi-Symbol Scanner (Top 3)",
+    aiCoachTitle = "AI Post-Trade Coach",
+    aiAuditTradesBtn = "AI Audit Trades",
+    aiApplyCoachBtn = "Apply Advice",
+    aiCoachRootCauseLabel = "Root Cause"
 )
 
 internal val VI_STRINGS = BotStrings(
@@ -395,5 +405,15 @@ internal val VI_STRINGS = BotStrings(
     aiReviewBtn = "AI Kiểm tra Overfitting",
     aiReviewTitle = "AI Kiểm toán Backtest",
     applyToBotBtn = "Áp dụng cho Bot",
-    appliedToBotMsg = "Đã áp dụng cấu hình vào Bot tự động!"
+    appliedToBotMsg = "Đã áp dụng cấu hình vào Bot tự động!",
+    aiAutopilotTitle = "AI Tự động hoá & Quét cặp thông minh",
+    aiPreEntryFilterToggle = "AI Lọc trước lệnh & Cân Risk",
+    aiPositionWatcherToggle = "AI Giám sát vị thế mở (5p)",
+    aiAutoTunerToggle = "AI Tự chỉnh chế độ (Có Backtest)",
+    aiPostTradeCoachToggle = "AI Phân tích chuỗi thua",
+    smartScannerToggle = "Quét cặp biến động tốt (Top 3)",
+    aiCoachTitle = "AI Kiểm toán Lệnh",
+    aiAuditTradesBtn = "AI Kiểm toán Lệnh",
+    aiApplyCoachBtn = "Áp dụng đề xuất",
+    aiCoachRootCauseLabel = "Nguyên nhân"
 )

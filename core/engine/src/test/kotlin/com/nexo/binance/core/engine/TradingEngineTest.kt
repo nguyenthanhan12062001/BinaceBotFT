@@ -1,11 +1,16 @@
 package com.nexo.binance.core.engine
 
 import com.nexo.binance.core.common.Indicators
+import com.nexo.binance.core.model.AiEntryDecision
+import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.Candle
+import com.nexo.binance.core.model.EngineState
 import com.nexo.binance.core.model.ExchangeFilter
 import com.nexo.binance.core.model.PaperStoreState
 import com.nexo.binance.core.model.PositionSide
+import com.nexo.binance.core.model.StrategyId
+import com.nexo.binance.core.model.TimeframeProfile
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -236,5 +241,180 @@ class TradingEngineTest {
         val mMetrics = res.strategyMetrics[com.nexo.binance.core.model.StrategyId.MOMENTUM]!!
         assertEquals(1, mMetrics.trades)
         assertEquals(0.0, mMetrics.winRatePct, 0.01)
+    }
+
+    @Test
+    fun indicators_computeSessionVwapAndStd() {
+        val candles = List(30) { i ->
+            val p = 100.0 + (i % 5) * 0.4
+            Candle(i * 300_000L, p, p + 0.5, p - 0.5, p + 0.2, 200.0 + i * 5, (i + 1) * 300_000L - 1)
+        }
+        val analyzed = Indicators.analyzeSignal(candles)
+        val last = analyzed.last()
+        assertTrue(last.vwap != null && last.vwap!! > 99.0 && last.vwap!! < 103.0)
+        assertTrue(last.vwapStd != null && last.vwapStd!! >= 0.0)
+    }
+
+    @Test
+    fun squeezeStrategy_detectsCompressionThenExpansionBreakout() {
+        val strat = SqueezeBreakoutStrategy()
+        val profile = TimeframeProfile.forInterval("5m")
+        val stable = List(25) { i ->
+            val narrow = if (i >= 17) 0.35 else 1.2
+            AnalyzedCandle(
+                candle = Candle(i * 300_000L, 100.0, 100.2, 99.8, 100.0, 100.0, (i + 1) * 300_000L - 1),
+                fastEma = 100.0, slowEma = 100.0, rsi = 52.0, volumeAvg = 100.0,
+                atr = 0.25, atrPct = 0.0025, plusDi = 20.0, minusDi = 18.0, adx = 19.0,
+                bbMid = 100.0, bbUpper = 100.0 + narrow, bbLower = 100.0 - narrow
+            )
+        }
+        val breakout = AnalyzedCandle(
+            candle = Candle(25 * 300_000L, 100.1, 101.4, 100.0, 101.2, 180.0, 26 * 300_000L - 1),
+            fastEma = 100.3, slowEma = 100.0, rsi = 64.0, volumeAvg = 100.0,
+            atr = 0.35, atrPct = 0.0035, plusDi = 28.0, minusDi = 14.0, adx = 24.0,
+            bbMid = 100.2, bbUpper = 100.9, bbLower = 99.5
+        )
+        val signal = strat.generateSignal(stable + breakout, null, profile, BotConfig(strictEntryFiltersEnabled = true))
+        assertEquals(PositionSide.LONG, signal)
+    }
+
+    @Test
+    fun liquiditySweepStrategy_detectsBullishStopHuntReclaim() {
+        val strat = LiquiditySweepStrategy()
+        val profile = TimeframeProfile.forInterval("5m")
+        val base = List(18) { i ->
+            AnalyzedCandle(
+                candle = Candle(i * 300_000L, 100.2, 100.8, 100.0, 100.3, 100.0, (i + 1) * 300_000L - 1),
+                fastEma = 100.2, slowEma = 100.3, rsi = 44.0, volumeAvg = 100.0,
+                atr = 0.4, atrPct = 0.004, plusDi = 18.0, minusDi = 20.0, adx = 20.0,
+                bbMid = 100.3, bbUpper = 101.0, bbLower = 99.6
+            )
+        }
+        // Wicks below 100.0 swing low down to 98.8, closes strong bullish at 100.4.
+        val sweepBar = AnalyzedCandle(
+            candle = Candle(18 * 300_000L, 100.05, 100.5, 98.8, 100.4, 150.0, 19 * 300_000L - 1),
+            fastEma = 100.1, slowEma = 100.2, rsi = 38.0, volumeAvg = 100.0,
+            atr = 0.45, atrPct = 0.0045, plusDi = 22.0, minusDi = 19.0, adx = 22.0,
+            bbMid = 100.2, bbUpper = 101.0, bbLower = 99.4
+        )
+        val signal = strat.generateSignal(base + sweepBar, null, profile, BotConfig(strictEntryFiltersEnabled = true))
+        assertEquals(PositionSide.LONG, signal)
+    }
+
+    @Test
+    fun vwapReversionStrategy_detectsOverextendedReclaim() {
+        val strat = VwapReversionStrategy()
+        val profile = TimeframeProfile.forInterval("5m")
+        val base = List(15) { i ->
+            AnalyzedCandle(
+                candle = Candle(i * 300_000L, 100.0, 100.3, 99.7, 100.0, 100.0, (i + 1) * 300_000L - 1),
+                fastEma = 100.0, slowEma = 100.0, rsi = 48.0, volumeAvg = 100.0,
+                atr = 0.3, atrPct = 0.003, plusDi = 16.0, minusDi = 18.0, adx = 18.0,
+                bbMid = 100.0, bbUpper = 101.0, bbLower = 99.0,
+                vwap = 100.0, vwapStd = 0.4
+            )
+        }
+        val stretchedPrev = base.last().copy(
+            candle = Candle(15 * 300_000L, 99.5, 99.6, 99.0, 99.1, 120.0, 16 * 300_000L - 1),
+            rsi = 31.0, vwap = 100.0, vwapStd = 0.4
+        )
+        val reclaimCur = base.last().copy(
+            candle = Candle(16 * 300_000L, 99.1, 99.8, 99.05, 99.7, 130.0, 17 * 300_000L - 1),
+            rsi = 40.0, vwap = 100.0, vwapStd = 0.4
+        )
+        val signal = strat.generateSignal(base + stretchedPrev + reclaimCur, null, profile, BotConfig(strictEntryFiltersEnabled = true))
+        assertEquals(PositionSide.LONG, signal)
+    }
+
+    @Test
+    fun smartSymbolScanner_ranksQualityVolatilityAboveDeadPair() {
+        val cfg = BotConfig(signalInterval = "5m")
+        fun mkSeries(atrPct: Double, adx: Double, volMult: Double): List<AnalyzedCandle> = listOf(
+            AnalyzedCandle(
+                candle = Candle(0L, 100.0, 101.0, 99.0, 100.5, 100.0 * volMult, 299_999L),
+                fastEma = 100.3, slowEma = 100.0, rsi = 58.0, volumeAvg = 100.0,
+                atr = 100.0 * atrPct, atrPct = atrPct, plusDi = 25.0, minusDi = 14.0, adx = adx,
+                bbMid = 100.0, bbUpper = 101.0, bbLower = 99.0
+            )
+        )
+        val picks = SmartSymbolScanner.rankWatchlist(
+            seriesBySymbol = mapOf(
+                "DEADUSDT" to mkSeries(0.0004, 12.0, 0.5),
+                "SOLUSDT" to mkSeries(0.0045, 28.0, 1.8),
+                "BTCUSDT" to mkSeries(0.0028, 22.0, 1.1)
+            ),
+            telemetryBySymbol = mapOf("SOLUSDT" to (0.0001 to 0.0002), "DEADUSDT" to (0.0 to 0.0001)),
+            config = cfg,
+            maxPicks = 2
+        )
+        assertEquals(2, picks.size)
+        assertEquals("SOLUSDT", picks.first().symbol)
+    }
+
+    @Test
+    fun tradingEngine_aiPreEntryBlocksSkipSignalAndAllowsApprovedEntry() = runBlocking {
+        val prices = mutableMapOf("BTCUSDT" to BigDecimal("50000"))
+        val paper = PaperExchange(
+            priceProvider = { prices.getValue(it) },
+            initialStore = PaperStoreState(realizedBalance = BigDecimal("2000")),
+            feeRate = BigDecimal("0.0005"),
+            slippageRate = BigDecimal("0.0001")
+        )
+        val filter = ExchangeFilter(
+            symbol = "BTCUSDT",
+            stepSize = BigDecimal("0.001"),
+            minQty = BigDecimal("0.001"),
+            maxQty = BigDecimal("10"),
+            tickSize = BigDecimal("0.1"),
+            minNotional = BigDecimal("5")
+        )
+        var allowDecision = false
+        val cfg = BotConfig(
+            signalInterval = "5m",
+            activeStrategies = setOf(StrategyId.VWAP_REVERSION),
+            strictEntryFiltersEnabled = false,
+            aiPreEntryFilterEnabled = true,
+            riskPerTrade = BigDecimal("0.005"),
+            maxOpenRiskPct = BigDecimal("0.05")
+        )
+        var state = EngineState(dayUtc = "2026-01-01", dayStartEquity = BigDecimal("2000"), peakEquity = BigDecimal("2000"))
+        val engine = TradingEngine(
+            exchange = paper,
+            filtersProvider = { mapOf("BTCUSDT" to filter) },
+            configProvider = { cfg },
+            initialState = state,
+            onStateChanged = { state = it },
+            onTradeClosed = {},
+            onLog = { _, _, _, _ -> },
+            nowMs = { 1_767_225_600_000L }, // 2026-01-01
+            entryAdvisor = { _, _, _, _, _ ->
+                AiEntryDecision(allow = allowDecision, riskScale = 0.75, confidence = 85, reasonVi = "test")
+            }
+        )
+        val series = List(15) { i ->
+            AnalyzedCandle(
+                candle = Candle(i * 300_000L, 50000.0, 50100.0, 49900.0, 50000.0, 100.0, (i + 1) * 300_000L - 1),
+                fastEma = 50000.0, slowEma = 50000.0, rsi = 48.0, volumeAvg = 100.0,
+                atr = 150.0, atrPct = 0.003, plusDi = 16.0, minusDi = 18.0, adx = 18.0,
+                bbMid = 50000.0, bbUpper = 50400.0, bbLower = 49600.0, vwap = 50000.0, vwapStd = 200.0
+            )
+        } + AnalyzedCandle(
+            candle = Candle(15 * 300_000L, 49650.0, 49700.0, 49500.0, 49600.0, 130.0, 16 * 300_000L - 1),
+            fastEma = 49800.0, slowEma = 49900.0, rsi = 32.0, volumeAvg = 100.0,
+            atr = 150.0, atrPct = 0.003, plusDi = 16.0, minusDi = 18.0, adx = 18.0,
+            bbMid = 49900.0, bbUpper = 50300.0, bbLower = 49500.0, vwap = 50000.0, vwapStd = 200.0
+        ) + AnalyzedCandle(
+            candle = Candle(16 * 300_000L, 49600.0, 49900.0, 49580.0, 49850.0, 140.0, 17 * 300_000L - 1),
+            fastEma = 49850.0, slowEma = 49900.0, rsi = 40.0, volumeAvg = 100.0,
+            atr = 150.0, atrPct = 0.003, plusDi = 18.0, minusDi = 17.0, adx = 18.0,
+            bbMid = 49900.0, bbUpper = 50300.0, bbLower = 49500.0, vwap = 50000.0, vwapStd = 200.0
+        )
+
+        engine.onCandle("BTCUSDT", series, null, pauseNewEntries = false)
+        assertTrue(state.slots.isEmpty())
+
+        allowDecision = true
+        engine.onCandle("BTCUSDT", series, null, pauseNewEntries = false)
+        assertEquals(1, state.slots.size)
     }
 }

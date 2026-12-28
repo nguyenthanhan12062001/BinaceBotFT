@@ -1,19 +1,30 @@
 package com.nexo.binance.core.data.runtime
 
+import com.nexo.binance.core.data.local.LocalBotStore
+import com.nexo.binance.core.data.network.BinanceFuturesClient
 import com.nexo.binance.core.data.network.CryptoNewsAggregator
 import com.nexo.binance.core.data.network.GeminiRestClient
 import com.nexo.binance.core.model.AiBacktestAdvice
 import com.nexo.binance.core.model.AiChartAnalysis
+import com.nexo.binance.core.model.AiEntryDecision
 import com.nexo.binance.core.model.AiNewsGateStatus
+import com.nexo.binance.core.model.AiPositionWatchAdvice
+import com.nexo.binance.core.model.AiPostTradeAudit
+import com.nexo.binance.core.model.AiRegimeProposal
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BacktestConfig
 import com.nexo.binance.core.model.BacktestGridCandidate
 import com.nexo.binance.core.model.BacktestResult
 import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.GeminiModelOption
 import com.nexo.binance.core.model.LogLevel
+import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.PositionSlot
+import com.nexo.binance.core.model.SmartScanPick
+import com.nexo.binance.core.model.StrategyId
 import com.nexo.binance.core.model.SymbolMarketSnapshot
+import com.nexo.binance.core.model.TrendCandle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -33,8 +44,11 @@ class AiRuntimeCoordinator(
 ) {
     private val lastGateCheckMs = AtomicLong(0L)
     private var gateJob: Job? = null
+    private val autopilot = AiAutopilotCoordinator(gemini, onLog)
 
     fun isGeminiConfigured(): Boolean = gemini.isConfigured()
+
+    fun quotaSummary(): String = gemini.quota.statusSummary()
 
     suspend fun testGemini(): Result<String> = gemini.testConnection()
 
@@ -100,6 +114,78 @@ class AiRuntimeCoordinator(
         result: BacktestResult?,
         gridCandidates: List<BacktestGridCandidate>
     ): Result<AiBacktestAdvice> = gemini.reviewBacktestAndGrid(result, gridCandidates)
+
+    fun recordSkipHints(snaps: List<SymbolMarketSnapshot>) = autopilot.recordSkipHints(snaps)
+
+    suspend fun evaluatePreEntry(
+        symbol: String,
+        side: PositionSide,
+        strategy: StrategyId,
+        signalFrame: List<AnalyzedCandle>,
+        trendFrame: List<TrendCandle>?,
+        newsStatus: AiNewsGateStatus?,
+        fundingRate: Double?,
+        spreadPct: Double?
+    ): AiEntryDecision = autopilot.evaluatePreEntry(
+        symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct
+    )
+
+    internal suspend fun watchPositionsIfDue(
+        slots: Map<String, PositionSlot>,
+        analyzedBySymbol: Map<String, List<AnalyzedCandle>>,
+        newsStatus: AiNewsGateStatus?,
+        applyAdvice: suspend (AiPositionWatchAdvice) -> Boolean
+    ) = autopilot.watchPositionsIfDue(slots, analyzedBySymbol, newsStatus, applyAdvice)
+
+    internal suspend fun runVerifiedAutoTunerIfDue(
+        cfg: BotConfig,
+        restClient: BinanceFuturesClient,
+        localStore: LocalBotStore,
+        newsStatus: AiNewsGateStatus?,
+        snapshots: List<SymbolMarketSnapshot>,
+        onVerifiedApply: suspend (AiRegimeProposal, BotConfig) -> Unit,
+        onProposedOnly: (AiRegimeProposal) -> Unit
+    ) = autopilot.runVerifiedAutoTunerIfDue(
+        cfg, restClient, localStore, newsStatus, snapshots, onVerifiedApply, onProposedOnly
+    )
+
+    internal suspend fun maybeAutoAuditOnLossStreak(
+        consecutiveLosses: Int,
+        trades: List<ClosedTradeRecord>,
+        cfg: BotConfig,
+        onAudit: (AiPostTradeAudit) -> Unit
+    ) = autopilot.maybeAutoAuditOnLossStreak(consecutiveLosses, trades, cfg, onAudit)
+
+    suspend fun auditTradesManual(trades: List<ClosedTradeRecord>, cfg: BotConfig): Result<AiPostTradeAudit> =
+        autopilot.auditTradesManual(trades, cfg)
+
+    internal suspend fun scanSmartWatchlistIfDue(
+        cfg: BotConfig,
+        restClient: BinanceFuturesClient,
+        marketFeed: MarketDataFeed,
+        force: Boolean = false
+    ): List<SmartScanPick>? = autopilot.scanSmartWatchlistIfDue(cfg, restClient, marketFeed, force)
+
+    internal suspend fun runAutopilotCycle(
+        cfg: BotConfig,
+        slots: Map<String, PositionSlot>,
+        consecutiveLosses: Int,
+        analyzedMap: Map<String, List<AnalyzedCandle>>,
+        snaps: List<SymbolMarketSnapshot>,
+        newsGate: AiNewsGateStatus?,
+        restClient: BinanceFuturesClient,
+        localStore: LocalBotStore,
+        marketFeed: MarketDataFeed,
+        applyWatchAdvice: suspend (AiPositionWatchAdvice) -> Boolean,
+        onVerifiedTunerApply: suspend (AiRegimeProposal, BotConfig) -> Unit,
+        onTunerProposalOnly: (AiRegimeProposal) -> Unit,
+        onSmartPicks: suspend (List<SmartScanPick>) -> Unit,
+        loadRecentTrades: suspend () -> List<ClosedTradeRecord>,
+        onAutoAudit: (AiPostTradeAudit) -> Unit
+    ) = autopilot.runCycle(
+        cfg, slots, consecutiveLosses, analyzedMap, snaps, newsGate, restClient, localStore,
+        marketFeed, applyWatchAdvice, onVerifiedTunerApply, onTunerProposalOnly, onSmartPicks, loadRecentTrades, onAutoAudit
+    )
 
     companion object {
         private const val AUTO_POLL_INTERVAL_MS = 15 * 60_000L

@@ -1,11 +1,13 @@
 package com.nexo.binance.feature.dashboard.api
 
 import com.nexo.binance.core.model.AiNewsGateStatus
+import com.nexo.binance.core.model.AiRegimeProposal
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.BotRuntimeStatus
 import com.nexo.binance.core.model.EquityPoint
 import com.nexo.binance.core.model.LogEvent
 import com.nexo.binance.core.model.PositionSlot
+import com.nexo.binance.core.model.SmartScanPick
 import com.nexo.binance.core.model.StrategyId
 import com.nexo.binance.core.model.SymbolMarketSnapshot
 
@@ -49,7 +51,10 @@ data class DashboardUiState(
     val batteryUnrestricted: Boolean = false,
     val telegramConfigured: Boolean = false,
     val syncError: String? = null,
-    val showEmergencyDialog: Boolean = false
+    val showEmergencyDialog: Boolean = false,
+    val aiQuotaStatus: String = "",
+    val aiRegimeProposal: AiRegimeProposal? = null,
+    val smartScannerPicks: List<SmartScanPick> = emptyList()
 )
 
 sealed interface DashboardUiEvent {

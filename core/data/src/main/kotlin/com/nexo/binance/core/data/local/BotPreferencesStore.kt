@@ -68,6 +68,11 @@ class BotPreferencesStore(private val context: Context) {
             sessionFilterEnabled = prefs[KEY_SESSION_FILTER] ?: false,
             biometricLockEnabled = prefs[KEY_BIOMETRIC] ?: false,
             aiAutoNewsGateEnabled = prefs[KEY_AI_AUTO_NEWS_GATE] ?: false,
+            aiPreEntryFilterEnabled = prefs[KEY_AI_PRE_ENTRY] ?: false,
+            aiPositionWatcherEnabled = prefs[KEY_AI_POSITION_WATCHER] ?: false,
+            aiAutoTunerEnabled = prefs[KEY_AI_AUTO_TUNER] ?: false,
+            aiPostTradeCoachEnabled = prefs[KEY_AI_POST_TRADE_COACH] ?: false,
+            smartScannerEnabled = prefs[KEY_SMART_SCANNER] ?: false,
             geminiModel = prefs[KEY_GEMINI_MODEL].orEmpty(),
             slAtrOverride = prefs[KEY_SL_ATR_OVERRIDE]?.toDoubleOrNull()?.takeIf { it > 0.0 },
             rrOverride = prefs[KEY_RR_OVERRIDE]?.toDoubleOrNull()?.takeIf { it > 0.0 },
@@ -114,6 +119,11 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_SESSION_FILTER] = config.sessionFilterEnabled
             p[KEY_BIOMETRIC] = config.biometricLockEnabled
             p[KEY_AI_AUTO_NEWS_GATE] = config.aiAutoNewsGateEnabled
+            p[KEY_AI_PRE_ENTRY] = config.aiPreEntryFilterEnabled
+            p[KEY_AI_POSITION_WATCHER] = config.aiPositionWatcherEnabled
+            p[KEY_AI_AUTO_TUNER] = config.aiAutoTunerEnabled
+            p[KEY_AI_POST_TRADE_COACH] = config.aiPostTradeCoachEnabled
+            p[KEY_SMART_SCANNER] = config.smartScannerEnabled
             p[KEY_GEMINI_MODEL] = config.geminiModel
             p[KEY_SL_ATR_OVERRIDE] = config.slAtrOverride?.toString().orEmpty()
             p[KEY_RR_OVERRIDE] = config.rrOverride?.toString().orEmpty()
@@ -151,6 +161,11 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_SESSION_FILTER = booleanPreferencesKey("session_filter_enabled")
         private val KEY_BIOMETRIC = booleanPreferencesKey("biometric_lock")
         private val KEY_AI_AUTO_NEWS_GATE = booleanPreferencesKey("ai_auto_news_gate")
+        private val KEY_AI_PRE_ENTRY = booleanPreferencesKey("ai_pre_entry_filter")
+        private val KEY_AI_POSITION_WATCHER = booleanPreferencesKey("ai_position_watcher")
+        private val KEY_AI_AUTO_TUNER = booleanPreferencesKey("ai_auto_tuner")
+        private val KEY_AI_POST_TRADE_COACH = booleanPreferencesKey("ai_post_trade_coach")
+        private val KEY_SMART_SCANNER = booleanPreferencesKey("smart_scanner_enabled")
         private val KEY_GEMINI_MODEL = stringPreferencesKey("gemini_model")
         private val KEY_SL_ATR_OVERRIDE = stringPreferencesKey("sl_atr_override")
         private val KEY_RR_OVERRIDE = stringPreferencesKey("rr_override")

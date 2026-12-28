@@ -359,7 +359,16 @@ internal fun DashboardStrategyBreakdownCard(st: DashboardUiState, s: BotStrings)
         Text(s.portfolioBreakdown, style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(8.dp))
         val maxAbs = max(1.0, st.strategyBreakdown.values.maxOfOrNull { abs(it) } ?: 1.0)
-        listOf(StrategyId.TREND to BotColors.Profit, StrategyId.MOMENTUM to BotColors.Accent, StrategyId.MEAN_REVERSION to BotColors.Purple).forEach { (id, color) ->
+        val palette = mapOf(
+            StrategyId.TREND to BotColors.Profit,
+            StrategyId.MOMENTUM to BotColors.Accent,
+            StrategyId.MEAN_REVERSION to BotColors.Purple,
+            StrategyId.SQUEEZE to BotColors.Cyan,
+            StrategyId.LIQUIDITY_SWEEP to BotColors.Warning,
+            StrategyId.VWAP_REVERSION to BotColors.Profit
+        )
+        StrategyId.entries.forEach { id ->
+            val color = palette[id] ?: BotColors.Accent
             val v = st.strategyBreakdown[id] ?: 0.0
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
@@ -422,6 +431,50 @@ internal fun DashboardRecentEventsCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun DashboardAiAutopilotCard(st: DashboardUiState, s: BotStrings) {
+    val activeFlags = buildList {
+        if (st.config.aiPreEntryFilterEnabled) add("Pre-Entry")
+        if (st.config.aiPositionWatcherEnabled) add("Watcher")
+        if (st.config.aiAutoTunerEnabled) add("Auto-Tuner")
+        if (st.config.aiPostTradeCoachEnabled) add("Coach")
+        if (st.config.smartScannerEnabled) add("Scanner")
+    }
+    if (activeFlags.isEmpty() && st.aiQuotaStatus.isBlank() && st.aiRegimeProposal == null && st.smartScannerPicks.isEmpty()) return
+
+    QuantCard(borderColor = BotColors.Cyan.copy(alpha = 0.45f), containerColor = BotColors.SurfaceTerminal) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(s.aiAutopilotTitle, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = BotColors.Cyan)
+            if (st.aiQuotaStatus.isNotBlank()) {
+                Text(st.aiQuotaStatus, fontSize = 9.sp, fontFamily = MonoFontFamily, color = BotColors.TextMuted)
+            }
+        }
+        if (activeFlags.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(activeFlags.joinToString(" • "), fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.Profit)
+        }
+        st.aiRegimeProposal?.let { prop ->
+            Spacer(Modifier.height(4.dp))
+            val tag = if (prop.applied) "APPLIED" else "SKIPPED"
+            Text(
+                "Tuner [$tag | ${prop.regimeLabel}]: ${prop.targetInterval} | ${prop.targetStrategies.joinToString { it.shortCode }}${prop.verifiedPf?.let { " | PF=${String.format(Locale.US, "%.2f", it)}" }.orEmpty()}",
+                fontSize = 10.sp,
+                fontFamily = MonoFontFamily,
+                color = if (prop.applied) BotColors.Profit else BotColors.TextSecondary
+            )
+        }
+        if (st.smartScannerPicks.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Top Picks: " + st.smartScannerPicks.joinToString(" | ") { "${it.symbol} (${it.reason})" },
+                fontSize = 9.sp,
+                fontFamily = MonoFontFamily,
+                color = BotColors.Accent
+            )
         }
     }
 }

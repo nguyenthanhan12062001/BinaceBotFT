@@ -59,6 +59,11 @@ sealed interface SettingsUiEvent {
     data class SetSessionFilter(val enabled: Boolean) : SettingsUiEvent
     data class SetBiometricLock(val enabled: Boolean) : SettingsUiEvent
     data class SetAiAutoNewsGate(val enabled: Boolean) : SettingsUiEvent
+    data class SetAiPreEntryFilter(val enabled: Boolean) : SettingsUiEvent
+    data class SetAiPositionWatcher(val enabled: Boolean) : SettingsUiEvent
+    data class SetAiAutoTuner(val enabled: Boolean) : SettingsUiEvent
+    data class SetAiPostTradeCoach(val enabled: Boolean) : SettingsUiEvent
+    data class SetSmartScanner(val enabled: Boolean) : SettingsUiEvent
     data class UpdateRiskFields(
         val maxOpenRisk: String,
         val maxMargin: String,

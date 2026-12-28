@@ -1,6 +1,9 @@
 package com.nexo.binance.core.engine
 
 import com.nexo.binance.core.common.DecimalMath
+import com.nexo.binance.core.model.AiEntryDecision
+import com.nexo.binance.core.model.AiPositionWatchAdvice
+import com.nexo.binance.core.model.AiWatchAction
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.ClosedTradeRecord
@@ -10,7 +13,9 @@ import com.nexo.binance.core.model.LogLevel
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.PositionSlot
 import com.nexo.binance.core.model.SlotStatus
+import com.nexo.binance.core.model.StrategyId
 import com.nexo.binance.core.model.TrendCandle
+import kotlin.math.abs
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.SimpleDateFormat
@@ -34,7 +39,8 @@ class TradingEngine(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val telemetryProvider: (String) -> Pair<Double?, Double?> = { null to null },
     private val atrPctProvider: (String) -> Double? = { null },
-    private val btcTrendProvider: () -> List<TrendCandle>? = { null }
+    private val btcTrendProvider: () -> List<TrendCandle>? = { null },
+    private val entryAdvisor: (suspend (String, PositionSide, StrategyId, List<AnalyzedCandle>, List<TrendCandle>?) -> AiEntryDecision)? = null
 ) {
     private var state: EngineState = initialState
     private val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
@@ -200,6 +206,25 @@ class TradingEngine(
 
         val filter = filtersProvider()[slot.symbol] ?: return
         verifyAndProtectSlot(key, slot, exchange, cfg, filter, onLog, ::halt, ::closeSlot)
+    }
+
+    suspend fun applyAiWatchAdvice(advice: AiPositionWatchAdvice): Boolean {
+        val slot = state.slots[advice.slotKey] ?: return false
+        if (slot.status != SlotStatus.OPEN) return false
+        val cfg = configProvider()
+        if (advice.action == AiWatchAction.CLOSE_EARLY) {
+            if (advice.confidence < 80) return false
+            onLog(LogLevel.WARN, "AI", "Watcher early close ${advice.slotKey} (${advice.confidence}%): ${advice.reasonVi}", true)
+            closeSlot(advice.slotKey, "ai_watcher")
+            return true
+        }
+        val filter = filtersProvider()[slot.symbol] ?: return false
+        val currentMark = runCatching { exchange.price(slot.symbol) }.getOrDefault(slot.markPrice)
+        val updated = computeAiSlotUpdate(slot, advice, currentMark, atrPctProvider(slot.symbol), filter, cfg) ?: return false
+        commit(state.copy(slots = state.slots + (advice.slotKey to updated)))
+        onLog(LogLevel.INFO, "AI", "Watcher ${advice.action.name} ${advice.slotKey}: ${advice.reasonVi}", false)
+        verifyAndProtectSlot(advice.slotKey, updated, exchange, cfg, filter, onLog, ::halt, ::closeSlot)
+        return true
     }
 
     private suspend fun reconcileClosingSlot(key: String, slot: PositionSlot) {
@@ -399,17 +424,17 @@ class TradingEngine(
 
         val riskMgr = PortfolioRiskManager(cfg.maxOpenRiskPct, cfg.maxPortfolioMarginPct, cfg.maxSameSidePositions, cfg.correlationPenalty)
         val sameSideCount = state.slots.keys.count { it.endsWith(":${side.id}") }
-        val mult = riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
-        val qty = DecimalMath.roundStep(baseQty.multiply(mult), filter.stepSize, RoundingMode.DOWN)
+        var mult = riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
+        var qty = DecimalMath.roundStep(baseQty.multiply(mult), filter.stepSize, RoundingMode.DOWN)
         val floorQty = filter.minQty.max(DecimalMath.roundStep(filter.minNotional.divide(price, 10, RoundingMode.UP), filter.stepSize, RoundingMode.UP))
         if (qty < floorQty) {
             onLog(LogLevel.INFO, "ENGINE", "Skip $symbol ${side.id}: qty after riskMult=${DecimalMath.formatPlain(mult)} below minQty", false)
             return
         }
 
-        val notional = qty * price
-        val risk = notional * (BigDecimal.valueOf(plan.slPct) + SizingUtils.effectiveRoundTripCost(cfg))
-        val margin = notional.divide(BigDecimal.valueOf(cfg.leverage.toLong()), 8, RoundingMode.HALF_UP)
+        var notional = qty * price
+        var risk = notional * (BigDecimal.valueOf(plan.slPct) + SizingUtils.effectiveRoundTripCost(cfg))
+        var margin = notional.divide(BigDecimal.valueOf(cfg.leverage.toLong()), 8, RoundingMode.HALF_UP)
         val currentRisk = state.slots.values.fold(BigDecimal.ZERO) { acc, s -> acc + s.riskUsdt }
         val currentMargin = state.slots.values.fold(BigDecimal.ZERO) { acc, s -> acc + s.marginUsdt }
         val (ok, why) = riskMgr.authorize(equity, currentRisk, risk, currentMargin, margin, sameSideCount)
@@ -418,13 +443,33 @@ class TradingEngine(
             return
         }
 
+        var sizing = SizedEntryMetrics(mult, qty, notional, risk, margin)
+        val advisor = entryAdvisor
+        if (cfg.aiPreEntryFilterEnabled && advisor != null) {
+            val aiDecision = runCatching {
+                advisor.invoke(symbol, side, owner.id, signalFrame, trendFrame)
+            }.getOrNull()
+            if (aiDecision != null) {
+                if (!aiDecision.allow) {
+                    onLog(LogLevel.INFO, "AI", "Skip $symbol ${side.id} [${owner.id}]: AI Pre-Entry (${aiDecision.confidence}%) ${aiDecision.reasonVi}", false)
+                    return
+                }
+                sizing = applyAiRiskScale(
+                    current = sizing, aiScaleRaw = aiDecision.riskScale, baseQty = baseQty, floorQty = floorQty,
+                    price = price, slPct = plan.slPct, equity = equity, currentRisk = currentRisk,
+                    currentMargin = currentMargin, sameSideCount = sameSideCount, filter = filter, cfg = cfg, riskMgr = riskMgr
+                )
+                onLog(LogLevel.INFO, "AI", "Pre-Entry ALLOW $symbol ${side.id} (${aiDecision.riskScale}x, ${aiDecision.confidence}%): ${aiDecision.reasonVi}", false)
+            }
+        }
+
         val cid = newEngineOrderId("EN")
         val levels = SizingUtils.protectionLevels(side, price, filter.tickSize, plan, cfg)
         val openingSlot = PositionSlot(
             key = key, symbol = symbol, side = side, status = SlotStatus.OPENING,
             strategy = owner.id, consensusCount = consensus, totalStrategies = strategies.size,
-            clientOrderId = cid, openTimeMs = nowMs(), qty = qty, entryPrice = price, markPrice = price,
-            plan = plan, riskUsdt = risk, marginUsdt = margin, riskMult = mult,
+            clientOrderId = cid, openTimeMs = nowMs(), qty = sizing.qty, entryPrice = price, markPrice = price,
+            plan = plan, riskUsdt = sizing.risk, marginUsdt = sizing.margin, riskMult = sizing.mult,
             stopPrice = levels.first, targetPrice = levels.second
         )
         // Persist slot intent BEFORE calling exchange.market (fail-safe invariant).

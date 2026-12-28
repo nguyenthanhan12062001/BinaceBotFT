@@ -233,6 +233,8 @@ fun DashboardScreen(
             }
         }
 
+        item { DashboardAiAutopilotCard(st, s) }
+
         item {
             DashboardHeroEquityCard(st, s, dayDeltaUsdt, dayDeltaPct, ddPct, maxDayLossPct, maxDdPct)
         }
@@ -290,13 +292,18 @@ fun DashboardScreen(
                 if (st.marketSnapshots.isEmpty()) {
                     Text(s.noDataYet, style = MaterialTheme.typography.bodySmall, color = BotColors.TextSecondary)
                 } else {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        st.marketSnapshots.take(2).forEach { snap ->
-                            SymbolMatrixCard(
-                                snap = snap,
-                                modifier = Modifier.weight(1f),
-                                onClick = { onOpenChart(snap.symbol) }
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        st.marketSnapshots.chunked(2).forEach { rowSnaps ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                rowSnaps.forEach { snap ->
+                                    SymbolMatrixCard(
+                                        snap = snap,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onOpenChart(snap.symbol) }
+                                    )
+                                }
+                                if (rowSnaps.size == 1) Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -376,23 +383,27 @@ private fun SymbolMatrixCard(
             color = BotColors.TextSecondary
         )
         Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            StrategyId.entries.forEach { id ->
-                val sig = snap.strategySignals[id]
-                val symTxt = when (sig) {
-                    PositionSide.LONG -> "↑"
-                    PositionSide.SHORT -> "↓"
-                    null -> "–"
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            StrategyId.entries.chunked(3).forEach { rowStrats ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    rowStrats.forEach { id ->
+                        val sig = snap.strategySignals[id]
+                        val symTxt = when (sig) {
+                            PositionSide.LONG -> "↑"
+                            PositionSide.SHORT -> "↓"
+                            null -> "–"
+                        }
+                        val col = when (sig) {
+                            PositionSide.LONG -> BotColors.Profit
+                            PositionSide.SHORT -> BotColors.Loss
+                            null -> BotColors.TextMuted
+                        }
+                        Text("${id.shortCode}:$symTxt", fontSize = 9.sp, fontFamily = MonoFontFamily, color = col)
+                    }
                 }
-                val col = when (sig) {
-                    PositionSide.LONG -> BotColors.Profit
-                    PositionSide.SHORT -> BotColors.Loss
-                    null -> BotColors.TextMuted
-                }
-                Text("${id.shortCode}:$symTxt", fontSize = 9.sp, fontFamily = MonoFontFamily, color = col)
             }
             if (snap.consensusCount >= 2) {
-                Text("${snap.consensusCount}/3", fontSize = 9.sp, fontFamily = MonoFontFamily, color = BotColors.Cyan, fontWeight = FontWeight.Bold)
+                Text("${snap.consensusCount}/${StrategyId.entries.size} AGREE", fontSize = 9.sp, fontFamily = MonoFontFamily, color = BotColors.Cyan, fontWeight = FontWeight.Bold)
             }
         }
         val secsLeft = ((snap.nextCandleCloseMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)

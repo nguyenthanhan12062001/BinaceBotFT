@@ -2,16 +2,24 @@ package com.nexo.binance.core.data.network
 
 import com.nexo.binance.core.model.AiBacktestAdvice
 import com.nexo.binance.core.model.AiChartAnalysis
+import com.nexo.binance.core.model.AiEntryDecision
 import com.nexo.binance.core.model.AiNewsGateStatus
+import com.nexo.binance.core.model.AiPositionWatchAdvice
+import com.nexo.binance.core.model.AiPostTradeAudit
+import com.nexo.binance.core.model.AiRegimeProposal
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BacktestConfig
 import com.nexo.binance.core.model.BacktestGridCandidate
 import com.nexo.binance.core.model.BacktestResult
 import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.GeminiModelOption
 import com.nexo.binance.core.model.NewsHeadline
+import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.PositionSlot
+import com.nexo.binance.core.model.StrategyId
 import com.nexo.binance.core.model.SymbolMarketSnapshot
+import com.nexo.binance.core.model.TrendCandle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -45,6 +53,8 @@ class GeminiRestClient(
     private val apiKeyProvider: () -> String,
     private val client: OkHttpClient = defaultHttpClient()
 ) {
+    val quota = AiQuotaManager()
+
     @Volatile
     var preferredModel: String = ""
 
@@ -187,32 +197,101 @@ class GeminiRestClient(
         gridCandidates: List<BacktestGridCandidate>
     ): Result<AiBacktestAdvice> = withContext(Dispatchers.IO) {
         val prompt = GeminiPromptCodec.buildBacktestReviewPrompt(result, gridCandidates)
-        generateJson(prompt, maxTokens = 600).map { json ->
+        generateJson(prompt, maxTokens = 600, track = AiModelTrack.DEEP).map { json ->
             GeminiPromptCodec.parseBacktestAdvice(json, gridCandidates)
         }
     }
 
-    private suspend fun generateJson(prompt: String, maxTokens: Int): Result<JSONObject> =
-        generateJsonWithModel(prompt, maxTokens, fastProbe = false).map { it.second }
+    suspend fun evaluatePreEntry(
+        symbol: String,
+        side: PositionSide,
+        strategy: StrategyId,
+        signalFrame: List<AnalyzedCandle>,
+        trendFrame: List<TrendCandle>?,
+        newsStatus: AiNewsGateStatus?,
+        fundingRate: Double?,
+        spreadPct: Double?
+    ): Result<AiEntryDecision> = withContext(Dispatchers.IO) {
+        val prompt = AiAutopilotCodec.buildPreEntryPrompt(symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct)
+        generateJsonWithModel(
+            prompt = prompt,
+            maxTokens = 180,
+            fastProbe = true,
+            track = AiModelTrack.FAST,
+            priority = AiQuotaPriority.BACKGROUND_FILTER,
+            dedupKey = "$symbol:${side.id}"
+        ).map { (_, json) -> AiAutopilotCodec.parseEntryDecision(json) }
+    }
+
+    suspend fun watchOpenPositions(
+        slots: Map<String, PositionSlot>,
+        analyzedBySymbol: Map<String, List<AnalyzedCandle>>,
+        newsStatus: AiNewsGateStatus?
+    ): Result<List<AiPositionWatchAdvice>> = withContext(Dispatchers.IO) {
+        val prompt = AiAutopilotCodec.buildPositionWatcherPrompt(slots, analyzedBySymbol, newsStatus)
+        generateJson(
+            prompt = prompt,
+            maxTokens = 400,
+            track = AiModelTrack.FAST,
+            priority = AiQuotaPriority.STANDARD_AUTO
+        ).map { AiAutopilotCodec.parsePositionWatchList(it) }
+    }
+
+    suspend fun proposeRegimeAdaptation(
+        cfg: BotConfig,
+        snapshots: List<SymbolMarketSnapshot>,
+        newsStatus: AiNewsGateStatus?,
+        recentSkipHints: List<String>
+    ): Result<AiRegimeProposal> = withContext(Dispatchers.IO) {
+        val prompt = AiAutopilotCodec.buildRegimeTunerPrompt(cfg, snapshots, newsStatus, recentSkipHints)
+        generateJson(
+            prompt = prompt,
+            maxTokens = 400,
+            track = AiModelTrack.DEEP,
+            priority = AiQuotaPriority.STANDARD_AUTO
+        ).map { AiAutopilotCodec.parseRegimeProposal(it, cfg) }
+    }
+
+    suspend fun auditClosedTrades(
+        trades: List<ClosedTradeRecord>,
+        cfg: BotConfig,
+        manual: Boolean
+    ): Result<AiPostTradeAudit> = withContext(Dispatchers.IO) {
+        val prompt = AiAutopilotCodec.buildPostTradeAuditPrompt(trades, cfg)
+        val prio = if (manual) AiQuotaPriority.CRITICAL_OR_MANUAL else AiQuotaPriority.STANDARD_AUTO
+        generateJson(prompt, maxTokens = 550, track = AiModelTrack.DEEP, priority = prio)
+            .map { AiAutopilotCodec.parsePostTradeAudit(it) }
+    }
+
+    private suspend fun generateJson(
+        prompt: String,
+        maxTokens: Int,
+        track: AiModelTrack = AiModelTrack.DEEP,
+        priority: AiQuotaPriority = AiQuotaPriority.CRITICAL_OR_MANUAL
+    ): Result<JSONObject> =
+        generateJsonWithModel(prompt, maxTokens, fastProbe = false, track = track, priority = priority).map { it.second }
 
     private suspend fun generateJsonWithModel(
         prompt: String,
         maxTokens: Int,
-        fastProbe: Boolean
+        fastProbe: Boolean,
+        track: AiModelTrack = AiModelTrack.DEEP,
+        priority: AiQuotaPriority = AiQuotaPriority.CRITICAL_OR_MANUAL,
+        dedupKey: String? = null
     ): Result<Pair<String, JSONObject>> {
         val key = resolveKey()
         if (key.isBlank()) {
             return Result.failure(IllegalStateException("Chưa có Gemini API Key. Nhập key miễn phí trong Cài đặt → API & Bảo mật."))
         }
+        if (!quota.tryAcquire(priority, dedupKey)) {
+            return Result.failure(IllegalStateException("AI Quota Guard: tạm hoãn để bảo vệ giới hạn Free-Tier (${quota.statusSummary()})."))
+        }
         val activeClient = if (fastProbe) {
-            client.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+            client.newBuilder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
         } else {
             client
         }
-        val candidates = LinkedHashSet<String>()
-        preferredModel.trim().takeIf { it.isNotEmpty() }?.let { candidates += it }
-        autoDiscoveredModel?.takeIf { it.isNotEmpty() }?.let { candidates += it }
-        candidates.addAll(DEFAULT_FALLBACK_MODELS)
+        val candidates = quota.candidateOrder(track, preferredModel, autoDiscoveredModel, DEFAULT_FALLBACK_MODELS)
 
         var lastFailure: Throwable? = null
         var transientRetries = 0

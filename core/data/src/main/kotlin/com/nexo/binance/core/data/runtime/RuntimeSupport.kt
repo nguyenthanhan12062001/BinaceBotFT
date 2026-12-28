@@ -4,6 +4,8 @@ import com.nexo.binance.core.data.local.LocalBotStore
 import com.nexo.binance.core.data.network.BinanceFuturesClient
 import com.nexo.binance.core.engine.SizingUtils
 import com.nexo.binance.core.model.AiNewsGateStatus
+import com.nexo.binance.core.model.AiPostTradeAudit
+import com.nexo.binance.core.model.AiRegimeProposal
 import com.nexo.binance.core.model.AiRiskLevel
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BacktestConfig
@@ -17,6 +19,7 @@ import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.LogEvent
 import com.nexo.binance.core.model.LogLevel
 import com.nexo.binance.core.model.ProtectionOrder
+import com.nexo.binance.core.model.SmartScanPick
 import com.nexo.binance.core.model.StrategyId
 import com.nexo.binance.core.model.SymbolMarketSnapshot
 import com.nexo.binance.core.model.TrendCandle
@@ -45,7 +48,11 @@ data class LiveRuntimeSnapshot(
     val analyzedBySymbol: Map<String, List<AnalyzedCandle>> = emptyMap(),
     val trendBySymbol: Map<String, List<TrendCandle>> = emptyMap(),
     val protections: List<ProtectionOrder> = emptyList(),
-    val cachedFiltersCount: Int = 0
+    val cachedFiltersCount: Int = 0,
+    val aiQuotaStatus: String = "",
+    val aiRegimeProposal: AiRegimeProposal? = null,
+    val aiPostTradeAudit: AiPostTradeAudit? = null,
+    val smartScannerPicks: List<SmartScanPick> = emptyList()
 )
 
 internal fun formatNetworkError(err: Throwable): String {
@@ -222,3 +229,130 @@ internal fun mergeBacktestPreset(
     slAtrOverride = slAtrOverride ?: cur.slAtrOverride,
     rrOverride = rrOverride ?: cur.rrOverride
 )
+
+internal fun mergePostTradeAuditConfig(cur: BotConfig, audit: AiPostTradeAudit): BotConfig = cur.copy(
+    signalInterval = audit.suggestedInterval ?: cur.signalInterval,
+    activeStrategies = audit.suggestedStrategies?.takeIf { it.isNotEmpty() } ?: cur.activeStrategies,
+    entryOrderType = audit.suggestedMaker?.let { if (it) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET } ?: cur.entryOrderType
+)
+
+internal fun buildLiveLoopSnapshot(
+    prev: LiveRuntimeSnapshot,
+    st: EngineState,
+    eqDouble: Double,
+    realized: Double,
+    uPnl: Double,
+    latencyMs: Long,
+    offsetMs: Long,
+    snaps: List<SymbolMarketSnapshot>,
+    displayAnalyzed: Map<String, List<AnalyzedCandle>>,
+    trendMap: Map<String, List<TrendCandle>>,
+    allProts: List<ProtectionOrder>,
+    quotaSummary: String
+): LiveRuntimeSnapshot = prev.copy(
+    isServiceRunning = true,
+    status = computeRuntimeStatus(st, prev.pauseNewEntries, true),
+    equity = eqDouble,
+    realizedBalance = realized,
+    unrealizedPnl = uPnl,
+    latencyMs = latencyMs,
+    timeOffsetMs = offsetMs,
+    engineState = st,
+    marketSnapshots = snaps,
+    analyzedBySymbol = displayAnalyzed,
+    trendBySymbol = trendMap,
+    protections = allProts,
+    aiQuotaStatus = quotaSummary,
+    lastSyncError = null
+)
+
+internal suspend fun computeLoopSnapshotAndRecord(
+    prev: LiveRuntimeSnapshot,
+    st: EngineState,
+    exchange: com.nexo.binance.core.engine.ExchangeClient,
+    equity: java.math.BigDecimal,
+    liveCfg: BotConfig,
+    localStore: LocalBotStore,
+    lastEquityRecordMs: Long,
+    restClient: BinanceFuturesClient,
+    snaps: List<SymbolMarketSnapshot>,
+    displayAnalyzed: Map<String, List<AnalyzedCandle>>,
+    trendMap: Map<String, List<TrendCandle>>,
+    quotaSummary: String
+): Pair<LiveRuntimeSnapshot, Long> {
+    val allProts = st.slots.values.flatMap { s -> runCatching { exchange.protections(s.symbol, s.side) }.getOrDefault(emptyList()) }
+    val realized = if (exchange is com.nexo.binance.core.engine.PaperExchange) {
+        exchange.snapshot().realizedBalance.toDouble()
+    } else {
+        (equity - st.slots.values.fold(java.math.BigDecimal.ZERO) { acc, s -> acc + s.unrealizedPnl }).toDouble()
+    }
+    val uPnl = st.slots.values.sumOf { it.unrealizedPnl.toDouble() }
+    val eqDouble = equity.toDouble()
+    val peak = st.peakEquity.toDouble()
+    val ddPct = if (peak > 0.0) -((peak - eqDouble) / peak) * 100.0 else 0.0
+    val now = System.currentTimeMillis()
+    val nextRecMs = if (now - lastEquityRecordMs >= 60_000L) {
+        localStore.recordEquity(liveCfg.mode, now, eqDouble, ddPct)
+        now
+    } else {
+        lastEquityRecordMs
+    }
+    val snap = buildLiveLoopSnapshot(
+        prev, st, eqDouble, realized, uPnl, restClient.lastLatencyMs,
+        restClient.currentOffsetMs(), snaps, displayAnalyzed, trendMap, allProts, quotaSummary
+    )
+    return snap to nextRecMs
+}
+
+internal fun buildStartBootSnapshot(
+    prev: LiveRuntimeSnapshot,
+    st: EngineState,
+    latencyMs: Long,
+    offsetMs: Long,
+    filtersCount: Int,
+    initAnalyzed: Map<String, List<AnalyzedCandle>>,
+    initTrend: Map<String, List<TrendCandle>>,
+    initSnaps: List<SymbolMarketSnapshot>
+): LiveRuntimeSnapshot = prev.copy(
+    isServiceRunning = true,
+    pauseNewEntries = false,
+    latencyMs = latencyMs,
+    timeOffsetMs = offsetMs,
+    timeSynced = true,
+    cachedFiltersCount = filtersCount,
+    analyzedBySymbol = initAnalyzed,
+    trendBySymbol = initTrend,
+    marketSnapshots = initSnaps,
+    status = computeRuntimeStatus(st, false, true)
+)
+
+internal suspend fun clearHaltOffline(
+    cfg: BotConfig,
+    stateStore: com.nexo.binance.core.data.local.AtomicStateStore
+): EngineState = stateStore.load(cfg.mode, cfg.paperBalance).copy(haltReason = null).also { stateStore.save(it) }
+
+internal suspend fun resetBaselineOffline(
+    cfg: BotConfig,
+    stateStore: com.nexo.binance.core.data.local.AtomicStateStore
+): EngineState {
+    val loaded = stateStore.load(cfg.mode, cfg.paperBalance)
+    val eq = loaded.paperState.realizedBalance
+    return loaded.copy(dayStartEquity = eq, peakEquity = eq, tradesToday = 0).also { stateStore.save(it) }
+}
+
+internal suspend fun resetPaperOffline(
+    cfg: BotConfig,
+    stateStore: com.nexo.binance.core.data.local.AtomicStateStore,
+    localStore: LocalBotStore
+): EngineState {
+    val fresh = EngineState(
+        mode = BotMode.PAPER,
+        dayStartEquity = cfg.paperBalance,
+        peakEquity = cfg.paperBalance,
+        paperState = com.nexo.binance.core.model.PaperStoreState(realizedBalance = cfg.paperBalance)
+    )
+    stateStore.save(fresh)
+    localStore.clearModeData(BotMode.PAPER)
+    return fresh
+}
+

@@ -22,9 +22,12 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,6 +48,35 @@ import com.nexo.binance.core.model.BotMode
 import com.nexo.binance.feature.settings.api.SettingsUiEvent
 import com.nexo.binance.feature.settings.api.SettingsUiState
 import java.math.BigDecimal
+
+@Composable
+internal fun SettingsAiAutopilotCard(
+    s: BotStrings,
+    st: SettingsUiState,
+    onEvent: (SettingsUiEvent) -> Unit
+) {
+    QuantCard(borderColor = BotColors.Cyan.copy(alpha = 0.45f)) {
+        SettingsSectionHeader(Icons.Filled.AutoAwesome, BotColors.Cyan, s.aiAutopilotTitle)
+        SettingsToggleRow(Icons.Filled.AutoAwesome, BotColors.Cyan, s.aiAutoNewsGateToggle, st.config.aiAutoNewsGateEnabled) {
+            onEvent(SettingsUiEvent.SetAiAutoNewsGate(it))
+        }
+        SettingsToggleRow(Icons.Filled.Shield, BotColors.Profit, s.aiPreEntryFilterToggle, st.config.aiPreEntryFilterEnabled) {
+            onEvent(SettingsUiEvent.SetAiPreEntryFilter(it))
+        }
+        SettingsToggleRow(Icons.Filled.VerifiedUser, BotColors.Warning, s.aiPositionWatcherToggle, st.config.aiPositionWatcherEnabled) {
+            onEvent(SettingsUiEvent.SetAiPositionWatcher(it))
+        }
+        SettingsToggleRow(Icons.Filled.Science, BotColors.Accent, s.aiAutoTunerToggle, st.config.aiAutoTunerEnabled) {
+            onEvent(SettingsUiEvent.SetAiAutoTuner(it))
+        }
+        SettingsToggleRow(Icons.Filled.School, BotColors.Purple, s.aiPostTradeCoachToggle, st.config.aiPostTradeCoachEnabled) {
+            onEvent(SettingsUiEvent.SetAiPostTradeCoach(it))
+        }
+        SettingsToggleRow(Icons.Filled.Search, BotColors.Profit, s.smartScannerToggle, st.config.smartScannerEnabled) {
+            onEvent(SettingsUiEvent.SetSmartScanner(it))
+        }
+    }
+}
 
 @Composable
 internal fun SettingsRiskCard(
