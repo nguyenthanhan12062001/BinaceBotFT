@@ -26,7 +26,7 @@
   - `backtest` — 70/30 In-Sample / Out-of-Sample simulator with cached 1m candles and equity/drawdown chart.
   - `logs` — Live filterable log stream with pause-scroll, clear, and share export.
   - `settings` — Mockup-aligned `SettingsScreen` + `SettingsComponents`: live language pills, mode pills (`PAPER`/`TESTNET`/`LIVE` with 3-checkbox + exact `YES` gate), dropdown/stepper risk rows (`%` equity), Keystore API vault, optional Telegram badge/fields (`Không bắt buộc`), safety halt/baseline reset.
-- Reference/Docs: `/futures_bot_v7/` (original Python V7.1.2 source, untouched), `/tinhnangdachot.md` (confirmed spec), `/chuyphathanh.md` (Google Play Creator Program compliance notes).
+- Reference/Docs: `/futures_bot_v7/` (pruned to core reference only: `runtime/engine.py`, `runtime/exchange.py`, `config.py`, `README.md`, `CHANGELOG.md`, `HUONG_DAN_BOT.txt`, `VERSION`), `/tinhnangdachot.md` (confirmed spec), `/chuyphathanh.md` (Google Play Creator Program compliance notes).
 
 ## Entry Points & Core Flows
 1. `BotApplication.onCreate()` -> initializes manual `AppContainer`.
