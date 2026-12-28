@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+state_*.json
+trades_*.csv
+bot_*.log
+.env
