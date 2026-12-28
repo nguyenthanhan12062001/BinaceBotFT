@@ -59,6 +59,7 @@ import com.nexo.binance.core.designsystem.i18n.LocalBotStrings
 import com.nexo.binance.core.designsystem.theme.BotColors
 import com.nexo.binance.core.model.AppLanguage
 import com.nexo.binance.core.model.BotMode
+import com.nexo.binance.core.model.BotScenarioPreset
 import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.StrategyId
 import com.nexo.binance.feature.settings.api.SettingsUiEvent
@@ -181,6 +182,23 @@ fun SettingsScreen(
                 }
             }
             Spacer(Modifier.height(10.dp))
+            Text(s.scenarioPresetsTitle, fontSize = 11.sp, color = BotColors.TextSecondary)
+            Spacer(Modifier.height(6.dp))
+            val isDangerPreset = st.config.dangerMarketMode
+            val isOvernightPreset = !st.config.dangerMarketMode && !st.config.strictEntryFiltersEnabled && st.config.activeStrategies.size >= 5
+            val isSafePreset = !st.config.dangerMarketMode && st.config.strictEntryFiltersEnabled && st.config.requireConsensus
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsPillButton(s.presetConservative, isSafePreset, BotColors.Profit, Modifier.weight(1f), leadingIcon = Icons.Filled.Shield, testTag = "preset_conservative") {
+                    viewModel.onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.CONSERVATIVE))
+                }
+                SettingsPillButton(s.presetOvernight, isOvernightPreset, BotColors.Cyan, Modifier.weight(1f), leadingIcon = Icons.Filled.Schedule, testTag = "preset_overnight") {
+                    viewModel.onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.ACTIVE_OVERNIGHT))
+                }
+                SettingsPillButton(s.presetDanger, isDangerPreset, BotColors.Warning, Modifier.weight(1f), leadingIcon = Icons.Filled.Warning, testTag = "preset_danger") {
+                    viewModel.onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.DANGER_HUNTER))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
 
             SettingsRowFrame(Icons.Filled.Inventory2, BotColors.Accent, s.symbols) {
                 if (!editingSymbols) {
@@ -243,8 +261,9 @@ fun SettingsScreen(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         rowItems.forEach { id ->
                             val shortLabel = if (id == StrategyId.MEAN_REVERSION) "Mean Rev" else id.displayLabel
-                            StrategyCheckPill(shortLabel, id in st.config.activeStrategies, { viewModel.onEvent(SettingsUiEvent.ToggleStrategy(id)) }, Modifier.weight(1f))
+                            StrategyCheckPill(shortLabel, id in st.config.activeStrategies, { viewModel.onEvent(SettingsUiEvent.ToggleStrategy(id)) }, Modifier.weight(1f), testTag = "strategy_${id.id}")
                         }
+                        repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
@@ -257,6 +276,9 @@ fun SettingsScreen(
                 }
             }
 
+            SettingsToggleRow(Icons.Filled.Warning, BotColors.Warning, s.dangerMarketToggle, st.config.dangerMarketMode) {
+                viewModel.onEvent(SettingsUiEvent.SetDangerMarketMode(it))
+            }
             SettingsToggleRow(Icons.Filled.VerifiedUser, BotColors.Profit, s.breakevenToggle, st.config.breakevenEnabled) {
                 viewModel.onEvent(SettingsUiEvent.SetBreakeven(it))
             }

@@ -310,3 +310,38 @@ internal fun applyAiRiskScale(
     return if (candOk) SizedEntryMetrics(candMult, candQty, candNotional, candRisk, candMargin) else current
 }
 
+internal data class StrategyVoteResult(
+    val side: PositionSide,
+    val agreeing: List<TradingStrategy>,
+    val consensusCount: Int,
+    val hadConflict: Boolean
+)
+
+internal fun resolveStrategyVote(
+    found: Map<TradingStrategy, PositionSide?>,
+    requireConsensus: Boolean,
+    totalStrategies: Int
+): Pair<StrategyVoteResult?, String?> {
+    val longAgree = found.filterValues { it == PositionSide.LONG }.keys.toList()
+    val shortAgree = found.filterValues { it == PositionSide.SHORT }.keys.toList()
+    if (longAgree.isEmpty() && shortAgree.isEmpty()) return null to null
+
+    if (longAgree.isNotEmpty() && shortAgree.isNotEmpty()) {
+        if (requireConsensus) {
+            return null to "conflicting strategy signals (L=${longAgree.size} vs S=${shortAgree.size})"
+        }
+        if (longAgree.size == shortAgree.size) {
+            return null to "tied conflicting signals (${longAgree.size} vs ${shortAgree.size})"
+        }
+        val winSide = if (longAgree.size > shortAgree.size) PositionSide.LONG else PositionSide.SHORT
+        val winners = if (winSide == PositionSide.LONG) longAgree else shortAgree
+        return StrategyVoteResult(winSide, winners, winners.size, hadConflict = true) to null
+    }
+
+    val winSide = if (longAgree.isNotEmpty()) PositionSide.LONG else PositionSide.SHORT
+    val winners = if (winSide == PositionSide.LONG) longAgree else shortAgree
+    if (requireConsensus && totalStrategies >= 2 && winners.size < 2) {
+        return null to "consensus ${winners.size}/$totalStrategies < 2"
+    }
+    return StrategyVoteResult(winSide, winners, winners.size, hadConflict = false) to null
+}

@@ -217,3 +217,81 @@ class VwapReversionStrategy : TradingStrategy {
         config
     )
 }
+
+/**
+ * 4) Volatility Spike / Danger Hunter: designed specifically for dangerous high-volatility drops,
+ * liquidation cascades, and violent breakouts where normal trend filters freeze.
+ * Uses wider stop-loss (with proportional size reduction in SizingUtils) + momentum or panic wick fade.
+ */
+class VolatilitySpikeStrategy : TradingStrategy {
+    override val id: StrategyId = StrategyId.VOLATILITY_SPIKE
+
+    override fun generateSignal(
+        signal: List<AnalyzedCandle>,
+        trend: List<TrendCandle>?,
+        profile: TimeframeProfile,
+        config: BotConfig
+    ): PositionSide? {
+        if (signal.size < 20) return null
+        val prev = signal[signal.lastIndex - 1]
+        val cur = signal.last()
+        val c = cur.candle
+        if (c.open <= 0.0) return null
+
+        val atrPct = cur.atrPct ?: return null
+        val rangePct = (c.high - c.low) / c.open
+        val shockMult = if (config.dangerMarketMode) 1.35 else 1.5
+        val shockFloor = if (config.dangerMarketMode) 0.0026 else 0.0032
+        val shockThreshold = max(atrPct * shockMult, shockFloor * profile.atrScale)
+        val volBaseline = minOf(config.maxAtrPctBase, 0.004) * profile.atrScale * 0.65
+        val highVolRegime = atrPct >= volBaseline
+        if (rangePct < shockThreshold && !highVolRegime) return null
+
+        val volAvg = cur.volumeAvg
+        val minVolMult = if (config.dangerMarketMode) 1.15 else 1.35
+        if (volAvg != null && volAvg > 0.0 && c.volume < volAvg * minVolMult) return null
+
+        val body = abs(c.close - c.open)
+        val lowerWick = minOf(c.open, c.close) - c.low
+        val upperWick = c.high - maxOf(c.open, c.close)
+        val rsi = cur.rsi ?: 50.0
+        val adx = cur.adx ?: 20.0
+        val closeRatio = closeLocationRatio(c)
+        val fastEma = cur.fastEma ?: c.close
+        val atrAbs = max(cur.atr ?: (c.close * atrPct), c.close * 0.001)
+
+        // Mode A: Panic Capitulation / Liquidation Snapback with visible wick rejection
+        val stretchedLow = (fastEma - c.low) >= atrAbs * 1.6
+        if (stretchedLow && rsi <= 30.0 && lowerWick >= max(body * 0.55, (c.high - c.low) * 0.30) && closeRatio >= 0.45) {
+            return PositionSide.LONG
+        }
+        val stretchedHigh = (c.high - fastEma) >= atrAbs * 1.6
+        if (stretchedHigh && rsi >= 70.0 && upperWick >= max(body * 0.55, (c.high - c.low) * 0.30) && closeRatio <= 0.55) {
+            return PositionSide.SHORT
+        }
+
+        // Mode B: Violent Cascade Continuation aligned with HTF trend
+        val (trendSide, _) = hasAlignedSlope(trend)
+        if (adx >= 22.0) {
+            if (c.close > prev.candle.high && closeRatio >= 0.72 && (trendSide == null || trendSide == PositionSide.LONG)) {
+                return PositionSide.LONG
+            }
+            if (c.close < prev.candle.low && closeRatio <= 0.28 && (trendSide == null || trendSide == PositionSide.SHORT)) {
+                return PositionSide.SHORT
+            }
+        }
+        return null
+    }
+
+    override fun exitPlan(
+        last: AnalyzedCandle,
+        profile: TimeframeProfile,
+        config: BotConfig
+    ): ExitPlan? = SizingUtils.buildExitPlan(
+        last.atrPct,
+        config.slAtrOverride ?: 2.8,
+        config.rrOverride ?: 1.6,
+        config
+    )
+}
+

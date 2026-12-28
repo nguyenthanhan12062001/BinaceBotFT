@@ -84,7 +84,7 @@ internal fun SettingsPillButton(
 
     Row(
         modifier = modifier
-            .heightIn(min = 42.dp)
+            .heightIn(min = 48.dp)
             .minimumInteractiveComponentSize()
             .clip(shape)
             .background(bg)
@@ -122,17 +122,20 @@ internal fun StrategyCheckPill(
     label: String,
     active: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    testTag: String? = null
 ) {
     val shape = RoundedCornerShape(999.dp)
     val accent = BotColors.Accent
     Row(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .minimumInteractiveComponentSize()
             .clip(shape)
             .background(if (active) accent.copy(alpha = 0.16f) else BotColors.SurfaceTerminal)
             .border(1.dp, if (active) accent else BotColors.Border, shape)
             .clickable(onClick = onClick)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center

@@ -278,14 +278,13 @@ object BacktestEngine {
                     val trList = trendSeriesBySym[sym]
                     val trendSlice = trList?.filter { it.candle.closeTimeMs <= sigList[i].candle.closeTimeMs }?.takeLast(60)
 
-                    val signals = activeStrats.mapNotNull { st ->
-                        st.generateSignal(slice, trendSlice, profile, config.botConfig)?.let { st to it }
+                    val found = activeStrats.associateWith {
+                        it.generateSignal(slice, trendSlice, profile, config.botConfig)
                     }
-                    val sides = signals.map { it.second }.toSet()
-                    if (sides.size != 1) continue
-                    if (config.botConfig.requireConsensus && activeStrats.size >= 2 && signals.size < 2) continue
-                    val side = sides.first()
-                    val owner = signals.first().first
+                    val (vote, _) = resolveStrategyVote(found, config.botConfig.requireConsensus, activeStrats.size)
+                    if (vote == null) continue
+                    val side = vote.side
+                    val owner = vote.agreeing.first()
 
                     if (config.botConfig.sessionFilterEnabled) {
                         val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = barTime }

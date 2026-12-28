@@ -225,7 +225,13 @@ data class BotStrings(
     val aiCoachRootCauseLabel: String,
     val aiLongTermMemoryTitle: String,
     val aiMemoryEmptyHint: String,
-    val clearMemoryBtn: String
+    val clearMemoryBtn: String,
+    val scenarioPresetsTitle: String,
+    val presetConservative: String,
+    val presetOvernight: String,
+    val presetDanger: String,
+    val dangerMarketToggle: String,
+    val dangerActiveBadge: String
 )
 
 fun stringsFor(language: AppLanguage): BotStrings {

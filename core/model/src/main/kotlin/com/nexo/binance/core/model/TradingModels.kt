@@ -44,11 +44,18 @@ enum class StrategyId(val id: String, val shortCode: String, val displayLabel: S
     MOMENTUM("momentum", "M", "Momentum"),
     SQUEEZE("squeeze", "SQ", "Squeeze"),
     LIQUIDITY_SWEEP("liquidity_sweep", "SW", "Sweep"),
-    VWAP_REVERSION("vwap_reversion", "VW", "VWAP");
+    VWAP_REVERSION("vwap_reversion", "VW", "VWAP"),
+    VOLATILITY_SPIKE("volatility_spike", "VS", "Spike");
 
     companion object {
         fun fromId(id: String): StrategyId = entries.firstOrNull { it.id.equals(id, true) } ?: TREND
     }
+}
+
+enum class BotScenarioPreset(val id: String) {
+    CONSERVATIVE("conservative"),
+    ACTIVE_OVERNIGHT("active_overnight"),
+    DANGER_HUNTER("danger_hunter")
 }
 
 enum class AppLanguage(val code: String) {
@@ -194,10 +201,11 @@ data class BotConfig(
     val aiPostTradeCoachEnabled: Boolean = false,
     val smartScannerEnabled: Boolean = false,
     val geminiModel: String = "",
+    val dangerMarketMode: Boolean = false,
     val slAtrOverride: Double? = null,
     val rrOverride: Double? = null,
     val liveConfirmed: Boolean = false,
-    val version: String = "7.2.0"
+    val version: String = "7.3.0"
 ) {
     val activeProfile: TimeframeProfile get() = TimeframeProfile.forInterval(signalInterval)
     val maxDailyTrades: Int get() = maxDailyTradesOverride ?: activeProfile.maxDailyTrades

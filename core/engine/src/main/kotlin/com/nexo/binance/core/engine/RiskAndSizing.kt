@@ -84,7 +84,8 @@ object SizingUtils {
         config: BotConfig
     ): ExitPlan? {
         if (atrPct == null || atrPct.isNaN() || atrPct <= 0.0) return null
-        val sl = (atrPct * slAtr).coerceIn(config.minSlPct, config.maxSlPct)
+        val slCap = if (config.dangerMarketMode) maxOf(config.maxSlPct, 0.025) else config.maxSlPct
+        val sl = (atrPct * slAtr).coerceIn(config.minSlPct, slCap)
         val roundTripCost = effectiveRoundTripCost(config).toDouble()
         val tp = sl * rr + (rr + 1.0) * roundTripCost
         return ExitPlan(slPct = sl, tpPct = tp, breakevenMoved = false)
@@ -93,7 +94,8 @@ object SizingUtils {
     fun worthTrading(plan: ExitPlan?, config: BotConfig): Boolean {
         if (plan == null || plan.slPct <= 0.0) return false
         val cost = effectiveRoundTripCost(config).toDouble()
-        return (cost / plan.slPct) <= config.activeProfile.maxCostR
+        val maxCostR = if (config.dangerMarketMode) maxOf(config.activeProfile.maxCostR, 0.42) else config.activeProfile.maxCostR
+        return (cost / plan.slPct) <= maxCostR
     }
 
     fun reachedBreakeven(side: PositionSide, entry: BigDecimal, price: BigDecimal, plan: ExitPlan): Boolean {

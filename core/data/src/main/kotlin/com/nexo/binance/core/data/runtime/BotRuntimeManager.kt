@@ -23,6 +23,7 @@ import com.nexo.binance.core.model.BacktestResult
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.BotMode
 import com.nexo.binance.core.model.BotRuntimeStatus
+import com.nexo.binance.core.model.BotScenarioPreset
 import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.EngineState
 import com.nexo.binance.core.model.EquityPoint
@@ -481,6 +482,10 @@ class BotRuntimeManager(
     suspend fun applyPostTradeAuditAdvice(audit: AiPostTradeAudit) {
         prefs.saveConfig(mergePostTradeAuditConfig(prefs.getConfig(), audit))
         logEvent(LogLevel.INFO, "AI", "Applied Post-Trade Coach config [${audit.suggestedInterval ?: "same"} | Maker=${audit.suggestedMaker ?: "same"}]")
+    }
+    suspend fun applyScenarioPreset(preset: BotScenarioPreset) {
+        prefs.saveConfig(mergeScenarioPreset(prefs.getConfig(), preset))
+        logEvent(LogLevel.INFO, "CFG", "Applied scenario preset: ${preset.name}")
     }
     suspend fun deleteAiMemory(id: Long) = ai.deleteMemory(id)
     suspend fun clearAiMemories() = ai.clearMemories()

@@ -12,6 +12,7 @@ import com.nexo.binance.core.model.BacktestConfig
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.BotMode
 import com.nexo.binance.core.model.BotRuntimeStatus
+import com.nexo.binance.core.model.BotScenarioPreset
 import com.nexo.binance.core.model.Candle
 import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.EngineState
@@ -188,7 +189,14 @@ internal fun applyNewsGateTransition(
     var pause = snap.pauseNewEntries
     var aiPaused = snap.aiAutoPaused
     if (cfg.aiAutoNewsGateEnabled && snap.isServiceRunning) {
-        if (status.riskLevel == AiRiskLevel.HIGH && status.pauseRecommended && !pause) {
+        if (cfg.dangerMarketMode) {
+            if (aiPaused) {
+                pause = false
+                aiPaused = false
+            }
+            val lvl = if (status.riskLevel == AiRiskLevel.HIGH) LogLevel.WARN else LogLevel.INFO
+            onLog(lvl, "AI", "Danger Mode active: News Gate [${status.riskLevel.name}] stays open (${status.summaryVi})")
+        } else if (status.riskLevel == AiRiskLevel.HIGH && status.pauseRecommended && !pause) {
             pause = true
             aiPaused = true
             onLog(LogLevel.WARN, "AI", "Auto-Paused new entries [HIGH]: ${status.summaryVi}")
@@ -235,6 +243,69 @@ internal fun mergePostTradeAuditConfig(cur: BotConfig, audit: AiPostTradeAudit):
     activeStrategies = audit.suggestedStrategies?.takeIf { it.isNotEmpty() } ?: cur.activeStrategies,
     entryOrderType = audit.suggestedMaker?.let { if (it) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET } ?: cur.entryOrderType
 )
+
+internal fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig = when (preset) {
+    BotScenarioPreset.CONSERVATIVE -> cur.copy(
+        dangerMarketMode = false,
+        activeStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE),
+        entryOrderType = EntryOrderType.LIMIT_MAKER,
+        strictEntryFiltersEnabled = true,
+        requireConsensus = true,
+        btcMacroFilterEnabled = true,
+        breakevenEnabled = true,
+        partialTpEnabled = true,
+        trailingStopEnabled = true,
+        minAtrPctBase = 0.0008,
+        maxAtrPctBase = 0.004,
+        maxSlPct = 0.012,
+        maxSpreadPct = 0.0008,
+        maxFundingRateAbs = 0.0005
+    )
+    BotScenarioPreset.ACTIVE_OVERNIGHT -> cur.copy(
+        dangerMarketMode = false,
+        activeStrategies = setOf(
+            StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION,
+            StrategyId.SQUEEZE, StrategyId.LIQUIDITY_SWEEP, StrategyId.VWAP_REVERSION
+        ),
+        entryOrderType = EntryOrderType.LIMIT_MAKER,
+        strictEntryFiltersEnabled = false,
+        trendPullbackEnabled = true,
+        requireConsensus = false,
+        btcMacroFilterEnabled = false,
+        sessionFilterEnabled = false,
+        breakevenEnabled = true,
+        partialTpEnabled = true,
+        trailingStopEnabled = true,
+        smartScannerEnabled = true,
+        minAtrPctBase = 0.0005,
+        maxAtrPctBase = 0.007,
+        maxSlPct = 0.015,
+        maxSpreadPct = 0.0012,
+        maxFundingRateAbs = 0.0008
+    )
+    BotScenarioPreset.DANGER_HUNTER -> cur.copy(
+        dangerMarketMode = true,
+        activeStrategies = setOf(
+            StrategyId.VOLATILITY_SPIKE, StrategyId.LIQUIDITY_SWEEP,
+            StrategyId.SQUEEZE, StrategyId.MOMENTUM, StrategyId.VWAP_REVERSION
+        ),
+        entryOrderType = EntryOrderType.MARKET,
+        strictEntryFiltersEnabled = false,
+        trendPullbackEnabled = true,
+        requireConsensus = false,
+        btcMacroFilterEnabled = false,
+        sessionFilterEnabled = false,
+        breakevenEnabled = true,
+        partialTpEnabled = true,
+        trailingStopEnabled = true,
+        smartScannerEnabled = true,
+        minAtrPctBase = 0.0006,
+        maxAtrPctBase = 0.018,
+        maxSlPct = 0.025,
+        maxSpreadPct = 0.0018,
+        maxFundingRateAbs = 0.0012
+    )
+}
 
 internal fun buildLiveLoopSnapshot(
     prev: LiveRuntimeSnapshot,

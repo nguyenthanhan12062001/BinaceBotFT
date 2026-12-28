@@ -130,6 +130,7 @@ fun DashboardScreen(
                                 else -> BotColors.TextSecondary
                             }
                         )
+                        if (st.config.dangerMarketMode) StatusPill(s.dangerActiveBadge, BotColors.Warning)
                     }
                     Spacer(Modifier.height(2.dp))
                     val linkTag = if (st.wsConnected) "WS" else "REST"

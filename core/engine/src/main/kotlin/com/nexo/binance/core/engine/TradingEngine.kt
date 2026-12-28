@@ -353,22 +353,14 @@ class TradingEngine(
         if (strategies.isEmpty() || signalFrame.isEmpty()) return
 
         val found = strategies.associateWith { it.generateSignal(signalFrame, trendFrame, profile, cfg) }
-        val nonNullSides = found.values.filterNotNull().toSet()
-        if (nonNullSides.size > 1) {
-            onLog(LogLevel.INFO, "ENGINE", "Skip $symbol: conflicting strategy signals", false)
+        val (vote, skipReason) = resolveStrategyVote(found, cfg.requireConsensus, strategies.size)
+        if (vote == null) {
+            if (skipReason != null) onLog(LogLevel.INFO, "ENGINE", "Skip $symbol: $skipReason", false)
             return
         }
-        if (nonNullSides.isEmpty()) return
-
-        val side = nonNullSides.first()
-        val agreeing = found.filterValues { it == side }.keys.toList()
-        val owner = agreeing.first()
-        val consensus = agreeing.size
-
-        if (cfg.requireConsensus && strategies.size >= 2 && consensus < 2) {
-            onLog(LogLevel.INFO, "ENGINE", "Skip $symbol ${side.id}: consensus $consensus/${strategies.size} < 2", false)
-            return
-        }
+        val side = vote.side
+        val owner = vote.agreeing.first()
+        val consensus = vote.consensusCount
         if (cfg.sessionFilterEnabled && isWeekendUtc(nowMs())) {
             onLog(LogLevel.INFO, "RISK", "Skip $symbol ${side.id}: weekend session filter active", false)
             return

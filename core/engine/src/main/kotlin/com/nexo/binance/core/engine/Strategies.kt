@@ -275,7 +275,8 @@ object StrategyRegistry {
         MeanReversionStrategy(),
         SqueezeBreakoutStrategy(),
         LiquiditySweepStrategy(),
-        VwapReversionStrategy()
+        VwapReversionStrategy(),
+        VolatilitySpikeStrategy()
     )
 
     fun all(): List<TradingStrategy> = orderedAll

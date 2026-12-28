@@ -106,6 +106,7 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                                 viewModel.onEvent(BacktestUiEvent.ToggleStrategy(id))
                             }
                         }
+                        repeat(3 - rowStrats.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }

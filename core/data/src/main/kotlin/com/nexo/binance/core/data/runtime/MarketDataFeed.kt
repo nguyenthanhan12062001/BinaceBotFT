@@ -245,8 +245,9 @@ internal class MarketDataFeed(
             }
 
             val signals = allStrats.associate { it.id to it.generateSignal(analyzed, trend, profile, cfg) }
-            val nonNull = signals.values.filterNotNull()
-            val consensus = if (nonNull.isNotEmpty() && nonNull.toSet().size == 1) nonNull.size else 0
+            val longs = signals.values.count { it == PositionSide.LONG }
+            val shorts = signals.values.count { it == PositionSide.SHORT }
+            val consensus = if (longs != shorts) maxOf(longs, shorts) else 0
             val nextClose = ((System.currentTimeMillis() / intervalMs) + 1) * intervalMs
             val funding = fundingBySymbol[sym]
             val spread = spreadBySymbol[sym]

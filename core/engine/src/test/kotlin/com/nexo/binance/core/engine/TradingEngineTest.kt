@@ -417,4 +417,61 @@ class TradingEngineTest {
         engine.onCandle("BTCUSDT", series, null, pauseNewEntries = false)
         assertEquals(1, state.slots.size)
     }
+
+    @Test
+    fun volatilitySpikeStrategy_detectsPanicCapitulationWickSnapback() {
+        val strat = VolatilitySpikeStrategy()
+        val profile = TimeframeProfile.forInterval("5m")
+        val base = List(20) { i ->
+            AnalyzedCandle(
+                candle = Candle(i * 300_000L, 100.0, 100.4, 99.6, 100.0, 100.0, (i + 1) * 300_000L - 1),
+                fastEma = 100.0, slowEma = 100.2, rsi = 42.0, volumeAvg = 100.0,
+                atr = 0.5, atrPct = 0.005, plusDi = 15.0, minusDi = 22.0, adx = 24.0,
+                bbMid = 100.0, bbUpper = 101.0, bbLower = 99.0
+            )
+        }
+        // Flash crash wicking 2x ATR below fastEma, high volume spike, oversold RSI <= 30, snapping back above mid-candle.
+        val panicBar = AnalyzedCandle(
+            candle = Candle(20 * 300_000L, 99.5, 99.8, 97.6, 99.3, 220.0, 21 * 300_000L - 1),
+            fastEma = 99.6, slowEma = 100.0, rsi = 26.0, volumeAvg = 100.0,
+            atr = 0.6, atrPct = 0.006, plusDi = 16.0, minusDi = 28.0, adx = 27.0,
+            bbMid = 99.8, bbUpper = 101.0, bbLower = 98.6
+        )
+        val signal = strat.generateSignal(base + panicBar, null, profile, BotConfig(dangerMarketMode = true))
+        assertEquals(PositionSide.LONG, signal)
+    }
+
+    @Test
+    fun resolveStrategyVote_picksMajorityWhenConsensusOffAndSkipsOnTieOrConsensus() {
+        val t = TrendStrategy()
+        val m = MomentumStrategy()
+        val vs = VolatilitySpikeStrategy()
+        val votes = mapOf<TradingStrategy, PositionSide?>(
+            t to PositionSide.LONG,
+            m to PositionSide.LONG,
+            vs to PositionSide.SHORT
+        )
+        val (majority, err1) = resolveStrategyVote(votes, requireConsensus = false, totalStrategies = 3)
+        assertEquals(null, err1)
+        assertEquals(PositionSide.LONG, majority?.side)
+        assertEquals(2, majority?.consensusCount)
+
+        val (blocked, err2) = resolveStrategyVote(votes, requireConsensus = true, totalStrategies = 3)
+        assertEquals(null, blocked)
+        assertTrue(err2 != null && err2.contains("conflicting"))
+
+        val tieVotes = mapOf<TradingStrategy, PositionSide?>(t to PositionSide.LONG, vs to PositionSide.SHORT)
+        val (tied, err3) = resolveStrategyVote(tieVotes, requireConsensus = false, totalStrategies = 2)
+        assertEquals(null, tied)
+        assertTrue(err3 != null && err3.contains("tied"))
+    }
+
+    @Test
+    fun dangerMarketMode_expandsStopLossCapAndWorthTradingFloor() {
+        val normalPlan = SizingUtils.buildExitPlan(0.01, 2.8, 1.6, BotConfig(dangerMarketMode = false))!!
+        val dangerPlan = SizingUtils.buildExitPlan(0.01, 2.8, 1.6, BotConfig(dangerMarketMode = true))!!
+        assertEquals(0.012, normalPlan.slPct, 0.0001)
+        assertEquals(0.025, dangerPlan.slPct, 0.0001)
+    }
 }
+

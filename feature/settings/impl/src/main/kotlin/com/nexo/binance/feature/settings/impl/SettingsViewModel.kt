@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.nexo.binance.core.common.DecimalMath
 import com.nexo.binance.core.data.runtime.BotRuntimeManager
 import com.nexo.binance.core.model.BotMode
+import com.nexo.binance.core.model.BotScenarioPreset
 import com.nexo.binance.feature.settings.api.SettingsUiEvent
 import com.nexo.binance.feature.settings.api.SettingsUiState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -157,6 +158,36 @@ class SettingsViewModel(
             }
             is SettingsUiEvent.SetSmartScanner -> viewModelScope.launch {
                 runtime.prefs.saveConfig(_state.value.config.copy(smartScannerEnabled = event.enabled))
+            }
+            is SettingsUiEvent.ApplyScenarioPreset -> viewModelScope.launch {
+                runtime.applyScenarioPreset(event.preset)
+                val label = when (event.preset) {
+                    BotScenarioPreset.CONSERVATIVE -> "Safe"
+                    BotScenarioPreset.ACTIVE_OVERNIGHT -> "Active Overnight"
+                    BotScenarioPreset.DANGER_HUNTER -> "Danger Market Hunter"
+                }
+                _state.update { it.copy(statusMessage = "Applied scenario: $label", statusIsError = false) }
+            }
+            is SettingsUiEvent.SetDangerMarketMode -> viewModelScope.launch {
+                val cur = _state.value.config
+                val next = if (event.enabled) {
+                    cur.copy(
+                        dangerMarketMode = true,
+                        maxAtrPctBase = maxOf(cur.maxAtrPctBase, 0.018),
+                        maxSlPct = maxOf(cur.maxSlPct, 0.025),
+                        maxSpreadPct = maxOf(cur.maxSpreadPct, 0.0018),
+                        maxFundingRateAbs = maxOf(cur.maxFundingRateAbs, 0.0012)
+                    )
+                } else {
+                    cur.copy(
+                        dangerMarketMode = false,
+                        maxAtrPctBase = 0.004,
+                        maxSlPct = 0.012,
+                        maxSpreadPct = 0.0008,
+                        maxFundingRateAbs = 0.0005
+                    )
+                }
+                runtime.prefs.saveConfig(next)
             }
             is SettingsUiEvent.UpdateRiskFields -> viewModelScope.launch {
                 val cur = _state.value.config

@@ -149,7 +149,7 @@ Return STRICT JSON only:
         return """
 You are BotFT Regime Auto-Tuner. Recommend optimal BotConfig adjustments for the current market regime, avoiding configs that failed in LONG-TERM MEMORY. Your proposal will be backtest-verified automatically before being applied.
 Allowed targetInterval: "1m", "5m", "15m".
-Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION".
+Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION", "VOLATILITY_SPIKE".
 
 CURRENT CONFIG: tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, fee=${cfg.entryOrderType.name}
 LIVE SNAPSHOTS:
@@ -206,7 +206,7 @@ Return STRICT JSON only:
         return """
 You are BotFT Post-Trade Coach & Mistake Learner. Audit real closed trades to diagnose fee drag, timeframe mismatch, overtrading, or wrong strategy, and distill 1 durable rule for future AI long-term memory so mistakes are NOT repeated.
 Allowed suggestedInterval: null | "1m" | "5m" | "15m".
-Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION".
+Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION", "VOLATILITY_SPIKE".
 
 CURRENT CONFIG: tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, entryOrder=${cfg.entryOrderType.name}
 RECENT CLOSED TRADES (${trades.size} total, showing up to 20):

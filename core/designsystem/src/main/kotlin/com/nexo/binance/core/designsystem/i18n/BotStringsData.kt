@@ -209,7 +209,13 @@ internal val EN_STRINGS = BotStrings(
     aiCoachRootCauseLabel = "Root Cause",
     aiLongTermMemoryTitle = "AI Long-Term Memory & Mistakes",
     aiMemoryEmptyHint = "Lessons & mistake warnings accumulate automatically after closed trades.",
-    clearMemoryBtn = "Clear"
+    clearMemoryBtn = "Clear",
+    scenarioPresetsTitle = "Market Scenario Presets (1-Tap)",
+    presetConservative = "Safe",
+    presetOvernight = "Overnight",
+    presetDanger = "Danger Hunt",
+    dangerMarketToggle = "Danger Market Mode (Wide ATR/SL + Keep News Gate)",
+    dangerActiveBadge = "DANGER"
 )
 
 internal val VI_STRINGS = BotStrings(
@@ -421,5 +427,11 @@ internal val VI_STRINGS = BotStrings(
     aiCoachRootCauseLabel = "Nguyên nhân",
     aiLongTermMemoryTitle = "Bộ nhớ Dài hạn & Rút kinh nghiệm",
     aiMemoryEmptyHint = "AI tự động rút kinh nghiệm và ghi nhớ bài học sau mỗi lệnh đóng.",
-    clearMemoryBtn = "Xóa"
+    clearMemoryBtn = "Xóa",
+    scenarioPresetsTitle = "Kịch bản Thị trường (1 chạm)",
+    presetConservative = "An toàn",
+    presetOvernight = "Xuyên đêm",
+    presetDanger = "Nguy hiểm",
+    dangerMarketToggle = "Chế độ Thị trường Nguy hiểm (Mở trần ATR/SL)",
+    dangerActiveBadge = "NGUY HIỂM"
 )

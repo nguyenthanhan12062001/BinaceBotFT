@@ -39,10 +39,10 @@ object SmartSymbolScanner {
             val headroom = atrPct / cost
             var score = headroom * 1.4
 
-            // Reward sweet-spot volatility inside strategy band, penalize dead or erratic spikes.
+            // Reward sweet-spot volatility inside strategy band, penalize dead or erratic spikes unless in Danger Mode.
             score += when {
                 atrPct < minAtr -> -6.0
-                atrPct > maxAtr * 1.35 -> -3.0
+                !config.dangerMarketMode && atrPct > maxAtr * 1.35 -> -3.0
                 else -> 4.0
             }
 

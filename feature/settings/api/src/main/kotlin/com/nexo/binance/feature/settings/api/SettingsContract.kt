@@ -3,6 +3,7 @@ package com.nexo.binance.feature.settings.api
 import com.nexo.binance.core.model.AppLanguage
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.BotMode
+import com.nexo.binance.core.model.BotScenarioPreset
 import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.GeminiModelOption
 import com.nexo.binance.core.model.StrategyId
@@ -64,6 +65,8 @@ sealed interface SettingsUiEvent {
     data class SetAiAutoTuner(val enabled: Boolean) : SettingsUiEvent
     data class SetAiPostTradeCoach(val enabled: Boolean) : SettingsUiEvent
     data class SetSmartScanner(val enabled: Boolean) : SettingsUiEvent
+    data class ApplyScenarioPreset(val preset: BotScenarioPreset) : SettingsUiEvent
+    data class SetDangerMarketMode(val enabled: Boolean) : SettingsUiEvent
     data class UpdateRiskFields(
         val maxOpenRisk: String,
         val maxMargin: String,

@@ -165,7 +165,7 @@ Return STRICT JSON only (concise Vietnamese):
 Convert the user's backtest request into structured BotFT parameters.
 Available symbols: $avail (always pick valid symbols from this list, default BTCUSDT,ETHUSDT).
 Allowed intervals: "1m", "5m", "15m". Allowed days: 7, 14, 30, 90.
-Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION".
+Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION", "VOLATILITY_SPIKE".
 
 USER REQUEST: "${userPrompt.take(300)}"
 
