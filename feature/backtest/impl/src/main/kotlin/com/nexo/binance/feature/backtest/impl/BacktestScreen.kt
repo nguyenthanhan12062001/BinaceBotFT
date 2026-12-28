@@ -27,143 +27,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewModelScope
 import com.nexo.binance.core.common.DecimalMath
-import com.nexo.binance.core.data.runtime.BotRuntimeManager
 import com.nexo.binance.core.designsystem.components.EquityAndDrawdownChart
 import com.nexo.binance.core.designsystem.components.QuantCard
 import com.nexo.binance.core.designsystem.components.StatusPill
 import com.nexo.binance.core.designsystem.i18n.LocalBotStrings
 import com.nexo.binance.core.designsystem.theme.BotColors
 import com.nexo.binance.core.designsystem.theme.MonoFontFamily
-import com.nexo.binance.core.model.BacktestConfig
 import com.nexo.binance.core.model.BacktestMode
 import com.nexo.binance.core.model.BacktestPeriodStats
 import com.nexo.binance.core.model.StrategyId
 import com.nexo.binance.feature.backtest.api.BacktestUiEvent
-import com.nexo.binance.feature.backtest.api.BacktestUiState
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-
-class BacktestViewModel(
-    private val runtime: BotRuntimeManager
-) : ViewModel() {
-    private val _state = MutableStateFlow(BacktestUiState())
-    val state: StateFlow<BacktestUiState> = _state.asStateFlow()
-    private var btJob: Job? = null
-
-    init {
-        viewModelScope.launch {
-            runtime.configState.collect { cfg ->
-                val count = runCatching { runtime.getCachedCandleSummary(cfg.symbols) }.getOrDefault(0)
-                _state.update {
-                    it.copy(
-                        availableSymbols = cfg.symbols,
-                        selectedSymbols = it.selectedSymbols.intersect(cfg.symbols.toSet()).ifEmpty { cfg.symbols.toSet() },
-                        interval = cfg.signalInterval,
-                        cachedCandleCount = count
-                    )
-                }
-            }
-        }
-    }
-
-    fun onEvent(event: BacktestUiEvent) {
-        when (event) {
-            is BacktestUiEvent.SelectMode -> _state.update { it.copy(mode = event.mode) }
-            is BacktestUiEvent.SelectDays -> _state.update { it.copy(days = event.days) }
-            is BacktestUiEvent.SelectInterval -> _state.update { it.copy(interval = event.interval) }
-            is BacktestUiEvent.ToggleStrategy -> _state.update { cur ->
-                val next = cur.selectedStrategies.toMutableSet()
-                if (!next.add(event.strategy) && next.size > 1) next.remove(event.strategy)
-                cur.copy(selectedStrategies = next)
-            }
-            is BacktestUiEvent.ToggleSymbol -> _state.update { cur ->
-                val next = cur.selectedSymbols.toMutableSet()
-                if (!next.add(event.symbol) && next.size > 1) next.remove(event.symbol)
-                cur.copy(selectedSymbols = next)
-            }
-            is BacktestUiEvent.SetUseMakerFee -> _state.update { it.copy(useMakerFee = event.useMaker) }
-            BacktestUiEvent.Run -> startBacktest()
-            BacktestUiEvent.RunGridSearch -> startGridSearch()
-            BacktestUiEvent.Cancel -> {
-                btJob?.cancel()
-                btJob = null
-                _state.update { it.copy(isRunning = false, statusText = "Canceled") }
-            }
-        }
-    }
-
-    private fun startBacktest() {
-        if (btJob?.isActive == true) return
-        val cur = _state.value
-        btJob = viewModelScope.launch {
-            _state.update { it.copy(isRunning = true, progress = 0.02f, errorText = null, statusText = "Preparing candles…") }
-            try {
-                val baseCfg = runtime.configState.value.copy(signalInterval = cur.interval)
-                val res = runtime.runBacktest(
-                    BacktestConfig(
-                        mode = cur.mode,
-                        days = cur.days,
-                        symbols = cur.selectedSymbols.toList(),
-                        signalInterval = cur.interval,
-                        strategies = cur.selectedStrategies,
-                        startBalance = baseCfg.paperBalance.toDouble(),
-                        useMakerFee = cur.useMakerFee,
-                        botConfig = baseCfg
-                    )
-                ) { pct, msg ->
-                    _state.update { it.copy(progress = pct, statusText = msg) }
-                }
-                _state.update { it.copy(isRunning = false, progress = 1f, result = res, cachedCandleCount = res.cachedCandleCount) }
-            } catch (_: CancellationException) {
-                _state.update { it.copy(isRunning = false, statusText = "Canceled") }
-            } catch (err: Exception) {
-                _state.update { it.copy(isRunning = false, errorText = err.message ?: "Backtest error") }
-            }
-        }
-    }
-
-    private fun startGridSearch() {
-        if (btJob?.isActive == true) return
-        val cur = _state.value
-        btJob = viewModelScope.launch {
-            _state.update { it.copy(isRunning = true, progress = 0.02f, errorText = null, statusText = "Preparing grid search…") }
-            try {
-                val baseCfg = runtime.configState.value.copy(signalInterval = cur.interval)
-                val top = runtime.runBacktestGridSearch(
-                    BacktestConfig(
-                        mode = cur.mode,
-                        days = cur.days,
-                        symbols = cur.selectedSymbols.toList(),
-                        signalInterval = cur.interval,
-                        strategies = cur.selectedStrategies,
-                        startBalance = baseCfg.paperBalance.toDouble(),
-                        useMakerFee = cur.useMakerFee,
-                        botConfig = baseCfg
-                    )
-                ) { pct, msg ->
-                    _state.update { it.copy(progress = pct, statusText = msg) }
-                }
-                _state.update { it.copy(isRunning = false, progress = 1f, gridCandidates = top, statusText = "Grid complete") }
-            } catch (_: CancellationException) {
-                _state.update { it.copy(isRunning = false, statusText = "Canceled") }
-            } catch (err: Exception) {
-                _state.update { it.copy(isRunning = false, errorText = err.message ?: "Grid search error") }
-            }
-        }
-    }
-}
+import java.util.Locale
 
 @Composable
 fun BacktestScreen(viewModel: BacktestViewModel) {
@@ -182,6 +63,8 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
             Text(s.backtestTitle, style = MaterialTheme.typography.headlineSmall)
             StatusPill("${s.cachedCandles}: ${st.cachedCandleCount}", BotColors.Accent)
         }
+
+        BacktestAiPromptCard(s = s, st = st, onEvent = viewModel::onEvent)
 
         // Mode segmented toggle
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -247,14 +130,14 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { viewModel.onEvent(BacktestUiEvent.Run) },
-                        modifier = Modifier.weight(1.2f).height(48.dp),
+                        modifier = Modifier.weight(1.2f).height(48.dp).testTag("backtest_run_btn"),
                         colors = ButtonDefaults.buttonColors(containerColor = BotColors.Accent)
                     ) {
                         Text(s.runBacktest, color = BotColors.Background, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = { viewModel.onEvent(BacktestUiEvent.RunGridSearch) },
-                        modifier = Modifier.weight(1f).height(48.dp),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("backtest_grid_btn"),
                         border = BorderStroke(1.dp, BotColors.Cyan)
                     ) {
                         Text(s.optimizeGridBtn, color = BotColors.Cyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -267,12 +150,22 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
             }
         }
 
+        BacktestAiAdviceCard(s = s, st = st)
+
         st.result?.let { res ->
             QuantCard {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     StatsColumn(s.inSample, res.inSample, BotColors.Accent, Modifier.weight(1f))
                     Box(Modifier.width(1.dp).height(110.dp).background(BotColors.Border))
                     StatsColumn(s.outOfSample, res.outOfSample, BotColors.Purple, Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { viewModel.onEvent(BacktestUiEvent.ApplyCurrentToBot) },
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("backtest_apply_current_btn"),
+                    border = BorderStroke(1.dp, BotColors.Profit)
+                ) {
+                    Text(s.applyToBotBtn, color = BotColors.Profit, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
             QuantCard {
@@ -281,11 +174,7 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                     Text("● ${res.config.mode.name}   -- ${s.buyAndHold}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.TextSecondary)
                 }
                 Spacer(Modifier.height(8.dp))
-                EquityAndDrawdownChart(
-                    points = res.equityCurve,
-                    comparisonPoints = res.buyAndHoldCurve,
-                    lineColor = BotColors.Accent
-                )
+                EquityAndDrawdownChart(points = res.equityCurve, comparisonPoints = res.buyAndHoldCurve, lineColor = BotColors.Accent)
             }
             val altIs = res.altFeeInSample
             val altOos = res.altFeeOutOfSample
@@ -301,14 +190,11 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                     }
                 }
             }
-            // Consistent status footer matching actual result mode!
             QuantCard(containerColor = BotColors.SurfaceTerminal) {
                 val feeTag = if (res.config.useMakerFee) "MAKER" else "TAKER"
                 Text(
                     "Mode: ${res.config.mode.name} | Fee: $feeTag | Period: ${res.config.days}d | Profile: ${res.config.signalInterval} | Symbols: ${res.config.symbols.size}",
-                    fontFamily = MonoFontFamily,
-                    fontSize = 10.sp,
-                    color = BotColors.TextSecondary
+                    fontFamily = MonoFontFamily, fontSize = 10.sp, color = BotColors.TextSecondary
                 )
             }
         }
@@ -318,20 +204,34 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                 Spacer(Modifier.height(6.dp))
                 st.gridCandidates.forEachIndexed { idx, c ->
                     val oos = c.outOfSample
-                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Text(
-                            "#${idx + 1}  ${c.label}",
-                            fontFamily = MonoFontFamily,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = BotColors.TextPrimary
-                        )
-                        Text(
-                            "OOS: ${oos.trades} trades • Win ${DecimalMath.formatPct(oos.winRatePct)} • PF ${String.format(java.util.Locale.US, "%.2f", oos.profitFactor)} • Ret ${DecimalMath.formatPct(oos.totalReturnPct, true)} • DD -${DecimalMath.formatPct(oos.maxDrawdownPct)}",
-                            fontFamily = MonoFontFamily,
-                            fontSize = 9.sp,
-                            color = if (oos.totalReturnPct >= 0.0) BotColors.Profit else BotColors.Loss
-                        )
+                    val isAiPick = st.aiAdvice?.recommendedCandidateIndex == idx
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "#${idx + 1}  ${c.label}${if (isAiPick) " ★ AI" else ""}",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isAiPick) BotColors.Profit else BotColors.TextPrimary
+                            )
+                            Text(
+                                "OOS: ${oos.trades} trades • Win ${DecimalMath.formatPct(oos.winRatePct)} • PF ${String.format(Locale.US, "%.2f", oos.profitFactor)} • Ret ${DecimalMath.formatPct(oos.totalReturnPct, true)} • DD -${DecimalMath.formatPct(oos.maxDrawdownPct)}",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.sp,
+                                color = if (oos.totalReturnPct >= 0.0) BotColors.Profit else BotColors.Loss
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.onEvent(BacktestUiEvent.ApplyGridCandidateToBot(c)) },
+                            modifier = Modifier.height(48.dp).testTag("backtest_apply_grid_$idx"),
+                            border = BorderStroke(1.dp, BotColors.Profit)
+                        ) {
+                            Text(s.applyToBotBtn, fontSize = 10.sp, color = BotColors.Profit, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -341,19 +241,19 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
 }
 
 @Composable
-private fun StatsColumn(title: String, stats: BacktestPeriodStats, color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier) {
+private fun StatsColumn(title: String, stats: BacktestPeriodStats, color: Color, modifier: Modifier = Modifier) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall, color = color, fontWeight = FontWeight.Bold)
         StatLine("Trades", "${stats.trades}")
         StatLine("Win Rate", DecimalMath.formatPct(stats.winRatePct), BotColors.Profit)
-        StatLine("PF", String.format("%.2f", stats.profitFactor))
+        StatLine("PF", String.format(Locale.US, "%.2f", stats.profitFactor))
         StatLine("Return", DecimalMath.formatPct(stats.totalReturnPct, true), if (stats.totalReturnPct >= 0) BotColors.Profit else BotColors.Loss)
         StatLine("Max DD", "-${DecimalMath.formatPct(stats.maxDrawdownPct)}", BotColors.Loss)
     }
 }
 
 @Composable
-private fun StatLine(label: String, value: String, valueColor: androidx.compose.ui.graphics.Color = BotColors.TextPrimary) {
+private fun StatLine(label: String, value: String, valueColor: Color = BotColors.TextPrimary) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, fontSize = 11.sp, color = BotColors.TextSecondary)
         Text(value, fontFamily = MonoFontFamily, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = valueColor)

@@ -1,8 +1,10 @@
 package com.nexo.binance.feature.backtest.api
 
+import com.nexo.binance.core.model.AiBacktestAdvice
 import com.nexo.binance.core.model.BacktestGridCandidate
 import com.nexo.binance.core.model.BacktestMode
 import com.nexo.binance.core.model.BacktestResult
+import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.StrategyId
 
 object BacktestRoute {
@@ -23,7 +25,13 @@ data class BacktestUiState(
     val statusText: String = "",
     val errorText: String? = null,
     val result: BacktestResult? = null,
-    val gridCandidates: List<BacktestGridCandidate> = emptyList()
+    val gridCandidates: List<BacktestGridCandidate> = emptyList(),
+    val aiPrompt: String = "",
+    val isAiWorking: Boolean = false,
+    val aiErrorText: String? = null,
+    val aiAdvice: AiBacktestAdvice? = null,
+    val appliedBanner: String? = null,
+    val aiBotConfigOverride: BotConfig? = null
 )
 
 sealed interface BacktestUiEvent {
@@ -36,4 +44,9 @@ sealed interface BacktestUiEvent {
     data object Run : BacktestUiEvent
     data object RunGridSearch : BacktestUiEvent
     data object Cancel : BacktestUiEvent
+    data class UpdateAiPrompt(val text: String) : BacktestUiEvent
+    data object RunAiConfiguredBacktest : BacktestUiEvent
+    data object ReviewBacktestWithAi : BacktestUiEvent
+    data object ApplyCurrentToBot : BacktestUiEvent
+    data class ApplyGridCandidateToBot(val candidate: BacktestGridCandidate) : BacktestUiEvent
 }

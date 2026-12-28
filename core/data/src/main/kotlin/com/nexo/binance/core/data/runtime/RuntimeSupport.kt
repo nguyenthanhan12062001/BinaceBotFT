@@ -1,0 +1,221 @@
+package com.nexo.binance.core.data.runtime
+
+import com.nexo.binance.core.data.local.LocalBotStore
+import com.nexo.binance.core.data.network.BinanceFuturesClient
+import com.nexo.binance.core.engine.SizingUtils
+import com.nexo.binance.core.model.AiNewsGateStatus
+import com.nexo.binance.core.model.AiRiskLevel
+import com.nexo.binance.core.model.AnalyzedCandle
+import com.nexo.binance.core.model.BacktestConfig
+import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotMode
+import com.nexo.binance.core.model.BotRuntimeStatus
+import com.nexo.binance.core.model.Candle
+import com.nexo.binance.core.model.ClosedTradeRecord
+import com.nexo.binance.core.model.EngineState
+import com.nexo.binance.core.model.EntryOrderType
+import com.nexo.binance.core.model.LogEvent
+import com.nexo.binance.core.model.LogLevel
+import com.nexo.binance.core.model.ProtectionOrder
+import com.nexo.binance.core.model.StrategyId
+import com.nexo.binance.core.model.SymbolMarketSnapshot
+import com.nexo.binance.core.model.TrendCandle
+import kotlinx.coroutines.delay
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
+
+data class LiveRuntimeSnapshot(
+    val isServiceRunning: Boolean = false,
+    val pauseNewEntries: Boolean = false,
+    val aiAutoPaused: Boolean = false,
+    val aiNewsGate: AiNewsGateStatus? = null,
+    val status: BotRuntimeStatus = BotRuntimeStatus.STOPPED,
+    val equity: Double = 2000.0,
+    val realizedBalance: Double = 2000.0,
+    val unrealizedPnl: Double = 0.0,
+    val latencyMs: Long = 0L,
+    val timeOffsetMs: Long = 0L,
+    val timeSynced: Boolean = false,
+    val wsConnected: Boolean = false,
+    val lastSyncError: String? = null,
+    val engineState: EngineState = EngineState(),
+    val marketSnapshots: List<SymbolMarketSnapshot> = emptyList(),
+    val analyzedBySymbol: Map<String, List<AnalyzedCandle>> = emptyMap(),
+    val trendBySymbol: Map<String, List<TrendCandle>> = emptyMap(),
+    val protections: List<ProtectionOrder> = emptyList(),
+    val cachedFiltersCount: Int = 0
+)
+
+internal fun formatNetworkError(err: Throwable): String {
+    val raw = err.message ?: err::class.simpleName ?: "Network error"
+    return if (raw.contains("HTTP 451")) {
+        "Binance HTTP 451: Geo-restricted IP/region. Switch network/region or try on a supported device."
+    } else {
+        raw
+    }
+}
+
+internal fun computeRuntimeStatus(state: EngineState, paused: Boolean, running: Boolean): BotRuntimeStatus = when {
+    !state.haltReason.isNullOrBlank() -> BotRuntimeStatus.HALT
+    !running -> BotRuntimeStatus.STOPPED
+    paused -> BotRuntimeStatus.PAUSED
+    System.currentTimeMillis() < state.cooldownUntilMs -> BotRuntimeStatus.COOLDOWN
+    else -> BotRuntimeStatus.RUNNING
+}
+
+internal fun formatTradesCsv(trades: List<ClosedTradeRecord>): String = buildString {
+    appendLine("id,mode,symbol,side,strategy,consensus,interval,fee_tier,sl_pct,tp_pct,qty,entry_price,exit_price,net_pnl,fee_usdt,open_ms,close_ms,exit_reason")
+    for (t in trades) {
+        appendLine("${t.id},${t.mode.id},${t.symbol},${t.side.id},${t.strategy.id},${t.consensusCount},${t.signalInterval},${t.feeTier},${t.slPct},${t.tpPct},${t.qty},${t.entryPrice},${t.exitPrice},${t.netPnl},${t.feeUsdt},${t.openTimeMs},${t.closeTimeMs},${t.exitReason}")
+    }
+}
+
+internal fun formatLogsText(logs: List<LogEvent>): String = logs.joinToString("\n") {
+    "[${it.timestampMs}] [${it.level.name}] [${it.tag}] ${it.message}"
+}
+
+internal fun formatScanSummary(snap: SymbolMarketSnapshot): String =
+    snap.strategySignals.entries.joinToString(" ") { (id, side) ->
+        val arrow = when (side) {
+            com.nexo.binance.core.model.PositionSide.LONG -> "↑"
+            com.nexo.binance.core.model.PositionSide.SHORT -> "↓"
+            null -> "-"
+        }
+        "${id.shortCode}:$arrow"
+    }
+
+internal fun buildSkipHint(
+    last: AnalyzedCandle,
+    funding: Double?,
+    spread: Double?,
+    consensus: Int,
+    cfg: BotConfig
+): String {
+    val profile = cfg.activeProfile
+    if (cfg.requireConsensus && cfg.activeStrategies.size >= 2 && consensus == 1) {
+        return "WAIT CONSENSUS"
+    }
+    if (consensus >= 1) return "SIGNAL READY"
+    if (cfg.sessionFilterEnabled) {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        val dow = cal.get(Calendar.DAY_OF_WEEK)
+        if (dow == Calendar.SATURDAY || dow == Calendar.SUNDAY) {
+            return "WEEKEND SKIP"
+        }
+    }
+    val rtCost = SizingUtils.effectiveRoundTripCost(cfg).toDouble()
+    val minSlForFee = rtCost / profile.maxCostR
+    val minAtrForFee = minSlForFee / profile.slAtr
+    val minAtr = maxOf(cfg.minAtrPctBase * profile.atrScale, minAtrForFee)
+    val atr = last.atrPct
+    val adx = last.adx
+    return when {
+        atr != null && atr < minAtr ->
+            "ATR ${String.format(Locale.US, "%.2f%%", atr * 100)} < ${String.format(Locale.US, "%.2f%%", minAtr * 100)}"
+        adx != null && adx < profile.minAdx ->
+            "ADX ${String.format(Locale.US, "%.1f", adx)} < ${String.format(Locale.US, "%.0f", profile.minAdx)}"
+        spread != null && spread > cfg.maxSpreadPct ->
+            "SPREAD ${String.format(Locale.US, "%.3f%%", spread * 100)}"
+        funding != null && abs(funding) > cfg.maxFundingRateAbs ->
+            "FUND ${String.format(Locale.US, "%.3f%%", funding * 100)}"
+        else -> "WAIT CROSS"
+    }
+}
+
+internal suspend fun loadCandlesForBacktest(
+    localStore: LocalBotStore,
+    btConfig: BacktestConfig,
+    onProgress: (Float, String) -> Unit
+): Map<String, List<Candle>> {
+    val symbolsToLoad = if (btConfig.botConfig.btcMacroFilterEnabled && "BTCUSDT" !in btConfig.symbols) {
+        btConfig.symbols + "BTCUSDT"
+    } else {
+        btConfig.symbols
+    }
+    val client = BinanceFuturesClient(mode = BotMode.PAPER, symbols = symbolsToLoad)
+    val endMs = (System.currentTimeMillis() / 60_000L) * 60_000L
+    val startMs = endMs - btConfig.days * 86_400_000L
+    val map = mutableMapOf<String, List<Candle>>()
+
+    symbolsToLoad.forEachIndexed { idx, sym ->
+        val cached = localStore.loadCachedCandles(sym, "1m", startMs)
+        val expectedMin = (btConfig.days * 1440 * 0.90).toInt()
+        if (cached.size >= expectedMin) {
+            onProgress(0.05f + 0.08f * (idx + 1) / symbolsToLoad.size, "Loaded $sym from local cache")
+            map[sym] = cached
+        } else {
+            var cursor = cached.lastOrNull()?.let { it.openTimeMs + 60_000L } ?: startMs
+            val downloaded = mutableListOf<Candle>()
+            while (cursor < endMs) {
+                val batch = client.fetchKlines(
+                    symbol = sym,
+                    interval = "1m",
+                    limit = 1500,
+                    startTimeMs = cursor,
+                    endTimeMs = endMs - 1L,
+                    dropForming = false
+                )
+                if (batch.isEmpty()) break
+                downloaded += batch
+                cursor = batch.last().openTimeMs + 60_000L
+                val frac = ((cursor - startMs).toFloat() / (endMs - startMs)).coerceIn(0f, 1f)
+                onProgress(0.02f + 0.12f * frac, "Downloading $sym 1m candles (${(frac * 100).toInt()}%)…")
+                delay(120L)
+            }
+            localStore.cacheCandles(sym, "1m", downloaded)
+            map[sym] = localStore.loadCachedCandles(sym, "1m", startMs)
+        }
+    }
+    return map
+}
+
+internal fun applyNewsGateTransition(
+    snap: LiveRuntimeSnapshot,
+    cfg: BotConfig,
+    engineState: EngineState,
+    status: AiNewsGateStatus,
+    onLog: (LogLevel, String, String) -> Unit
+): LiveRuntimeSnapshot {
+    var pause = snap.pauseNewEntries
+    var aiPaused = snap.aiAutoPaused
+    if (cfg.aiAutoNewsGateEnabled && snap.isServiceRunning) {
+        if (status.riskLevel == AiRiskLevel.HIGH && status.pauseRecommended && !pause) {
+            pause = true
+            aiPaused = true
+            onLog(LogLevel.WARN, "AI", "Auto-Paused new entries [HIGH]: ${status.summaryVi}")
+        } else if (status.riskLevel == AiRiskLevel.NORMAL && !status.pauseRecommended && aiPaused) {
+            pause = false
+            aiPaused = false
+            onLog(LogLevel.INFO, "AI", "Auto-Resumed entries [NORMAL]: ${status.summaryVi}")
+        }
+    }
+    return snap.copy(
+        aiNewsGate = status,
+        pauseNewEntries = pause,
+        aiAutoPaused = aiPaused,
+        status = computeRuntimeStatus(engineState, pause, snap.isServiceRunning)
+    )
+}
+
+internal fun mergeBacktestPreset(
+    cur: BotConfig,
+    symbols: List<String>,
+    interval: String,
+    strategies: Set<StrategyId>,
+    useMakerFee: Boolean,
+    strictFilters: Boolean?,
+    trendPullback: Boolean?,
+    slAtrOverride: Double?,
+    rrOverride: Double?
+): BotConfig = cur.copy(
+    symbols = symbols.ifEmpty { cur.symbols },
+    signalInterval = interval,
+    activeStrategies = strategies.ifEmpty { cur.activeStrategies },
+    entryOrderType = if (useMakerFee) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET,
+    strictEntryFiltersEnabled = strictFilters ?: cur.strictEntryFiltersEnabled,
+    trendPullbackEnabled = trendPullback ?: cur.trendPullbackEnabled,
+    slAtrOverride = slAtrOverride ?: cur.slAtrOverride,
+    rrOverride = rrOverride ?: cur.rrOverride
+)

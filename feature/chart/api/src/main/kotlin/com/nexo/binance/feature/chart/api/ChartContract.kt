@@ -1,5 +1,7 @@
 package com.nexo.binance.feature.chart.api
 
+import com.nexo.binance.core.model.AiChartAnalysis
+import com.nexo.binance.core.model.AiNewsGateStatus
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.PositionSlot
 
@@ -22,7 +24,11 @@ data class ChartUiState(
     val showRsi: Boolean = true,
     val showAdx: Boolean = true,
     val isRefreshing: Boolean = false,
-    val syncError: String? = null
+    val syncError: String? = null,
+    val isAnalyzingAi: Boolean = false,
+    val aiError: String? = null,
+    val aiAnalysis: AiChartAnalysis? = null,
+    val aiNewsGate: AiNewsGateStatus? = null
 )
 
 sealed interface ChartUiEvent {
@@ -33,4 +39,6 @@ sealed interface ChartUiEvent {
     data object ToggleRsi : ChartUiEvent
     data object ToggleAdx : ChartUiEvent
     data object Refresh : ChartUiEvent
+    data object AnalyzeChartWithAi : ChartUiEvent
+    data object RefreshNewsGate : ChartUiEvent
 }

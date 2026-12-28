@@ -90,7 +90,8 @@ class ChartViewModel(
                     activeSlot = slot,
                     latestPrice = market?.price ?: candles.lastOrNull()?.candle?.close ?: 0.0,
                     changePct = market?.changePct ?: 0.0,
-                    syncError = snap.lastSyncError
+                    syncError = snap.lastSyncError,
+                    aiNewsGate = snap.aiNewsGate ?: _state.value.aiNewsGate
                 )
             }.collect { _state.value = it }
         }
@@ -119,6 +120,37 @@ class ChartViewModel(
                 _state.update { it.copy(isRefreshing = true) }
                 runtime.refreshMarketReadOnly()
                 _state.update { it.copy(isRefreshing = false) }
+            }
+            ChartUiEvent.AnalyzeChartWithAi -> viewModelScope.launch {
+                val cur = _state.value
+                _state.update { it.copy(isAnalyzingAi = true, aiError = null) }
+                val snap = runtime.snapshot.value
+                val mkt = snap.marketSnapshots.firstOrNull { it.symbol == cur.selectedSymbol }
+                val res = runtime.ai.analyzeChartWithNews(
+                    symbol = cur.selectedSymbol,
+                    interval = cur.signalInterval,
+                    candles = cur.candles,
+                    slot = cur.activeSlot,
+                    snapshot = mkt
+                )
+                _state.update {
+                    it.copy(
+                        isAnalyzingAi = false,
+                        aiAnalysis = res.getOrNull() ?: it.aiAnalysis,
+                        aiError = res.exceptionOrNull()?.message
+                    )
+                }
+            }
+            ChartUiEvent.RefreshNewsGate -> viewModelScope.launch {
+                _state.update { it.copy(isAnalyzingAi = true, aiError = null) }
+                val res = runtime.ai.refreshNewsGate(runtime.snapshot.value.marketSnapshots)
+                _state.update {
+                    it.copy(
+                        isAnalyzingAi = false,
+                        aiNewsGate = res.getOrNull() ?: it.aiNewsGate,
+                        aiError = res.exceptionOrNull()?.message
+                    )
+                }
             }
         }
     }
@@ -343,6 +375,7 @@ fun ChartScreen(
                 }
             }
         }
+        ChartAiCopilotSection(s = s, st = st, onEvent = viewModel::onEvent)
         Spacer(Modifier.height(8.dp))
     }
 }

@@ -24,6 +24,7 @@ data class SettingsUiState(
     val apiSecret: String = "",
     val telegramToken: String = "",
     val telegramChatId: String = "",
+    val geminiApiKey: String = "",
     val statusMessage: String? = null,
     val statusIsError: Boolean = false,
     val showLiveDialog: Boolean = false,
@@ -54,6 +55,7 @@ sealed interface SettingsUiEvent {
     data class SetTimeStop(val enabled: Boolean) : SettingsUiEvent
     data class SetSessionFilter(val enabled: Boolean) : SettingsUiEvent
     data class SetBiometricLock(val enabled: Boolean) : SettingsUiEvent
+    data class SetAiAutoNewsGate(val enabled: Boolean) : SettingsUiEvent
     data class UpdateRiskFields(
         val maxOpenRisk: String,
         val maxMargin: String,
@@ -66,10 +68,12 @@ sealed interface SettingsUiEvent {
         val apiKey: String,
         val apiSecret: String,
         val telegramToken: String,
-        val telegramChatId: String
+        val telegramChatId: String,
+        val geminiApiKey: String
     ) : SettingsUiEvent
     data object TestBinance : SettingsUiEvent
     data object TestTelegram : SettingsUiEvent
+    data object TestGemini : SettingsUiEvent
     data object RefreshFilters : SettingsUiEvent
     data object RequestResetBaseline : SettingsUiEvent
     data object DismissResetBaseline : SettingsUiEvent

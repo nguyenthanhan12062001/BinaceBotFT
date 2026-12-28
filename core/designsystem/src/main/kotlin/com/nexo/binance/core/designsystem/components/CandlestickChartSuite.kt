@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,10 +19,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material3.Icon
@@ -46,7 +43,6 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -140,7 +136,6 @@ fun InteractiveCandlestickSuite(
     val axisWidth = 66.dp
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Main Candlestick Chart Area
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -196,7 +191,6 @@ fun InteractiveCandlestickSuite(
                         val bodyW = max(3f, step * 0.62f)
                         val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
 
-                        // Active Slot TP/SL Zones
                         activeSlot?.let { slot ->
                             val entry = slot.entryPrice.toDouble()
                             val stop = slot.stopPrice?.toDouble()
@@ -215,7 +209,6 @@ fun InteractiveCandlestickSuite(
                             drawLine(BotColors.Profit.copy(alpha = 0.85f), Offset(0f, ye), Offset(size.width, ye), strokeWidth = 2f, pathEffect = dash)
                         }
 
-                        // Bollinger Bands
                         if (showBb) {
                             val upper = Path(); val lower = Path(); val band = Path()
                             var started = false
@@ -242,7 +235,6 @@ fun InteractiveCandlestickSuite(
                             }
                         }
 
-                        // EMA 50 (computed trend line)
                         if (showEma50) {
                             val p50 = Path(); var s50 = false
                             ema50Slice.forEachIndexed { idx, v ->
@@ -254,7 +246,6 @@ fun InteractiveCandlestickSuite(
                             if (s50) drawPath(p50, BotColors.Purple, style = Stroke(2.5f))
                         }
 
-                        // Candlesticks
                         slice.forEachIndexed { idx, ac ->
                             val c = ac.candle
                             val bull = c.close >= c.open
@@ -266,7 +257,6 @@ fun InteractiveCandlestickSuite(
                             drawRect(color, Offset(cx - bodyW / 2f, top), Size(bodyW, max(2.5f, bot - top)))
                         }
 
-                        // EMA 8 / EMA 21 + real crossover triangles
                         if (showEma) {
                             val fPath = Path(); val sPath = Path()
                             var fs = false; var ss = false
@@ -298,7 +288,6 @@ fun InteractiveCandlestickSuite(
                             if (ss) drawPath(sPath, BotColors.Warning, style = Stroke(2.5f))
                         }
 
-                        // Crosshair vertical line & target marker
                         if (selectedIdx in slice.indices) {
                             val ac = slice[selectedIdx]
                             val cx = selectedIdx * step + step / 2f
@@ -312,7 +301,6 @@ fun InteractiveCandlestickSuite(
                         }
                     }
 
-                    // Expand button (top-left, matching mockup)
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -332,50 +320,19 @@ fun InteractiveCandlestickSuite(
                         )
                     }
 
-                    // Floating Crosshair Tooltip (shown on tap, matching mockup)
                     if (selectedIdx in slice.indices && activeCandle != null) {
-                        val c = activeCandle.candle
-                        val deltaPct = if (c.open > 0.0) ((c.close - c.open) / c.open) * 100.0 else 0.0
-                        val bull = c.close >= c.open
                         val alignLeft = selectedIdx > slice.size / 2
-                        Box(
-                            modifier = Modifier
-                                .align(if (alignLeft) Alignment.TopStart else Alignment.TopEnd)
-                                .padding(
-                                    start = if (alignLeft) 48.dp else 8.dp,
-                                    end = 8.dp,
-                                    top = 8.dp
-                                )
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(BotColors.Surface.copy(alpha = 0.94f))
-                                .border(1.dp, BotColors.BorderStrong, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp, vertical = 7.dp)
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Text("Time: ${timeFmt.format(Date(c.openTimeMs))}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.TextSecondary)
-                                Text("O: ${DecimalMath.formatPrice(c.open)}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.TextPrimary)
-                                Text("H: ${DecimalMath.formatPrice(c.high)}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.TextPrimary)
-                                Text("L: ${DecimalMath.formatPrice(c.low)}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.TextPrimary)
-                                Text(
-                                    "C: ${DecimalMath.formatPrice(c.close)} (${DecimalMath.formatPct(deltaPct, true)})",
-                                    fontSize = 10.sp,
-                                    fontFamily = MonoFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (bull) BotColors.Profit else BotColors.Loss
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text("RSI(14): ${activeCandle.rsi?.let { "%.1f".format(it) } ?: "-"}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.Accent)
-                                Text("ADX(14): ${activeCandle.adx?.let { "%.1f".format(it) } ?: "-"}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.Purple)
-                                Text("Vol: ${formatCompactVolume(c.volume)}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.TextSecondary)
-                            }
-                        }
+                        CrosshairTooltipCard(
+                            activeCandle = activeCandle,
+                            timeFmt = timeFmt,
+                            alignLeft = alignLeft,
+                            modifier = Modifier.align(if (alignLeft) Alignment.TopStart else Alignment.TopEnd)
+                        )
                     }
 
-                    // Position-aware price tags right-edge overlay inside axis area (drawn cleanly in sibling Box below)
                     val _unused = wPx + hPx
                 }
 
-                // Right Price Axis + Colored TP / BE / ENTRY / SL Tags
                 BoxWithConstraints(
                     modifier = Modifier
                         .width(axisWidth)
@@ -420,7 +377,6 @@ fun InteractiveCandlestickSuite(
                 }
             }
 
-            // Bottom Time Axis
             if (slice.size >= 4) {
                 Row(
                     modifier = Modifier
@@ -442,159 +398,10 @@ fun InteractiveCandlestickSuite(
             }
         }
 
-        // Volume Histogram Panel
-        val volVal = activeCandle?.candle?.volume ?: 0.0
-        val maxVol = max(0.0001, slice.maxOfOrNull { it.candle.volume } ?: 1.0)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(BotColors.SurfaceTerminal)
-                .border(1.dp, BotColors.Border, RoundedCornerShape(10.dp))
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Filled.BarChart, contentDescription = null, tint = BotColors.Accent, modifier = Modifier.size(14.dp))
-                Text("Volume", fontSize = 11.sp, color = BotColors.TextPrimary, fontWeight = FontWeight.Medium)
-                Text(formatCompactVolume(volVal), fontSize = 11.sp, fontFamily = MonoFontFamily, color = BotColors.Profit, fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(modifier = Modifier.fillMaxWidth().height(54.dp)) {
-                Canvas(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    if (slice.isEmpty()) return@Canvas
-                    val step = size.width / slice.size.toFloat()
-                    val barW = max(2f, step * 0.65f)
-                    slice.forEachIndexed { idx, ac ->
-                        val h = ((ac.candle.volume / maxVol) * (size.height - 4f)).toFloat()
-                        val color = (if (ac.candle.close >= ac.candle.open) BotColors.Profit else BotColors.Loss).copy(alpha = 0.85f)
-                        drawRect(color, Offset(idx * step + (step - barW) / 2f, size.height - h), Size(barW, h))
-                    }
-                }
-                Column(
-                    modifier = Modifier.width(46.dp).fillMaxHeight().padding(start = 6.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(formatCompactVolume(maxVol), fontSize = 9.sp, fontFamily = MonoFontFamily, color = BotColors.TextSecondary)
-                    Text(formatCompactVolume(maxVol / 2.0), fontSize = 9.sp, fontFamily = MonoFontFamily, color = BotColors.TextSecondary)
-                    Text("0", fontSize = 9.sp, fontFamily = MonoFontFamily, color = BotColors.TextSecondary)
-                }
-            }
-        }
+        VolumeHistogramPanel(slice = slice, activeCandle = activeCandle)
 
-        // RSI(14) & ADX(14) Dual Panel
         if (showRsi || showAdx) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(BotColors.SurfaceTerminal)
-                    .border(1.dp, BotColors.Border, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (showRsi) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(BotColors.Accent))
-                            Text("RSI(14)", fontSize = 11.sp, color = BotColors.TextPrimary)
-                            Text(activeCandle?.rsi?.let { "%.1f".format(it) } ?: "-", fontSize = 11.sp, fontFamily = MonoFontFamily, color = BotColors.Accent, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    if (showAdx) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(BotColors.Purple))
-                            Text("ADX(14)", fontSize = 11.sp, color = BotColors.TextPrimary)
-                            Text(activeCandle?.adx?.let { "%.1f".format(it) } ?: "-", fontSize = 11.sp, fontFamily = MonoFontFamily, color = BotColors.Purple, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(modifier = Modifier.fillMaxWidth().height(76.dp)) {
-                    Canvas(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        if (slice.isEmpty()) return@Canvas
-                        fun yOsc(v: Double): Float = ((1.0 - (v.coerceIn(0.0, 100.0) / 100.0)) * (size.height - 10f) + 5f).toFloat()
-                        val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
-                        drawLine(BotColors.BorderStrong, Offset(0f, yOsc(70.0)), Offset(size.width, yOsc(70.0)), strokeWidth = 1f, pathEffect = dash)
-                        drawLine(BotColors.BorderStrong, Offset(0f, yOsc(30.0)), Offset(size.width, yOsc(30.0)), strokeWidth = 1f, pathEffect = dash)
-                        drawLine(BotColors.Purple.copy(alpha = 0.45f), Offset(0f, yOsc(20.0)), Offset(size.width, yOsc(20.0)), strokeWidth = 1f, pathEffect = dash)
-
-                        val step = size.width / slice.size.toFloat()
-                        if (showRsi) {
-                            val p = Path(); var started = false
-                            slice.forEachIndexed { i, ac ->
-                                ac.rsi?.let { v ->
-                                    val x = i * step + step / 2f
-                                    if (!started) { p.moveTo(x, yOsc(v)); started = true } else p.lineTo(x, yOsc(v))
-                                }
-                            }
-                            if (started) drawPath(p, BotColors.Accent, style = Stroke(2.5f))
-                        }
-                        if (showAdx) {
-                            val p = Path(); var started = false
-                            slice.forEachIndexed { i, ac ->
-                                ac.adx?.let { v ->
-                                    val x = i * step + step / 2f
-                                    if (!started) { p.moveTo(x, yOsc(v)); started = true } else p.lineTo(x, yOsc(v))
-                                }
-                            }
-                            if (started) drawPath(p, BotColors.Purple, style = Stroke(2.5f))
-                        }
-                    }
-                    Column(
-                        modifier = Modifier.width(46.dp).fillMaxHeight().padding(start = 6.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("70.0", fontSize = 9.sp, fontFamily = MonoFontFamily, color = BotColors.TextSecondary)
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(BotColors.Purple.copy(alpha = 0.30f))
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        ) {
-                            Text("20.0", fontSize = 9.sp, fontFamily = MonoFontFamily, color = Color.White)
-                        }
-                        Text("30.0", fontSize = 9.sp, fontFamily = MonoFontFamily, color = BotColors.TextSecondary)
-                    }
-                }
-            }
+            OscillatorPanel(slice = slice, activeCandle = activeCandle, showRsi = showRsi, showAdx = showAdx)
         }
     }
-}
-
-@Composable
-private fun PriceAxisTag(
-    prefix: String,
-    priceText: String,
-    bg: Color,
-    fg: Color,
-    yPx: Float
-) {
-    Box(
-        modifier = Modifier
-            .offset { IntOffset(0, (yPx - 14f).roundToInt()) }
-            .clip(RoundedCornerShape(4.dp))
-            .background(bg)
-            .padding(horizontal = 4.dp, vertical = 1.dp)
-    ) {
-        Text("$prefix $priceText", fontSize = 8.sp, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
-    }
-}
-
-private fun formatCompactVolume(v: Double): String = when {
-    v >= 1_000_000.0 -> String.format(Locale.US, "%.2fM", v / 1_000_000.0)
-    v >= 1_000.0 -> String.format(Locale.US, "%.2fK", v / 1_000.0)
-    else -> String.format(Locale.US, "%.1f", v)
-}
-
-private fun computeEmaSeries(closes: List<Double>, period: Int): List<Double?> {
-    if (closes.isEmpty() || period <= 0) return emptyList()
-    val out = arrayOfNulls<Double>(closes.size)
-    if (closes.size < period) return out.toList()
-    var ema = closes.take(period).average()
-    out[period - 1] = ema
-    val k = 2.0 / (period + 1.0)
-    for (i in period until closes.size) {
-        ema = closes[i] * k + ema * (1.0 - k)
-        out[i] = ema
-    }
-    return out.toList()
 }

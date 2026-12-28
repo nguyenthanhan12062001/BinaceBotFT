@@ -86,6 +86,10 @@ class SecureCredentialVault(context: Context) {
         get() = getSecret(KEY_TG_CHAT)
         set(value) = saveSecret(KEY_TG_CHAT, value)
 
+    var geminiApiKey: String
+        get() = getSecret(KEY_GEMINI_API)
+        set(value) = saveSecret(KEY_GEMINI_API, value)
+
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "botft_master_aes_key"
@@ -97,5 +101,6 @@ class SecureCredentialVault(context: Context) {
         const val KEY_BINANCE_SECRET = "binance_api_secret"
         const val KEY_TG_TOKEN = "telegram_bot_token"
         const val KEY_TG_CHAT = "telegram_chat_id"
+        const val KEY_GEMINI_API = "gemini_api_key"
     }
 }

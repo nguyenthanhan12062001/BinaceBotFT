@@ -1,0 +1,214 @@
+package com.nexo.binance.feature.settings.impl
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.nexo.binance.core.common.DecimalMath
+import com.nexo.binance.core.data.runtime.BotRuntimeManager
+import com.nexo.binance.core.model.BotMode
+import com.nexo.binance.feature.settings.api.SettingsUiEvent
+import com.nexo.binance.feature.settings.api.SettingsUiState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.math.BigDecimal
+import java.math.RoundingMode
+
+class SettingsViewModel(
+    private val runtime: BotRuntimeManager
+) : ViewModel() {
+    private val _state = MutableStateFlow(
+        SettingsUiState(
+            apiKey = runtime.vault.binanceApiKey,
+            apiSecret = runtime.vault.binanceApiSecret,
+            telegramToken = runtime.vault.telegramToken,
+            telegramChatId = runtime.vault.telegramChatId,
+            geminiApiKey = runtime.vault.geminiApiKey
+        )
+    )
+    val state: StateFlow<SettingsUiState> = _state.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            combine(runtime.languageFlow, runtime.configFlow, runtime.snapshot) { lang, cfg, snap ->
+                Triple(lang, cfg, snap)
+            }.collect { (lang, cfg, snap) ->
+                _state.update { cur ->
+                    cur.copy(
+                        language = lang,
+                        config = cfg,
+                        symbolsText = cfg.symbols.joinToString(", "),
+                        maxOpenRiskText = cfg.maxOpenRiskPct?.let { pctString(it) }.orEmpty(),
+                        maxMarginText = cfg.maxPortfolioMarginPct?.let { pctString(it) }.orEmpty(),
+                        riskPerTradeText = pctString(cfg.riskPerTrade),
+                        dailyLossText = pctString(cfg.maxDailyLossPct),
+                        maxDdText = pctString(cfg.maxDrawdownPct),
+                        paperBalanceText = cfg.paperBalance.toPlainString(),
+                        haltReason = snap.engineState.haltReason,
+                        cachedFiltersCount = snap.cachedFiltersCount
+                    )
+                }
+            }
+        }
+    }
+
+    private fun pctString(fraction: BigDecimal): String =
+        fraction.multiply(DecimalMath.HUNDRED).setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+
+    private fun parsePctFraction(raw: String): BigDecimal? {
+        val v = raw.trim().toBigDecimalOrNull() ?: return null
+        if (v <= BigDecimal.ZERO || v > DecimalMath.HUNDRED) return null
+        return v.divide(DecimalMath.HUNDRED, 6, RoundingMode.HALF_UP)
+    }
+
+    fun onEvent(event: SettingsUiEvent) {
+        when (event) {
+            is SettingsUiEvent.SetLanguage -> viewModelScope.launch { runtime.prefs.setLanguage(event.language) }
+            is SettingsUiEvent.RequestMode -> {
+                if (event.mode == BotMode.LIVE) {
+                    _state.update { it.copy(showLiveDialog = true) }
+                } else {
+                    viewModelScope.launch {
+                        runtime.prefs.saveConfig(_state.value.config.copy(mode = event.mode))
+                        _state.update { it.copy(statusMessage = "Mode set to ${event.mode.name}", statusIsError = false) }
+                    }
+                }
+            }
+            SettingsUiEvent.DismissLiveDialog -> _state.update { it.copy(showLiveDialog = false) }
+            SettingsUiEvent.ConfirmLiveMode -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(mode = BotMode.LIVE, liveConfirmed = true))
+                _state.update { it.copy(showLiveDialog = false, statusMessage = "LIVE mode activated", statusIsError = false) }
+            }
+            is SettingsUiEvent.UpdateSymbols -> viewModelScope.launch {
+                val parsed = event.raw.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+                if (parsed.isNotEmpty()) runtime.prefs.saveConfig(_state.value.config.copy(symbols = parsed))
+            }
+            is SettingsUiEvent.SelectInterval -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(signalInterval = event.interval))
+            }
+            is SettingsUiEvent.ToggleStrategy -> viewModelScope.launch {
+                val next = _state.value.config.activeStrategies.toMutableSet()
+                if (!next.add(event.strategy) && next.size > 1) next.remove(event.strategy)
+                runtime.prefs.saveConfig(_state.value.config.copy(activeStrategies = next))
+            }
+            is SettingsUiEvent.SelectLeverage -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(leverage = event.leverage))
+            }
+            is SettingsUiEvent.SetBreakeven -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(breakevenEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetPaperWickSim -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(paperWickSimulation = event.enabled))
+            }
+            is SettingsUiEvent.SetEntryOrderType -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(entryOrderType = event.orderType))
+            }
+            is SettingsUiEvent.SetPartialTp -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(partialTpEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetTrailingStop -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(trailingStopEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetStrictFilters -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(strictEntryFiltersEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetTrendPullback -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(trendPullbackEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetRequireConsensus -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(requireConsensus = event.enabled))
+            }
+            is SettingsUiEvent.SetBtcMacroFilter -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(btcMacroFilterEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetTimeStop -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(timeStopBars = if (event.enabled) 12 else 0))
+            }
+            is SettingsUiEvent.SetSessionFilter -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(sessionFilterEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetBiometricLock -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(biometricLockEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetAiAutoNewsGate -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(aiAutoNewsGateEnabled = event.enabled))
+            }
+            is SettingsUiEvent.UpdateRiskFields -> viewModelScope.launch {
+                val cur = _state.value.config
+                val updated = cur.copy(
+                    maxOpenRiskPct = if (event.maxOpenRisk.isBlank()) null else parsePctFraction(event.maxOpenRisk) ?: cur.maxOpenRiskPct,
+                    maxPortfolioMarginPct = if (event.maxMargin.isBlank()) null else parsePctFraction(event.maxMargin) ?: cur.maxPortfolioMarginPct,
+                    riskPerTrade = parsePctFraction(event.riskPerTrade) ?: cur.riskPerTrade,
+                    maxDailyLossPct = parsePctFraction(event.dailyLoss) ?: cur.maxDailyLossPct,
+                    maxDrawdownPct = parsePctFraction(event.maxDd) ?: cur.maxDrawdownPct,
+                    paperBalance = event.paperBalance.trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO } ?: cur.paperBalance
+                )
+                runtime.prefs.saveConfig(updated)
+                _state.update { it.copy(statusMessage = "Risk settings saved", statusIsError = false) }
+            }
+            is SettingsUiEvent.SaveCredentials -> {
+                runtime.vault.binanceApiKey = event.apiKey
+                runtime.vault.binanceApiSecret = event.apiSecret
+                runtime.vault.telegramToken = event.telegramToken
+                runtime.vault.telegramChatId = event.telegramChatId
+                runtime.vault.geminiApiKey = event.geminiApiKey
+                _state.update {
+                    it.copy(
+                        apiKey = event.apiKey,
+                        apiSecret = event.apiSecret,
+                        telegramToken = event.telegramToken,
+                        telegramChatId = event.telegramChatId,
+                        geminiApiKey = event.geminiApiKey,
+                        statusMessage = "Credentials encrypted via Android Keystore",
+                        statusIsError = false
+                    )
+                }
+            }
+            SettingsUiEvent.TestBinance -> viewModelScope.launch {
+                val res = runtime.testBinanceApi()
+                _state.update { it.copy(statusMessage = res.getOrElse { e -> e.message ?: "API test failed" }, statusIsError = res.isFailure) }
+            }
+            SettingsUiEvent.TestTelegram -> viewModelScope.launch {
+                if (!runtime.telegram.isConfigured()) {
+                    _state.update { it.copy(statusMessage = "Telegram is optional — add Token & Chat ID to enable alerts", statusIsError = false) }
+                    return@launch
+                }
+                val res = runtime.telegram.sendTestMessage()
+                _state.update { it.copy(statusMessage = res.getOrElse { e -> e.message ?: "Telegram test failed" }, statusIsError = res.isFailure) }
+            }
+            SettingsUiEvent.TestGemini -> viewModelScope.launch {
+                val res = runtime.ai.testGemini()
+                _state.update { it.copy(statusMessage = res.getOrElse { e -> e.message ?: "Gemini test failed" }, statusIsError = res.isFailure) }
+            }
+            SettingsUiEvent.RefreshFilters -> viewModelScope.launch {
+                val res = runtime.refreshFilters()
+                _state.update {
+                    it.copy(
+                        statusMessage = res.fold({ n -> "Loaded $n exchange filters" }, { e -> e.message ?: "Filter error" }),
+                        statusIsError = res.isFailure
+                    )
+                }
+            }
+            SettingsUiEvent.RequestResetBaseline -> _state.update { it.copy(showResetBaselineDialog = true) }
+            SettingsUiEvent.DismissResetBaseline -> _state.update { it.copy(showResetBaselineDialog = false) }
+            SettingsUiEvent.ConfirmResetBaseline -> viewModelScope.launch {
+                _state.update { it.copy(showResetBaselineDialog = false) }
+                runtime.resetDailyBaseline()
+                _state.update { it.copy(statusMessage = "Day/Peak baseline reset", statusIsError = false) }
+            }
+            SettingsUiEvent.RequestResetPaper -> _state.update { it.copy(showResetPaperDialog = true) }
+            SettingsUiEvent.DismissResetPaper -> _state.update { it.copy(showResetPaperDialog = false) }
+            SettingsUiEvent.ConfirmResetPaper -> viewModelScope.launch {
+                _state.update { it.copy(showResetPaperDialog = false) }
+                val res = runtime.resetPaperAccount()
+                _state.update { it.copy(statusMessage = res.fold({ "Paper account reset" }, { e -> e.message ?: "Reset failed" }), statusIsError = res.isFailure) }
+            }
+            SettingsUiEvent.ClearHalt -> viewModelScope.launch {
+                runtime.clearSafetyHalt()
+                _state.update { it.copy(statusMessage = "Safety Halt cleared", statusIsError = false) }
+            }
+        }
+    }
+}

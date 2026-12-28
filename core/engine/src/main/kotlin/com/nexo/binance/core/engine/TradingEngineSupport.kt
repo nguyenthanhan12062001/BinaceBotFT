@@ -1,0 +1,224 @@
+package com.nexo.binance.core.engine
+
+import com.nexo.binance.core.common.DecimalMath
+import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.ClosedTradeRecord
+import com.nexo.binance.core.model.EntryOrderType
+import com.nexo.binance.core.model.ExchangeFilter
+import com.nexo.binance.core.model.LogLevel
+import com.nexo.binance.core.model.PositionSide
+import com.nexo.binance.core.model.PositionSlot
+import com.nexo.binance.core.model.TrendCandle
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import kotlin.math.abs
+
+internal fun newEngineOrderId(tag: String): String =
+    "FVB7-$tag-${UUID.randomUUID().toString().replace("-", "").take(16)}"
+
+internal fun syncSlotPosition(
+    slot: PositionSlot,
+    pos: Pair<BigDecimal, BigDecimal>,
+    markPrice: BigDecimal,
+    cfg: BotConfig,
+    filter: ExchangeFilter?
+): PositionSlot {
+    val qty = pos.first
+    val entry = pos.second
+    val notional = qty * entry
+    val cost = DecimalMath.TWO * (cfg.feeRate + cfg.slippageRate)
+    val risk = notional * (BigDecimal.valueOf(slot.plan.slPct) + cost)
+    val margin = notional.divide(BigDecimal.valueOf(cfg.leverage.toLong()), 8, RoundingMode.HALF_UP)
+    val levels = filter?.let { SizingUtils.protectionLevels(slot.side, entry, it.tickSize, slot.plan, cfg) }
+    return slot.copy(
+        qty = qty,
+        entryPrice = entry,
+        markPrice = markPrice,
+        riskUsdt = risk,
+        marginUsdt = margin,
+        stopPrice = levels?.first ?: slot.stopPrice,
+        targetPrice = levels?.second ?: slot.targetPrice
+    )
+}
+
+internal fun isWeekendUtc(ms: Long): Boolean {
+    val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = ms }
+    val dow = cal.get(Calendar.DAY_OF_WEEK)
+    return dow == Calendar.SATURDAY || dow == Calendar.SUNDAY
+}
+
+/**
+ * Returns the opposing BTC macro trend side if the entry goes against BTC's clear trend,
+ * or null if the entry is permitted.
+ */
+internal fun checkBtcMacroConflict(
+    symbol: String,
+    side: PositionSide,
+    btcTrend: List<TrendCandle>?
+): PositionSide? {
+    if (symbol.equals("BTCUSDT", ignoreCase = true)) return null
+    val btcLast = btcTrend?.lastOrNull() ?: return null
+    val btcEma = btcLast.trendEma ?: return null
+    if (btcLast.candle.close <= 0.0) return null
+    val btcSlope = btcLast.slope
+    val btcSide = if (btcLast.candle.close > btcEma) PositionSide.LONG else PositionSide.SHORT
+    val clearSlope = btcSlope == null || (
+        abs(btcSlope) / btcLast.candle.close >= 0.00002 &&
+            (btcSlope > 0.0) == (btcSide == PositionSide.LONG)
+        )
+    return if (clearSlope && side != btcSide) btcSide else null
+}
+
+/**
+ * Checks live funding rate and book spread guards. Returns a human-readable skip reason or null.
+ */
+internal fun checkTelemetryGuard(
+    side: PositionSide,
+    fundingRate: Double?,
+    spreadPct: Double?,
+    cfg: BotConfig
+): String? {
+    if (fundingRate != null) {
+        val adverse = (side == PositionSide.LONG && fundingRate > cfg.maxFundingRateAbs) ||
+            (side == PositionSide.SHORT && fundingRate < -cfg.maxFundingRateAbs)
+        if (adverse) {
+            return "funding=${String.format(Locale.US, "%.4f%%", fundingRate * 100.0)} exceeds limit"
+        }
+    }
+    if (spreadPct != null && spreadPct > cfg.maxSpreadPct) {
+        return "spread=${String.format(Locale.US, "%.4f%%", spreadPct * 100.0)} too wide"
+    }
+    return null
+}
+
+internal fun shouldTimeStopSlot(
+    slot: PositionSlot,
+    currentMark: BigDecimal,
+    cfg: BotConfig,
+    nowMs: Long
+): Boolean {
+    if (cfg.timeStopBars <= 0 || slot.entryPrice <= BigDecimal.ZERO) return false
+    val maxOpenMs = cfg.timeStopBars.toLong() * cfg.activeProfile.intervalMinutes * 60_000L
+    if (nowMs - slot.openTimeMs < maxOpenMs) return false
+    val dir = if (slot.side == PositionSide.LONG) 1.0 else -1.0
+    val favRet = (currentMark.toDouble() / slot.entryPrice.toDouble() - 1.0) * dir
+    return favRet < slot.plan.slPct * 0.5
+}
+
+internal fun buildClosedTradeRecord(
+    slot: PositionSlot,
+    res: TradeFillSummary,
+    cfg: BotConfig,
+    closeTimeMs: Long
+): ClosedTradeRecord = ClosedTradeRecord(
+    id = slot.clientOrderId,
+    mode = cfg.mode,
+    symbol = slot.symbol,
+    side = slot.side,
+    strategy = slot.strategy,
+    consensusCount = slot.consensusCount,
+    qty = slot.qty.toDouble(),
+    entryPrice = slot.entryPrice.toDouble(),
+    exitPrice = res.exitPrice.toDouble(),
+    netPnl = res.netPnl.toDouble(),
+    feeUsdt = res.totalFee.toDouble(),
+    openTimeMs = slot.openTimeMs,
+    closeTimeMs = closeTimeMs,
+    exitReason = slot.closeReason ?: "sl_tp",
+    signalInterval = cfg.signalInterval,
+    slPct = slot.plan.slPct,
+    tpPct = slot.plan.tpPct,
+    feeTier = if (cfg.entryOrderType == EntryOrderType.LIMIT_MAKER) "MAKER" else "TAKER"
+)
+
+internal suspend fun verifyAndProtectSlot(
+    key: String,
+    slot: PositionSlot,
+    exchange: ExchangeClient,
+    cfg: BotConfig,
+    filter: ExchangeFilter,
+    onLog: (LogLevel, String, String, Boolean) -> Unit,
+    onHalt: suspend (String) -> Unit,
+    onEmergencyClose: suspend (String, String) -> Unit
+) {
+    val (baseStop, target) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, slot.plan, cfg)
+    val stop = slot.stopPrice?.let { cur ->
+        if (slot.side == PositionSide.LONG) cur.max(baseStop) else cur.min(baseStop)
+    } ?: baseStop
+    val want = setOf("STOP_MARKET" to stop, "TAKE_PROFIT_MARKET" to target)
+    val have = exchange.protections(slot.symbol, slot.side)
+    val haveSet = have.map { it.type to it.triggerPrice }.toSet()
+    if (have.size == 2 && haveSet == want) return
+
+    try {
+        // Install & verify replacement orders BEFORE canceling currently active ones.
+        for ((kind, trigger) in want - haveSet) {
+            exchange.protect(slot.symbol, slot.side, kind, trigger, newEngineOrderId(kind.take(2)))
+        }
+        val current = exchange.protections(slot.symbol, slot.side)
+        val currentSet = current.map { it.type to it.triggerPrice }.toSet()
+        if (!currentSet.containsAll(want)) {
+            throw IllegalStateException("could not verify newly placed SL/TP orders")
+        }
+        for (o in current) {
+            if ((o.type to o.triggerPrice) !in want) {
+                exchange.cancelProtection(slot.symbol, o.id)
+            }
+        }
+        onLog(
+            LogLevel.INFO,
+            "RISK",
+            "SL/TP algo verified $key (SL=${DecimalMath.formatQty(stop)} TP=${DecimalMath.formatQty(target)})",
+            false
+        )
+    } catch (exc: Exception) {
+        val stillOpen = (slot.symbol to slot.side) in exchange.positions()
+        if (!stillOpen) return
+        onHalt("SL/TP error $key: ${exc.message}")
+        val remainingTypes = exchange.protections(slot.symbol, slot.side).map { it.type }.toSet()
+        if (!remainingTypes.containsAll(setOf("STOP_MARKET", "TAKE_PROFIT_MARKET"))) {
+            onEmergencyClose(key, "emergency")
+        }
+    }
+}
+
+internal suspend fun evaluateTrailingStopUpdate(
+    key: String,
+    slot: PositionSlot,
+    currentMark: BigDecimal,
+    atrPct: Double?,
+    filter: ExchangeFilter,
+    cfg: BotConfig,
+    onLog: (LogLevel, String, String, Boolean) -> Unit
+): PositionSlot? {
+    val markD = currentMark.toDouble()
+    val prevAnchor = slot.plan.trailingAnchorPrice
+    val nextAnchor = if (prevAnchor <= 0.0) {
+        markD
+    } else if (slot.side == PositionSide.LONG) {
+        maxOf(prevAnchor, markD)
+    } else {
+        minOf(prevAnchor, markD)
+    }
+    val trailed = SizingUtils.computeTrailingStop(
+        side = slot.side,
+        anchorPrice = nextAnchor,
+        currentStop = slot.stopPrice,
+        atrPct = atrPct,
+        tickSize = filter.tickSize,
+        config = cfg
+    )
+    val tightened = trailed != null && (slot.stopPrice == null || trailed.compareTo(slot.stopPrice) != 0)
+    if (!tightened && nextAnchor == prevAnchor) return null
+    if (tightened) {
+        onLog(LogLevel.INFO, "RISK", "Trailing stop tightened $key -> ${DecimalMath.formatQty(trailed)}", false)
+    }
+    return slot.copy(
+        plan = slot.plan.copy(trailingAnchorPrice = nextAnchor),
+        stopPrice = if (tightened) trailed else slot.stopPrice
+    )
+}

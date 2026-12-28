@@ -184,6 +184,9 @@ data class BotConfig(
     val minAtrPctBase: Double = 0.0008,
     val maxAtrPctBase: Double = 0.004,
     val biometricLockEnabled: Boolean = false,
+    val aiAutoNewsGateEnabled: Boolean = false,
+    val slAtrOverride: Double? = null,
+    val rrOverride: Double? = null,
     val liveConfirmed: Boolean = false,
     val version: String = "7.1.2"
 ) {

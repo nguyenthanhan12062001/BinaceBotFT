@@ -1,5 +1,6 @@
 package com.nexo.binance.feature.dashboard.api
 
+import com.nexo.binance.core.model.AiNewsGateStatus
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.BotRuntimeStatus
 import com.nexo.binance.core.model.EquityPoint
@@ -20,6 +21,8 @@ data class DashboardUiState(
     val status: BotRuntimeStatus = BotRuntimeStatus.STOPPED,
     val isServiceRunning: Boolean = false,
     val pauseNewEntries: Boolean = false,
+    val aiAutoPaused: Boolean = false,
+    val aiNewsGate: AiNewsGateStatus? = null,
     val config: BotConfig = BotConfig(),
     val equity: Double = 2000.0,
     val realizedBalance: Double = 2000.0,

@@ -131,7 +131,12 @@ class TrendStrategy : TradingStrategy {
         last: AnalyzedCandle,
         profile: TimeframeProfile,
         config: BotConfig
-    ): ExitPlan? = SizingUtils.buildExitPlan(last.atrPct, profile.slAtr, profile.rr, config)
+    ): ExitPlan? = SizingUtils.buildExitPlan(
+        last.atrPct,
+        config.slAtrOverride ?: profile.slAtr,
+        config.rrOverride ?: profile.rr,
+        config
+    )
 }
 
 class MeanReversionStrategy : TradingStrategy {
@@ -187,7 +192,12 @@ class MeanReversionStrategy : TradingStrategy {
         last: AnalyzedCandle,
         profile: TimeframeProfile,
         config: BotConfig
-    ): ExitPlan? = SizingUtils.buildExitPlan(last.atrPct, 2.0, 1.5, config)
+    ): ExitPlan? = SizingUtils.buildExitPlan(
+        last.atrPct,
+        config.slAtrOverride ?: 2.0,
+        config.rrOverride ?: 1.5,
+        config
+    )
 }
 
 class MomentumStrategy : TradingStrategy {
@@ -250,7 +260,12 @@ class MomentumStrategy : TradingStrategy {
         last: AnalyzedCandle,
         profile: TimeframeProfile,
         config: BotConfig
-    ): ExitPlan? = SizingUtils.buildExitPlan(last.atrPct, 2.5, 2.0, config)
+    ): ExitPlan? = SizingUtils.buildExitPlan(
+        last.atrPct,
+        config.slAtrOverride ?: 2.5,
+        config.rrOverride ?: 2.0,
+        config
+    )
 }
 
 object StrategyRegistry {
