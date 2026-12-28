@@ -139,6 +139,27 @@ internal fun SettingsCredentialsCard(
         Spacer(Modifier.height(4.dp))
         SettingsInlineInputRow(Icons.Filled.AutoAwesome, BotColors.Cyan, s.geminiApiKey, geminiKeyDraft, "AIza...", isSecret = true, onGeminiKeyChange)
 
+        val currentModelId = st.config.geminiModel
+        val modelOptions = buildList {
+            add("" to s.geminiModelAuto)
+            st.geminiModels.forEach { m ->
+                add(m.id to "${m.displayName} (${m.id})")
+            }
+            if (currentModelId.isNotBlank() && st.geminiModels.none { it.id == currentModelId }) {
+                add(currentModelId to currentModelId)
+            }
+        }
+        val activeModelLabel = modelOptions.firstOrNull { it.first == currentModelId }?.second ?: s.geminiModelAuto
+        SettingsRowFrame(Icons.Filled.AutoAwesome, BotColors.Cyan, s.geminiModelLabel) {
+            SettingsDropdownBox(
+                selectedLabel = activeModelLabel,
+                options = modelOptions,
+                testTag = "settings_gemini_model_dropdown"
+            ) { picked ->
+                onEvent(SettingsUiEvent.SelectGeminiModel(picked))
+            }
+        }
+
         Spacer(Modifier.height(6.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
             SettingsInlineCheckBadge(s.encryptedKeystore, BotColors.Profit)
@@ -184,17 +205,29 @@ internal fun SettingsCredentialsCard(
         Spacer(Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsOutlinePillAction(
+                label = s.testGemini,
+                icon = Icons.Filled.AutoAwesome,
+                color = BotColors.Cyan,
+                testTag = "settings_test_gemini_btn",
+                modifier = Modifier.weight(1f)
+            ) { onEvent(SettingsUiEvent.TestGemini(geminiKeyDraft)) }
+            SettingsOutlinePillAction(
+                label = if (st.isLoadingModels) "…" else s.loadModelsBtn,
+                icon = Icons.Filled.Refresh,
+                color = BotColors.Cyan,
+                enabled = !st.isLoadingModels,
+                testTag = "settings_load_models_btn",
+                modifier = Modifier.weight(1f)
+            ) { onEvent(SettingsUiEvent.LoadGeminiModels(geminiKeyDraft)) }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SettingsOutlinePillAction(
                 label = s.testBinance,
                 icon = Icons.Filled.Science,
                 color = BotColors.Accent,
                 modifier = Modifier.weight(1f)
             ) { onEvent(SettingsUiEvent.TestBinance) }
-            SettingsOutlinePillAction(
-                label = s.testGemini,
-                icon = Icons.Filled.AutoAwesome,
-                color = BotColors.Cyan,
-                modifier = Modifier.weight(1f)
-            ) { onEvent(SettingsUiEvent.TestGemini) }
             SettingsOutlinePillAction(
                 label = s.testTelegram,
                 icon = Icons.AutoMirrored.Filled.Send,
@@ -202,14 +235,13 @@ internal fun SettingsCredentialsCard(
                 enabled = tgTokenDraft.isNotBlank() && tgChatDraft.isNotBlank(),
                 modifier = Modifier.weight(1f)
             ) { onEvent(SettingsUiEvent.TestTelegram) }
+            SettingsOutlinePillAction(
+                label = s.refreshFilters,
+                icon = Icons.Filled.Refresh,
+                color = BotColors.Profit,
+                modifier = Modifier.weight(1f)
+            ) { onEvent(SettingsUiEvent.RefreshFilters) }
         }
-        Spacer(Modifier.height(6.dp))
-        SettingsOutlinePillAction(
-            label = s.refreshFilters,
-            icon = Icons.Filled.Refresh,
-            color = BotColors.Profit,
-            modifier = Modifier.fillMaxWidth()
-        ) { onEvent(SettingsUiEvent.RefreshFilters) }
     }
 }
 

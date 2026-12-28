@@ -166,6 +166,38 @@ class SettingsViewModel(
                     )
                 }
             }
+            is SettingsUiEvent.SelectGeminiModel -> viewModelScope.launch {
+                val label = event.modelId.ifBlank { "Auto" }
+                runtime.prefs.saveConfig(_state.value.config.copy(geminiModel = event.modelId))
+                _state.update { it.copy(statusMessage = "AI model set to $label", statusIsError = false) }
+            }
+            is SettingsUiEvent.LoadGeminiModels -> viewModelScope.launch {
+                val draft = event.apiKeyDraft.trim()
+                if (draft.isNotEmpty() && draft != runtime.vault.geminiApiKey) {
+                    runtime.vault.geminiApiKey = draft
+                    _state.update { it.copy(geminiApiKey = draft) }
+                }
+                _state.update { it.copy(isLoadingModels = true) }
+                val res = runtime.ai.loadSupportedModels()
+                res.onSuccess { models ->
+                    _state.update {
+                        it.copy(
+                            geminiModels = models,
+                            isLoadingModels = false,
+                            statusMessage = "Loaded ${models.size} Gemini models",
+                            statusIsError = false
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            isLoadingModels = false,
+                            statusMessage = err.message ?: "Failed to load Gemini models",
+                            statusIsError = true
+                        )
+                    }
+                }
+            }
             SettingsUiEvent.TestBinance -> viewModelScope.launch {
                 val res = runtime.testBinanceApi()
                 _state.update { it.copy(statusMessage = res.getOrElse { e -> e.message ?: "API test failed" }, statusIsError = res.isFailure) }
@@ -178,8 +210,18 @@ class SettingsViewModel(
                 val res = runtime.telegram.sendTestMessage()
                 _state.update { it.copy(statusMessage = res.getOrElse { e -> e.message ?: "Telegram test failed" }, statusIsError = res.isFailure) }
             }
-            SettingsUiEvent.TestGemini -> viewModelScope.launch {
+            is SettingsUiEvent.TestGemini -> viewModelScope.launch {
+                val draft = event.apiKeyDraft.trim()
+                if (draft.isNotEmpty() && draft != runtime.vault.geminiApiKey) {
+                    runtime.vault.geminiApiKey = draft
+                    _state.update { it.copy(geminiApiKey = draft) }
+                }
                 val res = runtime.ai.testGemini()
+                if (res.isSuccess && _state.value.geminiModels.isEmpty()) {
+                    runtime.ai.loadSupportedModels().onSuccess { models ->
+                        _state.update { it.copy(geminiModels = models) }
+                    }
+                }
                 _state.update { it.copy(statusMessage = res.getOrElse { e -> e.message ?: "Gemini test failed" }, statusIsError = res.isFailure) }
             }
             SettingsUiEvent.RefreshFilters -> viewModelScope.launch {

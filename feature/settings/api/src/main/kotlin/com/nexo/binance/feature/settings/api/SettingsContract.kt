@@ -4,6 +4,7 @@ import com.nexo.binance.core.model.AppLanguage
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.BotMode
 import com.nexo.binance.core.model.EntryOrderType
+import com.nexo.binance.core.model.GeminiModelOption
 import com.nexo.binance.core.model.StrategyId
 
 object SettingsRoute {
@@ -25,6 +26,8 @@ data class SettingsUiState(
     val telegramToken: String = "",
     val telegramChatId: String = "",
     val geminiApiKey: String = "",
+    val geminiModels: List<GeminiModelOption> = emptyList(),
+    val isLoadingModels: Boolean = false,
     val statusMessage: String? = null,
     val statusIsError: Boolean = false,
     val showLiveDialog: Boolean = false,
@@ -71,9 +74,11 @@ sealed interface SettingsUiEvent {
         val telegramChatId: String,
         val geminiApiKey: String
     ) : SettingsUiEvent
+    data class SelectGeminiModel(val modelId: String) : SettingsUiEvent
+    data class LoadGeminiModels(val apiKeyDraft: String = "") : SettingsUiEvent
     data object TestBinance : SettingsUiEvent
     data object TestTelegram : SettingsUiEvent
-    data object TestGemini : SettingsUiEvent
+    data class TestGemini(val apiKeyDraft: String = "") : SettingsUiEvent
     data object RefreshFilters : SettingsUiEvent
     data object RequestResetBaseline : SettingsUiEvent
     data object DismissResetBaseline : SettingsUiEvent

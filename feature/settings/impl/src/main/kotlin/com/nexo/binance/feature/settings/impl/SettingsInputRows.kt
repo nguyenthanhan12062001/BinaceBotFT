@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -51,6 +53,7 @@ import java.math.RoundingMode
 internal fun SettingsDropdownBox(
     selectedLabel: String,
     options: List<Pair<String, String>>,
+    testTag: String? = null,
     onSelect: (String) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -59,10 +62,12 @@ internal fun SettingsDropdownBox(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 38.dp)
+                .minimumInteractiveComponentSize()
                 .clip(RoundedCornerShape(10.dp))
                 .background(BotColors.SurfaceTerminal)
                 .border(1.dp, BotColors.Border, RoundedCornerShape(10.dp))
                 .clickable { expanded = true }
+                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween

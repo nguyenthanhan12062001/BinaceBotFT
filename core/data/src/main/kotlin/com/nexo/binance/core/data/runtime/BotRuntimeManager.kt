@@ -111,6 +111,7 @@ class BotRuntimeManager(
         scope.launch {
             prefs.configFlow.collect { cfg ->
                 _configState.value = cfg
+                ai.gemini.preferredModel = cfg.geminiModel
                 if (!_snapshot.value.isServiceRunning) {
                     val loaded = stateStore.load(cfg.mode, cfg.paperBalance)
                     _snapshot.value = _snapshot.value.copy(

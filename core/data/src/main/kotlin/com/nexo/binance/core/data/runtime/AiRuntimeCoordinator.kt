@@ -10,6 +10,7 @@ import com.nexo.binance.core.model.BacktestConfig
 import com.nexo.binance.core.model.BacktestGridCandidate
 import com.nexo.binance.core.model.BacktestResult
 import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.GeminiModelOption
 import com.nexo.binance.core.model.LogLevel
 import com.nexo.binance.core.model.PositionSlot
 import com.nexo.binance.core.model.SymbolMarketSnapshot
@@ -36,6 +37,8 @@ class AiRuntimeCoordinator(
     fun isGeminiConfigured(): Boolean = gemini.isConfigured()
 
     suspend fun testGemini(): Result<String> = gemini.testConnection()
+
+    suspend fun loadSupportedModels(): Result<List<GeminiModelOption>> = gemini.listSupportedModels()
 
     fun triggerAutoGateCheckIfDue(snapshots: List<SymbolMarketSnapshot>) {
         if (!gemini.isConfigured()) return

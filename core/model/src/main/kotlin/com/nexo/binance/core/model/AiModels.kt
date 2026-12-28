@@ -66,3 +66,9 @@ data class AiBacktestAdvice(
     val recommendedCandidateIndex: Int? = null,
     val generatedAtMs: Long = 0L
 )
+
+data class GeminiModelOption(
+    val id: String,
+    val displayName: String,
+    val description: String = ""
+)

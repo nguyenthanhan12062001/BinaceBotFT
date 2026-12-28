@@ -68,6 +68,7 @@ class BotPreferencesStore(private val context: Context) {
             sessionFilterEnabled = prefs[KEY_SESSION_FILTER] ?: false,
             biometricLockEnabled = prefs[KEY_BIOMETRIC] ?: false,
             aiAutoNewsGateEnabled = prefs[KEY_AI_AUTO_NEWS_GATE] ?: false,
+            geminiModel = prefs[KEY_GEMINI_MODEL].orEmpty(),
             slAtrOverride = prefs[KEY_SL_ATR_OVERRIDE]?.toDoubleOrNull()?.takeIf { it > 0.0 },
             rrOverride = prefs[KEY_RR_OVERRIDE]?.toDoubleOrNull()?.takeIf { it > 0.0 },
             liveConfirmed = prefs[KEY_LIVE_CONFIRMED] ?: false
@@ -113,6 +114,7 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_SESSION_FILTER] = config.sessionFilterEnabled
             p[KEY_BIOMETRIC] = config.biometricLockEnabled
             p[KEY_AI_AUTO_NEWS_GATE] = config.aiAutoNewsGateEnabled
+            p[KEY_GEMINI_MODEL] = config.geminiModel
             p[KEY_SL_ATR_OVERRIDE] = config.slAtrOverride?.toString().orEmpty()
             p[KEY_RR_OVERRIDE] = config.rrOverride?.toString().orEmpty()
             p[KEY_LIVE_CONFIRMED] = config.liveConfirmed
@@ -149,6 +151,7 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_SESSION_FILTER = booleanPreferencesKey("session_filter_enabled")
         private val KEY_BIOMETRIC = booleanPreferencesKey("biometric_lock")
         private val KEY_AI_AUTO_NEWS_GATE = booleanPreferencesKey("ai_auto_news_gate")
+        private val KEY_GEMINI_MODEL = stringPreferencesKey("gemini_model")
         private val KEY_SL_ATR_OVERRIDE = stringPreferencesKey("sl_atr_override")
         private val KEY_RR_OVERRIDE = stringPreferencesKey("rr_override")
         private val KEY_LIVE_CONFIRMED = booleanPreferencesKey("live_confirmed")

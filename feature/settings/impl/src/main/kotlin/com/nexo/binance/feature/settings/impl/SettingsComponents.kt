@@ -241,6 +241,7 @@ internal fun SettingsOutlinePillAction(
     color: Color,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    testTag: String? = null,
     onClick: () -> Unit
 ) {
     val activeColor = if (enabled) color else BotColors.TextMuted
@@ -253,6 +254,7 @@ internal fun SettingsOutlinePillAction(
             .background(activeColor.copy(alpha = if (enabled) 0.10f else 0.04f))
             .border(1.dp, activeColor.copy(alpha = if (enabled) 0.85f else 0.35f), shape)
             .clickable(enabled = enabled, onClick = onClick)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center

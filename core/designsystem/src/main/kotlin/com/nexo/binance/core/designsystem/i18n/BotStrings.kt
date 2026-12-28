@@ -194,6 +194,9 @@ data class BotStrings(
     // AI & Multi-Source News
     val geminiApiKey: String,
     val geminiFreeHint: String,
+    val geminiModelLabel: String,
+    val geminiModelAuto: String,
+    val loadModelsBtn: String,
     val testGemini: String,
     val aiAutoNewsGateToggle: String,
     val aiAutoPausedBanner: String,

@@ -185,6 +185,7 @@ data class BotConfig(
     val maxAtrPctBase: Double = 0.004,
     val biometricLockEnabled: Boolean = false,
     val aiAutoNewsGateEnabled: Boolean = false,
+    val geminiModel: String = "",
     val slAtrOverride: Double? = null,
     val rrOverride: Double? = null,
     val liveConfirmed: Boolean = false,
