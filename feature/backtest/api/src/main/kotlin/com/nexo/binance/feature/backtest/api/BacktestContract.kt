@@ -1,5 +1,6 @@
 package com.nexo.binance.feature.backtest.api
 
+import com.nexo.binance.core.model.BacktestGridCandidate
 import com.nexo.binance.core.model.BacktestMode
 import com.nexo.binance.core.model.BacktestResult
 import com.nexo.binance.core.model.StrategyId
@@ -21,7 +22,8 @@ data class BacktestUiState(
     val progress: Float = 0f,
     val statusText: String = "",
     val errorText: String? = null,
-    val result: BacktestResult? = null
+    val result: BacktestResult? = null,
+    val gridCandidates: List<BacktestGridCandidate> = emptyList()
 )
 
 sealed interface BacktestUiEvent {
@@ -32,5 +34,6 @@ sealed interface BacktestUiEvent {
     data class ToggleSymbol(val symbol: String) : BacktestUiEvent
     data class SetUseMakerFee(val useMaker: Boolean) : BacktestUiEvent
     data object Run : BacktestUiEvent
+    data object RunGridSearch : BacktestUiEvent
     data object Cancel : BacktestUiEvent
 }

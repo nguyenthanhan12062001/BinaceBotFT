@@ -43,11 +43,12 @@ sealed interface BinanceStreamEvent {
  * Streams @kline_<signal>, @kline_<trend>, and @markPrice@1s over a single persistent socket.
  */
 class BinanceWebSocketClient(
-    private val client: OkHttpClient = defaultWsClient()
+    private val client: OkHttpClient = defaultWsClient(),
+    private val onDiagnostic: (String, String) -> Unit = { _, _ -> }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val _events = MutableSharedFlow<BinanceStreamEvent>(extraBufferCapacity = 128)
+    private val _events = MutableSharedFlow<BinanceStreamEvent>(extraBufferCapacity = 256)
     val events: SharedFlow<BinanceStreamEvent> = _events.asSharedFlow()
 
     private val _connected = MutableStateFlow(false)
@@ -55,6 +56,9 @@ class BinanceWebSocketClient(
 
     @Volatile private var activeSocket: WebSocket? = null
     @Volatile private var intentionallyClosed = true
+    @Volatile var lastMessageMs: Long = 0L
+        private set
+    @Volatile private var lastErrorLogMs: Long = 0L
     private var reconnectJob: Job? = null
     private var backoffMs = 1_500L
 
@@ -77,6 +81,7 @@ class BinanceWebSocketClient(
         intentionallyClosed = false
         reconnectJob?.cancel()
         backoffMs = 1_500L
+        lastMessageMs = 0L
         openSocket()
     }
 
@@ -92,14 +97,16 @@ class BinanceWebSocketClient(
         intentionallyClosed = true
         reconnectJob?.cancel()
         reconnectJob = null
-        activeSocket?.close(1000, "stopped")
+        val old = activeSocket
         activeSocket = null
+        old?.close(1000, "stopped")
         _connected.value = false
     }
 
     private fun openSocket() {
-        activeSocket?.cancel()
+        val prev = activeSocket
         activeSocket = null
+        prev?.cancel()
 
         val host = when (lastMode) {
             BotMode.TESTNET -> "wss://stream.binancefuture.com"
@@ -107,7 +114,8 @@ class BinanceWebSocketClient(
         }
         val streams = buildList {
             for (raw in lastSymbols) {
-                val s = raw.lowercase()
+                val s = raw.trim().lowercase()
+                if (s.isEmpty()) continue
                 add("$s@kline_$lastSignalInterval")
                 if (lastTrendInterval != lastSignalInterval) {
                     add("$s@kline_$lastTrendInterval")
@@ -115,34 +123,57 @@ class BinanceWebSocketClient(
                 add("$s@markPrice@1s")
             }
         }
+        if (streams.isEmpty()) return
         val url = "$host/stream?streams=${streams.joinToString("/")}"
         val req = Request.Builder().url(url).build()
 
-        activeSocket = client.newWebSocket(req, object : WebSocketListener() {
+        val created = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (webSocket !== activeSocket) return
                 backoffMs = 1_500L
+                lastMessageMs = System.currentTimeMillis()
                 _connected.value = true
+                onDiagnostic("INFO", "WS connected (${lastSymbols.size} sym | $lastSignalInterval→$lastTrendInterval)")
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== activeSocket) return
+                lastMessageMs = System.currentTimeMillis()
                 parseMessage(text)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== activeSocket) return
                 _connected.value = false
                 webSocket.close(code, reason)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== activeSocket) return
                 _connected.value = false
-                scheduleReconnect()
+                if (!intentionallyClosed) {
+                    logThrottled("WARN", "WS closed ($code); reconnecting…")
+                    scheduleReconnect()
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket !== activeSocket) return
                 _connected.value = false
+                val httpCode = response?.code?.let { " HTTP $it" }.orEmpty()
+                logThrottled("WARN", "WS failed$httpCode: ${t.message ?: t::class.simpleName}; fallback REST & retry")
                 scheduleReconnect()
             }
         })
+        activeSocket = created
+    }
+
+    private fun logThrottled(level: String, msg: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastErrorLogMs >= 30_000L) {
+            lastErrorLogMs = now
+            onDiagnostic(level, msg)
+        }
     }
 
     private fun scheduleReconnect() {
@@ -161,7 +192,7 @@ class BinanceWebSocketClient(
     private fun parseMessage(text: String) {
         runCatching {
             val root = JSONObject(text)
-            val data = root.optJSONObject("data") ?: return
+            val data = root.optJSONObject("data") ?: root
             when (data.optString("e")) {
                 "kline" -> {
                     val sym = data.getString("s")
@@ -197,6 +228,8 @@ class BinanceWebSocketClient(
                     )
                 }
             }
+        }.onFailure { err ->
+            logThrottled("WARN", "WS parse error: ${err.message ?: err::class.simpleName}")
         }
     }
 

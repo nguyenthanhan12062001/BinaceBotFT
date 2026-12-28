@@ -47,6 +47,12 @@ sealed interface SettingsUiEvent {
     data class SetEntryOrderType(val orderType: EntryOrderType) : SettingsUiEvent
     data class SetPartialTp(val enabled: Boolean) : SettingsUiEvent
     data class SetTrailingStop(val enabled: Boolean) : SettingsUiEvent
+    data class SetStrictFilters(val enabled: Boolean) : SettingsUiEvent
+    data class SetTrendPullback(val enabled: Boolean) : SettingsUiEvent
+    data class SetRequireConsensus(val enabled: Boolean) : SettingsUiEvent
+    data class SetBtcMacroFilter(val enabled: Boolean) : SettingsUiEvent
+    data class SetTimeStop(val enabled: Boolean) : SettingsUiEvent
+    data class SetSessionFilter(val enabled: Boolean) : SettingsUiEvent
     data class SetBiometricLock(val enabled: Boolean) : SettingsUiEvent
     data class UpdateRiskFields(
         val maxOpenRisk: String,

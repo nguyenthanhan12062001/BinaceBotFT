@@ -171,6 +171,12 @@ data class BotConfig(
     val trailingAtrMult: Double = 1.5,
     val maxFundingRateAbs: Double = 0.0005,
     val maxSpreadPct: Double = 0.0008,
+    val strictEntryFiltersEnabled: Boolean = true,
+    val trendPullbackEnabled: Boolean = false,
+    val requireConsensus: Boolean = false,
+    val btcMacroFilterEnabled: Boolean = false,
+    val timeStopBars: Int = 0,
+    val sessionFilterEnabled: Boolean = false,
     val slippageRate: BigDecimal = BigDecimal("0.0001"),
     val maxMarginFraction: BigDecimal = BigDecimal("0.05"),
     val minSlPct: Double = 0.002,
@@ -402,6 +408,25 @@ data class BacktestResult(
     val altFeeOutOfSample: BacktestPeriodStats? = null
 )
 
+data class BacktestGridCandidate(
+    val label: String,
+    val slAtr: Double,
+    val rr: Double,
+    val strictFilters: Boolean,
+    val pullback: Boolean,
+    val useMakerFee: Boolean,
+    val outOfSample: BacktestPeriodStats,
+    val score: Double
+)
+
+data class StrategyMetrics(
+    val trades: Int,
+    val winRatePct: Double,
+    val profitFactor: Double,
+    val netPnl: Double,
+    val maxDrawdownPct: Double
+)
+
 data class TradeAnalytics(
     val totalTrades: Int,
     val winRatePct: Double,
@@ -409,7 +434,8 @@ data class TradeAnalytics(
     val netPnl: Double,
     val maxDrawdownPct: Double,
     val equityCurve: List<EquityPoint>,
-    val strategyBreakdown: Map<StrategyId, Double>
+    val strategyBreakdown: Map<StrategyId, Double>,
+    val strategyMetrics: Map<StrategyId, StrategyMetrics> = emptyMap()
 )
 
 data class ChartMarker(

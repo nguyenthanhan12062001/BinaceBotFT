@@ -60,6 +60,12 @@ class BotPreferencesStore(private val context: Context) {
             entryOrderType = EntryOrderType.fromId(prefs[KEY_ENTRY_ORDER_TYPE] ?: EntryOrderType.MARKET.id),
             partialTpEnabled = prefs[KEY_PARTIAL_TP] ?: false,
             trailingStopEnabled = prefs[KEY_TRAILING_STOP] ?: false,
+            strictEntryFiltersEnabled = prefs[KEY_STRICT_FILTERS] ?: true,
+            trendPullbackEnabled = prefs[KEY_TREND_PULLBACK] ?: false,
+            requireConsensus = prefs[KEY_REQUIRE_CONSENSUS] ?: false,
+            btcMacroFilterEnabled = prefs[KEY_BTC_MACRO] ?: false,
+            timeStopBars = prefs[KEY_TIME_STOP_BARS] ?: 0,
+            sessionFilterEnabled = prefs[KEY_SESSION_FILTER] ?: false,
             biometricLockEnabled = prefs[KEY_BIOMETRIC] ?: false,
             liveConfirmed = prefs[KEY_LIVE_CONFIRMED] ?: false
         )
@@ -96,6 +102,12 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_ENTRY_ORDER_TYPE] = config.entryOrderType.id
             p[KEY_PARTIAL_TP] = config.partialTpEnabled
             p[KEY_TRAILING_STOP] = config.trailingStopEnabled
+            p[KEY_STRICT_FILTERS] = config.strictEntryFiltersEnabled
+            p[KEY_TREND_PULLBACK] = config.trendPullbackEnabled
+            p[KEY_REQUIRE_CONSENSUS] = config.requireConsensus
+            p[KEY_BTC_MACRO] = config.btcMacroFilterEnabled
+            p[KEY_TIME_STOP_BARS] = config.timeStopBars
+            p[KEY_SESSION_FILTER] = config.sessionFilterEnabled
             p[KEY_BIOMETRIC] = config.biometricLockEnabled
             p[KEY_LIVE_CONFIRMED] = config.liveConfirmed
         }
@@ -123,6 +135,12 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_ENTRY_ORDER_TYPE = stringPreferencesKey("entry_order_type")
         private val KEY_PARTIAL_TP = booleanPreferencesKey("partial_tp_enabled")
         private val KEY_TRAILING_STOP = booleanPreferencesKey("trailing_stop_enabled")
+        private val KEY_STRICT_FILTERS = booleanPreferencesKey("strict_entry_filters")
+        private val KEY_TREND_PULLBACK = booleanPreferencesKey("trend_pullback_enabled")
+        private val KEY_REQUIRE_CONSENSUS = booleanPreferencesKey("require_consensus")
+        private val KEY_BTC_MACRO = booleanPreferencesKey("btc_macro_filter")
+        private val KEY_TIME_STOP_BARS = intPreferencesKey("time_stop_bars")
+        private val KEY_SESSION_FILTER = booleanPreferencesKey("session_filter_enabled")
         private val KEY_BIOMETRIC = booleanPreferencesKey("biometric_lock")
         private val KEY_LIVE_CONFIRMED = booleanPreferencesKey("live_confirmed")
     }

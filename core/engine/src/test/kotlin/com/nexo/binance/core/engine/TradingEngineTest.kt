@@ -126,4 +126,115 @@ class TradingEngineTest {
         val summary = paper.tradeResult("BTCUSDT", PositionSide.LONG, "CID-P1", 0L)
         assertTrue(summary != null && summary.netPnl > BigDecimal.ZERO)
     }
+
+    @Test
+    fun momentumStrategy_strictFilterRejectsWeakCloseWick() {
+        val strat = MomentumStrategy()
+        val profile = com.nexo.binance.core.model.TimeframeProfile.forInterval("5m")
+        val history = List(21) { i ->
+            val base = 100.0 + i * 0.05
+            com.nexo.binance.core.model.AnalyzedCandle(
+                candle = Candle(i * 300_000L, base, base + 0.4, base - 0.3, base + 0.1, 100.0, (i + 1) * 300_000L - 1),
+                fastEma = base, slowEma = base - 0.2, rsi = 55.0, volumeAvg = 100.0,
+                atr = 0.4, atrPct = 0.004, plusDi = 25.0, minusDi = 15.0, adx = 24.0,
+                bbMid = base, bbUpper = base + 1.0, bbLower = base - 1.0
+            )
+        }
+        // Breaks above 20-bar high with volume, but closes near low (long upper wick fakeout).
+        val fakeoutBar = com.nexo.binance.core.model.AnalyzedCandle(
+            candle = Candle(21 * 300_000L, 101.2, 105.0, 101.0, 101.6, 200.0, 22 * 300_000L - 1),
+            fastEma = 101.5, slowEma = 100.5, rsi = 62.0, volumeAvg = 100.0,
+            atr = 0.4, atrPct = 0.004, plusDi = 28.0, minusDi = 12.0, adx = 26.0,
+            bbMid = 100.8, bbUpper = 102.0, bbLower = 99.6
+        )
+        val series = history + fakeoutBar
+        assertEquals(null, strat.generateSignal(series, null, profile, BotConfig(strictEntryFiltersEnabled = true)))
+        assertEquals(PositionSide.LONG, strat.generateSignal(series, null, profile, BotConfig(strictEntryFiltersEnabled = false)))
+    }
+
+    @Test
+    fun meanReversionStrategy_strictFilterRejectsMidRsi() {
+        val strat = MeanReversionStrategy()
+        val profile = com.nexo.binance.core.model.TimeframeProfile.forInterval("5m")
+        val base = List(23) { i ->
+            com.nexo.binance.core.model.AnalyzedCandle(
+                candle = Candle(i * 300_000L, 100.0, 100.5, 99.5, 100.0, 100.0, (i + 1) * 300_000L - 1),
+                fastEma = 100.0, slowEma = 100.0, rsi = 50.0, volumeAvg = 100.0,
+                atr = 0.3, atrPct = 0.003, plusDi = 15.0, minusDi = 15.0, adx = 18.0,
+                bbMid = 100.0, bbUpper = 101.0, bbLower = 99.0
+            )
+        }
+        val prev = base.last().copy(
+            candle = Candle(23 * 300_000L, 99.1, 99.2, 98.5, 98.7, 120.0, 24 * 300_000L - 1),
+            rsi = 48.0
+        )
+        val cur = base.last().copy(
+            candle = Candle(24 * 300_000L, 98.7, 99.5, 98.6, 99.3, 120.0, 25 * 300_000L - 1),
+            rsi = 50.0
+        )
+        val series = base + prev + cur
+        assertEquals(null, strat.generateSignal(series, null, profile, BotConfig(strictEntryFiltersEnabled = true)))
+        assertEquals(PositionSide.LONG, strat.generateSignal(series, null, profile, BotConfig(strictEntryFiltersEnabled = false)))
+    }
+
+    @Test
+    fun trendStrategy_pullbackModeGeneratesAlignedSignal() {
+        val strat = TrendStrategy()
+        val profile = com.nexo.binance.core.model.TimeframeProfile.forInterval("5m")
+        val prev = com.nexo.binance.core.model.AnalyzedCandle(
+            candle = Candle(0L, 100.4, 100.5, 99.9, 100.0, 120.0, 299_999L),
+            fastEma = 100.2, slowEma = 99.5, rsi = 55.0, volumeAvg = 100.0,
+            atr = 0.4, atrPct = 0.004, plusDi = 26.0, minusDi = 14.0, adx = 24.0,
+            bbMid = 100.0, bbUpper = 101.0, bbLower = 99.0
+        )
+        val cur = com.nexo.binance.core.model.AnalyzedCandle(
+            candle = Candle(300_000L, 100.0, 100.9, 99.95, 100.7, 160.0, 599_999L),
+            fastEma = 100.3, slowEma = 99.6, rsi = 59.0, volumeAvg = 100.0,
+            atr = 0.4, atrPct = 0.004, plusDi = 29.0, minusDi = 13.0, adx = 26.0,
+            bbMid = 100.1, bbUpper = 101.2, bbLower = 99.0
+        )
+        val trend = listOf(
+            com.nexo.binance.core.model.TrendCandle(
+                candle = Candle(0L, 99.0, 101.0, 99.0, 100.8, 500.0, 1_799_999L),
+                trendEma = 99.5,
+                slope = 0.2
+            )
+        )
+        assertEquals(null, strat.generateSignal(listOf(prev, cur), trend, profile, BotConfig(trendPullbackEnabled = false)))
+        assertEquals(PositionSide.LONG, strat.generateSignal(listOf(prev, cur), trend, profile, BotConfig(trendPullbackEnabled = true)))
+    }
+
+    @Test
+    fun analyticsCalculator_computesPerStrategyMetrics() {
+        val trades = listOf(
+            com.nexo.binance.core.model.ClosedTradeRecord(
+                id = "1", mode = com.nexo.binance.core.model.BotMode.PAPER, symbol = "BTCUSDT",
+                side = PositionSide.LONG, strategy = com.nexo.binance.core.model.StrategyId.TREND,
+                consensusCount = 1, qty = 0.01, entryPrice = 50000.0, exitPrice = 51000.0,
+                netPnl = 10.0, feeUsdt = 0.5, openTimeMs = 1L, closeTimeMs = 2L, exitReason = "tp"
+            ),
+            com.nexo.binance.core.model.ClosedTradeRecord(
+                id = "2", mode = com.nexo.binance.core.model.BotMode.PAPER, symbol = "ETHUSDT",
+                side = PositionSide.SHORT, strategy = com.nexo.binance.core.model.StrategyId.TREND,
+                consensusCount = 1, qty = 0.1, entryPrice = 3000.0, exitPrice = 3050.0,
+                netPnl = -5.0, feeUsdt = 0.2, openTimeMs = 3L, closeTimeMs = 4L, exitReason = "sl"
+            ),
+            com.nexo.binance.core.model.ClosedTradeRecord(
+                id = "3", mode = com.nexo.binance.core.model.BotMode.PAPER, symbol = "BTCUSDT",
+                side = PositionSide.LONG, strategy = com.nexo.binance.core.model.StrategyId.MOMENTUM,
+                consensusCount = 1, qty = 0.01, entryPrice = 50000.0, exitPrice = 49800.0,
+                netPnl = -2.0, feeUsdt = 0.4, openTimeMs = 5L, closeTimeMs = 6L, exitReason = "sl"
+            )
+        )
+        val res = AnalyticsCalculator.compute(trades, 2000.0)
+        val tMetrics = res.strategyMetrics[com.nexo.binance.core.model.StrategyId.TREND]!!
+        assertEquals(2, tMetrics.trades)
+        assertEquals(50.0, tMetrics.winRatePct, 0.01)
+        assertEquals(2.0, tMetrics.profitFactor, 0.01)
+        assertEquals(5.0, tMetrics.netPnl, 0.01)
+
+        val mMetrics = res.strategyMetrics[com.nexo.binance.core.model.StrategyId.MOMENTUM]!!
+        assertEquals(1, mMetrics.trades)
+        assertEquals(0.0, mMetrics.winRatePct, 0.01)
+    }
 }

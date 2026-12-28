@@ -35,7 +35,8 @@ class TradingEngine(
     private val onLog: (LogLevel, String, String, Boolean) -> Unit,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val telemetryProvider: (String) -> Pair<Double?, Double?> = { null to null },
-    private val atrPctProvider: (String) -> Double? = { null }
+    private val atrPctProvider: (String) -> Double? = { null },
+    private val btcTrendProvider: () -> List<TrendCandle>? = { null }
 ) {
     private var state: EngineState = initialState
     private val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
@@ -314,6 +315,21 @@ class TradingEngine(
             }
         }
 
+        // Time-Stop: close stale positions stuck below +0.5R after configured bars.
+        if (cfg.timeStopBars > 0 && slot.entryPrice > BigDecimal.ZERO) {
+            val maxOpenMs = cfg.timeStopBars.toLong() * cfg.activeProfile.intervalMinutes * 60_000L
+            val ageMs = nowMs() - slot.openTimeMs
+            if (ageMs >= maxOpenMs) {
+                val dir = if (side == PositionSide.LONG) 1.0 else -1.0
+                val favRet = (currentMark.toDouble() / slot.entryPrice.toDouble() - 1.0) * dir
+                if (favRet < slot.plan.slPct * 0.5) {
+                    onLog(LogLevel.INFO, "RISK", "Time-stop closing stale slot $key after ${cfg.timeStopBars} bars", false)
+                    closeSlot(key, "time_stop")
+                    return
+                }
+            }
+        }
+
         protectSlot(key, slot)
     }
 
@@ -470,6 +486,37 @@ class TradingEngine(
         val agreeing = found.filterValues { it == side }.keys.toList()
         val owner = agreeing.first()
         val consensus = agreeing.size
+
+        if (cfg.requireConsensus && strategies.size >= 2 && consensus < 2) {
+            onLog(LogLevel.INFO, "ENGINE", "Skip $symbol ${side.id}: consensus $consensus/${strategies.size} < 2", false)
+            return
+        }
+
+        if (cfg.sessionFilterEnabled) {
+            val cal = java.util.Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = nowMs() }
+            val dow = cal.get(java.util.Calendar.DAY_OF_WEEK)
+            if (dow == java.util.Calendar.SATURDAY || dow == java.util.Calendar.SUNDAY) {
+                onLog(LogLevel.INFO, "RISK", "Skip $symbol ${side.id}: weekend session filter active", false)
+                return
+            }
+        }
+
+        if (cfg.btcMacroFilterEnabled && !symbol.equals("BTCUSDT", ignoreCase = true)) {
+            val btcLast = btcTrendProvider()?.lastOrNull()
+            val btcEma = btcLast?.trendEma
+            val btcSlope = btcLast?.slope
+            if (btcLast != null && btcEma != null && btcLast.candle.close > 0.0) {
+                val btcSide = if (btcLast.candle.close > btcEma) PositionSide.LONG else PositionSide.SHORT
+                val clearSlope = btcSlope == null || (
+                    kotlin.math.abs(btcSlope) / btcLast.candle.close >= 0.00002 &&
+                        (btcSlope > 0.0) == (btcSide == PositionSide.LONG)
+                    )
+                if (clearSlope && side != btcSide) {
+                    onLog(LogLevel.INFO, "RISK", "Skip $symbol ${side.id}: against BTC macro trend (${btcSide.id})", false)
+                    return
+                }
+            }
+        }
 
         val otherKey = "$symbol:${side.opposite().id}"
         val key = "$symbol:${side.id}"

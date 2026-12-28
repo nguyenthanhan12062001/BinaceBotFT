@@ -2,14 +2,20 @@ package com.nexo.binance.core.engine
 
 import com.nexo.binance.core.common.Indicators
 import com.nexo.binance.core.model.BacktestConfig
+import com.nexo.binance.core.model.BacktestGridCandidate
 import com.nexo.binance.core.model.BacktestMode
 import com.nexo.binance.core.model.BacktestPeriodStats
 import com.nexo.binance.core.model.BacktestResult
 import com.nexo.binance.core.model.Candle
+import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.EquityPoint
 import com.nexo.binance.core.model.PositionSide
 import kotlinx.coroutines.ensureActive
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.coroutines.coroutineContext
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -60,9 +66,77 @@ object BacktestEngine {
         )
     }
 
+    suspend fun runGridSearch(
+        config: BacktestConfig,
+        candlesBySymbol: Map<String, List<Candle>>,
+        onProgress: (Float, String) -> Unit
+    ): List<BacktestGridCandidate> {
+        val baseProfile = config.botConfig.activeProfile
+        val combos = listOf(
+            GridSpec(baseProfile.slAtr, baseProfile.rr, strict = true, pullback = false, maker = config.useMakerFee),
+            GridSpec(baseProfile.slAtr, baseProfile.rr, strict = false, pullback = false, maker = config.useMakerFee),
+            GridSpec(baseProfile.slAtr, baseProfile.rr + 0.4, strict = true, pullback = true, maker = config.useMakerFee),
+            GridSpec(baseProfile.slAtr + 0.5, baseProfile.rr, strict = true, pullback = false, maker = true),
+            GridSpec(baseProfile.slAtr + 0.5, baseProfile.rr + 0.4, strict = true, pullback = true, maker = true),
+            GridSpec(max(1.8, baseProfile.slAtr - 0.4), baseProfile.rr, strict = true, pullback = false, maker = true)
+        )
+        val out = mutableListOf<BacktestGridCandidate>()
+        combos.forEachIndexed { idx, spec ->
+            coroutineContext.ensureActive()
+            onProgress((idx.toFloat() / combos.size).coerceIn(0f, 0.99f), "Grid ${idx + 1}/${combos.size}…")
+            val botCfg = config.botConfig.copy(
+                signalInterval = config.signalInterval,
+                strictEntryFiltersEnabled = spec.strict,
+                trendPullbackEnabled = spec.pullback,
+                entryOrderType = if (spec.maker) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET
+            )
+            val res = runSingle(
+                config = config.copy(useMakerFee = spec.maker, botConfig = botCfg),
+                candlesBySymbol = candlesBySymbol,
+                slAtrOverride = spec.slAtr,
+                rrOverride = spec.rr
+            ) { _, _ -> }
+            val oos = res.outOfSample
+            val score = if (oos.trades == 0) {
+                -999.0
+            } else {
+                oos.profitFactor * 2.0 + oos.totalReturnPct - oos.maxDrawdownPct * 0.5
+            }
+            val label = buildString {
+                append("SL ${String.format(Locale.US, "%.1f", spec.slAtr)}×")
+                append(" • RR ${String.format(Locale.US, "%.1f", spec.rr)}")
+                if (spec.strict) append(" • Strict") else append(" • Raw")
+                if (spec.pullback) append(" • PB")
+                append(if (spec.maker) " • MKR" else " • TKR")
+            }
+            out += BacktestGridCandidate(
+                label = label,
+                slAtr = spec.slAtr,
+                rr = spec.rr,
+                strictFilters = spec.strict,
+                pullback = spec.pullback,
+                useMakerFee = spec.maker,
+                outOfSample = oos,
+                score = score
+            )
+        }
+        onProgress(1f, "Grid complete")
+        return out.sortedByDescending { it.score }.take(3)
+    }
+
+    private data class GridSpec(
+        val slAtr: Double,
+        val rr: Double,
+        val strict: Boolean,
+        val pullback: Boolean,
+        val maker: Boolean
+    )
+
     private suspend fun runSingle(
         config: BacktestConfig,
         candlesBySymbol: Map<String, List<Candle>>,
+        slAtrOverride: Double? = null,
+        rrOverride: Double? = null,
         onProgress: (Float, String) -> Unit
     ): BacktestResult {
         val profile = config.botConfig.activeProfile
@@ -165,7 +239,14 @@ object BacktestEngine {
                     }
                 }
 
-                val hit = SizingUtils.resolveCandleExit(t.side, bar.open, bar.high, bar.low, t.stop, t.target)
+                val timeStopHit = config.botConfig.timeStopBars > 0 &&
+                    (i - t.openIdx) >= config.botConfig.timeStopBars &&
+                    ((bar.close / t.entry) - 1.0) * dir < t.slPct * 0.5
+                val hit = if (timeStopHit) {
+                    "time_stop" to bar.close
+                } else {
+                    SizingUtils.resolveCandleExit(t.side, bar.open, bar.high, bar.low, t.stop, t.target)
+                }
                 if (hit != null) {
                     val exitPx = hit.second
                     val rawRet = ((exitPx / t.entry) - 1.0) * dir
@@ -202,15 +283,42 @@ object BacktestEngine {
                     }
                     val sides = signals.map { it.second }.toSet()
                     if (sides.size != 1) continue
+                    if (config.botConfig.requireConsensus && activeStrats.size >= 2 && signals.size < 2) continue
                     val side = sides.first()
                     val owner = signals.first().first
+
+                    if (config.botConfig.sessionFilterEnabled) {
+                        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = barTime }
+                        val dow = cal.get(Calendar.DAY_OF_WEEK)
+                        if (dow == Calendar.SATURDAY || dow == Calendar.SUNDAY) continue
+                    }
+
+                    if (config.botConfig.btcMacroFilterEnabled && !sym.equals("BTCUSDT", ignoreCase = true)) {
+                        val btcTrend = trendSeriesBySym["BTCUSDT"]?.lastOrNull {
+                            it.candle.closeTimeMs <= sigList[i].candle.closeTimeMs
+                        }
+                        val btcEma = btcTrend?.trendEma
+                        val btcSlope = btcTrend?.slope
+                        if (btcTrend != null && btcEma != null && btcTrend.candle.close > 0.0) {
+                            val btcSide = if (btcTrend.candle.close > btcEma) PositionSide.LONG else PositionSide.SHORT
+                            val clearSlope = btcSlope == null || (
+                                abs(btcSlope) / btcTrend.candle.close >= 0.00002 &&
+                                    (btcSlope > 0.0) == (btcSide == PositionSide.LONG)
+                                )
+                            if (clearSlope && side != btcSide) continue
+                        }
+                    }
 
                     if (config.mode == BacktestMode.PORTFOLIO) {
                         val sameCount = openPositions.values.count { it.side == side }
                         if (sameCount >= maxSameSide) continue
                     }
 
-                    val plan = owner.exitPlan(slice.last(), profile, config.botConfig) ?: continue
+                    val plan = if (slAtrOverride != null && rrOverride != null) {
+                        SizingUtils.buildExitPlan(slice.last().atrPct, slAtrOverride, rrOverride, config.botConfig)
+                    } else {
+                        owner.exitPlan(slice.last(), profile, config.botConfig)
+                    } ?: continue
                     if (!SizingUtils.worthTrading(plan, config.botConfig)) continue
 
                     val entryPx = slice.last().candle.close

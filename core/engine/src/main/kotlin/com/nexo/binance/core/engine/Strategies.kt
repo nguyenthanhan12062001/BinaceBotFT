@@ -2,12 +2,43 @@ package com.nexo.binance.core.engine
 
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.Candle
 import com.nexo.binance.core.model.ExitPlan
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.StrategyId
 import com.nexo.binance.core.model.TimeframeProfile
 import com.nexo.binance.core.model.TrendCandle
 import kotlin.math.abs
+
+private fun closeLocationRatio(candle: Candle): Double {
+    val range = candle.high - candle.low
+    if (range <= 0.0) return 0.5
+    return ((candle.close - candle.low) / range).coerceIn(0.0, 1.0)
+}
+
+private fun bodyRatio(candle: Candle): Double {
+    val range = candle.high - candle.low
+    if (range <= 0.0) return 0.0
+    return (abs(candle.close - candle.open) / range).coerceIn(0.0, 1.0)
+}
+
+private fun bbWidth(ac: AnalyzedCandle): Double? {
+    val mid = ac.bbMid ?: return null
+    val upper = ac.bbUpper ?: return null
+    val lower = ac.bbLower ?: return null
+    return if (mid > 0.0) (upper - lower) / mid else null
+}
+
+private fun hasAlignedSlope(trend: List<TrendCandle>?, minSlopePct: Double = 0.00002): Pair<PositionSide?, Boolean> {
+    if (trend.isNullOrEmpty()) return null to true
+    val t = trend.last()
+    val ema = t.trendEma ?: return null to false
+    val side = if (t.candle.close > ema) PositionSide.LONG else PositionSide.SHORT
+    val slope = t.slope ?: return side to true
+    val slopePct = abs(slope) / t.candle.close
+    val aligned = slopePct >= minSlopePct && (slope > 0.0) == (side == PositionSide.LONG)
+    return side to aligned
+}
 
 interface TradingStrategy {
     val id: StrategyId
@@ -46,7 +77,21 @@ class TrendStrategy : TradingStrategy {
 
         val crossUp = prevFast <= prevSlow && curFast > curSlow
         val crossDown = prevFast >= prevSlow && curFast < curSlow
-        if (!crossUp && !crossDown) return null
+        val pullbackLong = config.trendPullbackEnabled &&
+            curFast > curSlow &&
+            prev.candle.low <= prevFast &&
+            cur.candle.close > curFast &&
+            cur.candle.close > prev.candle.close
+        val pullbackShort = config.trendPullbackEnabled &&
+            curFast < curSlow &&
+            prev.candle.high >= prevFast &&
+            cur.candle.close < curFast &&
+            cur.candle.close < prev.candle.close
+        val triggerLong = crossUp || pullbackLong
+        val triggerShort = crossDown || pullbackShort
+        if (!triggerLong && !triggerShort) return null
+
+        if (config.strictEntryFiltersEnabled && bodyRatio(cur.candle) < 0.35) return null
 
         val volAvg = cur.volumeAvg
         if (volAvg != null && cur.candle.volume < volAvg * profile.volumeMult) return null
@@ -65,27 +110,16 @@ class TrendStrategy : TradingStrategy {
             if (plusDi == null || minusDi == null) return null
         }
 
-        var trendSide: PositionSide? = null
-        if (!trend.isNullOrEmpty()) {
-            val t = trend.last()
-            val ema = t.trendEma ?: return null
-            trendSide = if (t.candle.close > ema) PositionSide.LONG else PositionSide.SHORT
-            val slope = t.slope
-            if (slope != null) {
-                val slopePct = abs(slope) / t.candle.close
-                if (slopePct < 0.00002 || (slope > 0.0) != (trendSide == PositionSide.LONG)) {
-                    return null
-                }
-            }
-        }
+        val (trendSide, slopeOk) = hasAlignedSlope(trend)
+        if (!trend.isNullOrEmpty() && (trendSide == null || !slopeOk)) return null
 
         val close = cur.candle.close
-        val longOk = crossUp && close >= curFast && rsi in 52.0..68.0 &&
+        val longOk = triggerLong && close >= curFast && rsi in 52.0..68.0 &&
             (trendSide == null || trendSide == PositionSide.LONG) &&
             (plusDi == null || minusDi == null || plusDi > minusDi)
         if (longOk) return PositionSide.LONG
 
-        val shortOk = crossDown && close <= curFast && rsi in 32.0..48.0 &&
+        val shortOk = triggerShort && close <= curFast && rsi in 32.0..48.0 &&
             (trendSide == null || trendSide == PositionSide.SHORT) &&
             (plusDi == null || minusDi == null || minusDi > plusDi)
         if (shortOk) return PositionSide.SHORT
@@ -119,9 +153,34 @@ class MeanReversionStrategy : TradingStrategy {
 
         val prevClose = prev.candle.close
         val curClose = cur.candle.close
-        if (prevClose < lower && curClose > lower && curClose > prevClose) return PositionSide.LONG
-        if (prevClose > upper && curClose < upper && curClose < prevClose) return PositionSide.SHORT
-        return null
+        val rawSide = when {
+            prevClose < lower && curClose > lower && curClose > prevClose -> PositionSide.LONG
+            prevClose > upper && curClose < upper && curClose < prevClose -> PositionSide.SHORT
+            else -> return null
+        }
+
+        if (config.strictEntryFiltersEnabled) {
+            // Confirm extreme RSI on signal or prior candle to avoid mid-range noise.
+            val prevRsi = prev.rsi
+            val curRsi = cur.rsi
+            val rsiOk = if (rawSide == PositionSide.LONG) {
+                (prevRsi != null && prevRsi <= 35.0) || (curRsi != null && curRsi <= 35.0)
+            } else {
+                (prevRsi != null && prevRsi >= 65.0) || (curRsi != null && curRsi >= 65.0)
+            }
+            if ((prevRsi != null || curRsi != null) && !rsiOk) return null
+
+            // Require minimum reversal volume so mean-reversion doesn't catch weak dead-cat bounces.
+            val volAvg = cur.volumeAvg
+            if (volAvg != null && volAvg > 0.0 && cur.candle.volume < volAvg * 0.9) return null
+
+            // Avoid fading fresh Bollinger Band expansions (early breakout into strong trend).
+            val curW = bbWidth(cur)
+            val prevW = if (signal.size >= 4) bbWidth(signal[signal.lastIndex - 3]) else null
+            if (curW != null && prevW != null && prevW > 0.0 && curW > prevW * 1.15) return null
+        }
+
+        return rawSide
     }
 
     override fun exitPlan(
@@ -149,22 +208,40 @@ class MomentumStrategy : TradingStrategy {
         val volAvg = window.map { it.candle.volume }.average()
         if (volAvg <= 0.0 || cur.candle.volume < volAvg * 1.2) return null
 
-        var trendSide: PositionSide? = null
-        if (!trend.isNullOrEmpty()) {
-            val t = trend.last()
-            val ema = t.trendEma
-            if (ema != null) {
-                trendSide = if (t.candle.close > ema) PositionSide.LONG else PositionSide.SHORT
+        val (trendSide, slopeOk) = hasAlignedSlope(trend)
+        if (config.strictEntryFiltersEnabled) {
+            val atrPct = cur.atrPct
+            val scale = profile.atrScale
+            if (atrPct != null && (atrPct < config.minAtrPctBase * scale || atrPct > config.maxAtrPctBase * scale)) {
+                return null
             }
+            val adx = cur.adx
+            if (adx != null && adx < profile.minAdx) return null
+            if (!trend.isNullOrEmpty() && (trendSide == null || !slopeOk)) return null
         }
 
-        if (cur.candle.close > high && cur.candle.close > prev.candle.close &&
-            (trendSide == null || trendSide == PositionSide.LONG)
-        ) return PositionSide.LONG
+        val closeRatio = closeLocationRatio(cur.candle)
+        val rsi = cur.rsi
 
-        if (cur.candle.close < low && cur.candle.close < prev.candle.close &&
+        val longBreak = cur.candle.close > high && cur.candle.close > prev.candle.close &&
+            (trendSide == null || trendSide == PositionSide.LONG)
+        if (longBreak) {
+            if (config.strictEntryFiltersEnabled) {
+                if (closeRatio < 0.65) return null
+                if (rsi != null && rsi > 75.0) return null
+            }
+            return PositionSide.LONG
+        }
+
+        val shortBreak = cur.candle.close < low && cur.candle.close < prev.candle.close &&
             (trendSide == null || trendSide == PositionSide.SHORT)
-        ) return PositionSide.SHORT
+        if (shortBreak) {
+            if (config.strictEntryFiltersEnabled) {
+                if (closeRatio > 0.35) return null
+                if (rsi != null && rsi < 25.0) return null
+            }
+            return PositionSide.SHORT
+        }
 
         return null
     }

@@ -95,6 +95,7 @@ class BacktestViewModel(
             }
             is BacktestUiEvent.SetUseMakerFee -> _state.update { it.copy(useMakerFee = event.useMaker) }
             BacktestUiEvent.Run -> startBacktest()
+            BacktestUiEvent.RunGridSearch -> startGridSearch()
             BacktestUiEvent.Cancel -> {
                 btJob?.cancel()
                 btJob = null
@@ -129,6 +130,36 @@ class BacktestViewModel(
                 _state.update { it.copy(isRunning = false, statusText = "Canceled") }
             } catch (err: Exception) {
                 _state.update { it.copy(isRunning = false, errorText = err.message ?: "Backtest error") }
+            }
+        }
+    }
+
+    private fun startGridSearch() {
+        if (btJob?.isActive == true) return
+        val cur = _state.value
+        btJob = viewModelScope.launch {
+            _state.update { it.copy(isRunning = true, progress = 0.02f, errorText = null, statusText = "Preparing grid search…") }
+            try {
+                val baseCfg = runtime.configState.value.copy(signalInterval = cur.interval)
+                val top = runtime.runBacktestGridSearch(
+                    BacktestConfig(
+                        mode = cur.mode,
+                        days = cur.days,
+                        symbols = cur.selectedSymbols.toList(),
+                        signalInterval = cur.interval,
+                        strategies = cur.selectedStrategies,
+                        startBalance = baseCfg.paperBalance.toDouble(),
+                        useMakerFee = cur.useMakerFee,
+                        botConfig = baseCfg
+                    )
+                ) { pct, msg ->
+                    _state.update { it.copy(progress = pct, statusText = msg) }
+                }
+                _state.update { it.copy(isRunning = false, progress = 1f, gridCandidates = top, statusText = "Grid complete") }
+            } catch (_: CancellationException) {
+                _state.update { it.copy(isRunning = false, statusText = "Canceled") }
+            } catch (err: Exception) {
+                _state.update { it.copy(isRunning = false, errorText = err.message ?: "Grid search error") }
             }
         }
     }
@@ -213,12 +244,21 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                     Text(s.cancel, color = BotColors.Loss)
                 }
             } else {
-                Button(
-                    onClick = { viewModel.onEvent(BacktestUiEvent.Run) },
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BotColors.Accent)
-                ) {
-                    Text(s.runBacktest, color = BotColors.Background, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { viewModel.onEvent(BacktestUiEvent.Run) },
+                        modifier = Modifier.weight(1.2f).height(48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = BotColors.Accent)
+                    ) {
+                        Text(s.runBacktest, color = BotColors.Background, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.onEvent(BacktestUiEvent.RunGridSearch) },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        border = BorderStroke(1.dp, BotColors.Cyan)
+                    ) {
+                        Text(s.optimizeGridBtn, color = BotColors.Cyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
                 }
             }
             st.errorText?.let {
@@ -270,6 +310,30 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                     fontSize = 10.sp,
                     color = BotColors.TextSecondary
                 )
+            }
+        }
+        if (st.gridCandidates.isNotEmpty()) {
+            QuantCard(containerColor = BotColors.SurfaceTerminal, borderColor = BotColors.Cyan.copy(alpha = 0.55f)) {
+                Text(s.gridTopTitle, style = MaterialTheme.typography.titleSmall, color = BotColors.Cyan, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                st.gridCandidates.forEachIndexed { idx, c ->
+                    val oos = c.outOfSample
+                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Text(
+                            "#${idx + 1}  ${c.label}",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BotColors.TextPrimary
+                        )
+                        Text(
+                            "OOS: ${oos.trades} trades • Win ${DecimalMath.formatPct(oos.winRatePct)} • PF ${String.format(java.util.Locale.US, "%.2f", oos.profitFactor)} • Ret ${DecimalMath.formatPct(oos.totalReturnPct, true)} • DD -${DecimalMath.formatPct(oos.maxDrawdownPct)}",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 9.sp,
+                            color = if (oos.totalReturnPct >= 0.0) BotColors.Profit else BotColors.Loss
+                        )
+                    }
+                }
             }
         }
         Spacer(Modifier.height(14.dp))

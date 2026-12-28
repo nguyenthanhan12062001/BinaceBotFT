@@ -204,19 +204,31 @@ fun HistoryScreen(
                 val maxAbs = max(1.0, st.analytics.strategyBreakdown.values.maxOfOrNull { abs(it) } ?: 1.0)
                 listOf(StrategyId.TREND to BotColors.Profit, StrategyId.MOMENTUM to BotColors.Accent, StrategyId.MEAN_REVERSION to BotColors.Purple).forEach { (id, color) ->
                     val v = st.analytics.strategyBreakdown[id] ?: 0.0
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(id.displayLabel, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(74.dp))
-                        LinearProgressIndicator(
-                            progress = { (abs(v) / maxAbs).toFloat().coerceIn(0f, 1f) },
-                            modifier = Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(50)),
-                            color = if (v >= 0) color else BotColors.Loss,
-                            trackColor = BotColors.Border
-                        )
-                        Text(DecimalMath.formatUsdt(v, true), fontFamily = MonoFontFamily, fontSize = 11.sp, color = if (v >= 0) BotColors.Profit else BotColors.Loss)
+                    val m = st.analytics.strategyMetrics[id]
+                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(id.displayLabel, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(74.dp))
+                            LinearProgressIndicator(
+                                progress = { (abs(v) / maxAbs).toFloat().coerceIn(0f, 1f) },
+                                modifier = Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(50)),
+                                color = if (v >= 0) color else BotColors.Loss,
+                                trackColor = BotColors.Border
+                            )
+                            Text(DecimalMath.formatUsdt(v, true), fontFamily = MonoFontFamily, fontSize = 11.sp, color = if (v >= 0) BotColors.Profit else BotColors.Loss)
+                        }
+                        if (m != null && m.trades > 0) {
+                            Text(
+                                "${m.trades} trades • Win ${DecimalMath.formatPct(m.winRatePct)} • PF ${String.format(java.util.Locale.US, "%.2f", m.profitFactor)} • DD -${DecimalMath.formatPct(m.maxDrawdownPct)}",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.sp,
+                                color = BotColors.TextMuted,
+                                modifier = Modifier.padding(start = 82.dp, top = 2.dp)
+                            )
+                        }
                     }
                 }
             }

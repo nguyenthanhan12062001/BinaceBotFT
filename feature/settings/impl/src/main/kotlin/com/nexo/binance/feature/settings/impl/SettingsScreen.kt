@@ -188,6 +188,24 @@ class SettingsViewModel(
             is SettingsUiEvent.SetTrailingStop -> viewModelScope.launch {
                 runtime.prefs.saveConfig(_state.value.config.copy(trailingStopEnabled = event.enabled))
             }
+            is SettingsUiEvent.SetStrictFilters -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(strictEntryFiltersEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetTrendPullback -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(trendPullbackEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetRequireConsensus -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(requireConsensus = event.enabled))
+            }
+            is SettingsUiEvent.SetBtcMacroFilter -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(btcMacroFilterEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetTimeStop -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(timeStopBars = if (event.enabled) 12 else 0))
+            }
+            is SettingsUiEvent.SetSessionFilter -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(sessionFilterEnabled = event.enabled))
+            }
             is SettingsUiEvent.SetBiometricLock -> viewModelScope.launch {
                 runtime.prefs.saveConfig(_state.value.config.copy(biometricLockEnabled = event.enabled))
             }
@@ -585,6 +603,48 @@ fun SettingsScreen(
                 label = s.trailingStopToggle,
                 checked = st.config.trailingStopEnabled
             ) { viewModel.onEvent(SettingsUiEvent.SetTrailingStop(it)) }
+
+            SettingsToggleRow(
+                icon = Icons.Filled.Shield,
+                iconTint = BotColors.Profit,
+                label = s.strictFiltersToggle,
+                checked = st.config.strictEntryFiltersEnabled
+            ) { viewModel.onEvent(SettingsUiEvent.SetStrictFilters(it)) }
+
+            SettingsToggleRow(
+                icon = Icons.AutoMirrored.Filled.ShowChart,
+                iconTint = BotColors.Accent,
+                label = s.trendPullbackToggle,
+                checked = st.config.trendPullbackEnabled
+            ) { viewModel.onEvent(SettingsUiEvent.SetTrendPullback(it)) }
+
+            SettingsToggleRow(
+                icon = Icons.Filled.Bolt,
+                iconTint = BotColors.Purple,
+                label = s.consensusToggle,
+                checked = st.config.requireConsensus
+            ) { viewModel.onEvent(SettingsUiEvent.SetRequireConsensus(it)) }
+
+            SettingsToggleRow(
+                icon = Icons.Filled.Balance,
+                iconTint = BotColors.Cyan,
+                label = s.btcMacroToggle,
+                checked = st.config.btcMacroFilterEnabled
+            ) { viewModel.onEvent(SettingsUiEvent.SetBtcMacroFilter(it)) }
+
+            SettingsToggleRow(
+                icon = Icons.Filled.Schedule,
+                iconTint = BotColors.Warning,
+                label = s.timeStopToggle,
+                checked = st.config.timeStopBars > 0
+            ) { viewModel.onEvent(SettingsUiEvent.SetTimeStop(it)) }
+
+            SettingsToggleRow(
+                icon = Icons.Filled.CalendarToday,
+                iconTint = BotColors.TextSecondary,
+                label = s.weekendSkipToggle,
+                checked = st.config.sessionFilterEnabled
+            ) { viewModel.onEvent(SettingsUiEvent.SetSessionFilter(it)) }
         }
 
         // 3. Risk & Cooldown (uses % of Equity matching TradingEngine!)
