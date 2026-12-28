@@ -1,0 +1,33 @@
+package com.nexo.binance.core.engine
+
+import com.nexo.binance.core.model.PositionSide
+import com.nexo.binance.core.model.ProtectionOrder
+import java.math.BigDecimal
+
+sealed class ExchangeException(message: String, cause: Throwable? = null) : RuntimeException(message, cause) {
+    /** Exchange definitively rejected the order (safe to drop/revert slot). */
+    class Rejected(message: String, val code: Int? = null, cause: Throwable? = null) : ExchangeException(message, cause)
+
+    /** Network timeout or ambiguous failure (never auto-retry market entry). */
+    class Ambiguous(message: String, cause: Throwable? = null) : ExchangeException(message, cause)
+}
+
+data class TradeFillSummary(
+    val netPnl: BigDecimal,
+    val totalFee: BigDecimal,
+    val exitPrice: BigDecimal
+)
+
+interface ExchangeClient {
+    suspend fun setup()
+    suspend fun price(symbol: String): BigDecimal
+    suspend fun equityBalance(): BigDecimal
+    suspend fun positions(): Map<Pair<String, PositionSide>, Pair<BigDecimal, BigDecimal>>
+    suspend fun market(symbol: String, side: PositionSide, qty: BigDecimal, clientOrderId: String, close: Boolean = false)
+    suspend fun orderStatus(symbol: String, clientOrderId: String): String?
+    suspend fun protections(symbol: String, side: PositionSide): List<ProtectionOrder>
+    suspend fun protect(symbol: String, side: PositionSide, orderType: String, triggerPrice: BigDecimal, clientAlgoId: String)
+    suspend fun cancelProtection(symbol: String, orderId: String)
+    suspend fun cancelOrder(symbol: String, clientOrderId: String)
+    suspend fun tradeResult(symbol: String, side: PositionSide, clientOrderId: String, sinceMs: Long): TradeFillSummary?
+}

@@ -1,0 +1,393 @@
+package com.nexo.binance.core.model
+
+import java.math.BigDecimal
+
+enum class BotMode(val id: String) {
+    PAPER("paper"),
+    TESTNET("testnet"),
+    LIVE("live");
+
+    companion object {
+        fun fromId(id: String): BotMode = entries.firstOrNull { it.id.equals(id, true) } ?: PAPER
+    }
+}
+
+enum class PositionSide(val id: String) {
+    LONG("LONG"),
+    SHORT("SHORT");
+
+    fun opposite(): PositionSide = if (this == LONG) SHORT else LONG
+}
+
+enum class SlotStatus(val id: String) {
+    OPENING("opening"),
+    OPEN("open"),
+    CLOSING("closing");
+
+    companion object {
+        fun fromId(id: String): SlotStatus = entries.firstOrNull { it.id.equals(id, true) } ?: OPEN
+    }
+}
+
+enum class StrategyId(val id: String, val shortCode: String, val displayLabel: String) {
+    TREND("trend", "T", "Trend"),
+    MEAN_REVERSION("mean_reversion", "MR", "Mean Rev"),
+    MOMENTUM("momentum", "M", "Momentum");
+
+    companion object {
+        fun fromId(id: String): StrategyId = entries.firstOrNull { it.id.equals(id, true) } ?: TREND
+    }
+}
+
+enum class AppLanguage(val code: String) {
+    SYSTEM("system"),
+    VI("vi"),
+    EN("en");
+
+    companion object {
+        fun fromCode(code: String): AppLanguage = entries.firstOrNull { it.code.equals(code, true) } ?: SYSTEM
+    }
+}
+
+enum class LogLevel {
+    INFO,
+    WARN,
+    CRITICAL
+}
+
+enum class BotRuntimeStatus {
+    STOPPED,
+    RUNNING,
+    PAUSED,
+    COOLDOWN,
+    HALT
+}
+
+data class TimeframeProfile(
+    val signalInterval: String,
+    val trendInterval: String,
+    val intervalMinutes: Int,
+    val slAtr: Double,
+    val rr: Double,
+    val minAdx: Double,
+    val mrMaxAdx: Double,
+    val volumeMult: Double,
+    val maxCostR: Double,
+    val loopSeconds: Double,
+    val cooldownMinutes: Int,
+    val maxDailyTrades: Int,
+    val recommendedStrategies: Set<StrategyId>
+) {
+    val atrScale: Double get() = kotlin.math.sqrt(intervalMinutes.toDouble())
+
+    companion object {
+        val ALL: List<TimeframeProfile> = listOf(
+            TimeframeProfile(
+                signalInterval = "1m",
+                trendInterval = "5m",
+                intervalMinutes = 1,
+                slAtr = 2.5,
+                rr = 1.4,
+                minAdx = 20.0,
+                mrMaxAdx = 22.0,
+                volumeMult = 1.5,
+                maxCostR = 0.35,
+                loopSeconds = 5.0,
+                cooldownMinutes = 25,
+                maxDailyTrades = 16,
+                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM)
+            ),
+            TimeframeProfile(
+                signalInterval = "5m",
+                trendInterval = "30m",
+                intervalMinutes = 5,
+                slAtr = 2.5,
+                rr = 1.6,
+                minAdx = 18.0,
+                mrMaxAdx = 25.0,
+                volumeMult = 1.3,
+                maxCostR = 0.30,
+                loopSeconds = 15.0,
+                cooldownMinutes = 20,
+                maxDailyTrades = 12,
+                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM)
+            ),
+            TimeframeProfile(
+                signalInterval = "15m",
+                trendInterval = "1h",
+                intervalMinutes = 15,
+                slAtr = 2.8,
+                rr = 1.8,
+                minAdx = 16.0,
+                mrMaxAdx = 26.0,
+                volumeMult = 1.2,
+                maxCostR = 0.25,
+                loopSeconds = 30.0,
+                cooldownMinutes = 30,
+                maxDailyTrades = 8,
+                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION)
+            )
+        )
+
+        fun forInterval(interval: String): TimeframeProfile =
+            ALL.firstOrNull { it.signalInterval == interval } ?: ALL[1]
+    }
+}
+
+data class BotConfig(
+    val mode: BotMode = BotMode.PAPER,
+    val symbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
+    val signalInterval: String = "5m",
+    val activeStrategies: Set<StrategyId> = setOf(StrategyId.TREND, StrategyId.MOMENTUM),
+    val leverage: Int = 2,
+    val breakevenEnabled: Boolean = true,
+    val paperWickSimulation: Boolean = true,
+    val maxOpenRiskPct: BigDecimal? = BigDecimal("0.005"),
+    val maxPortfolioMarginPct: BigDecimal? = BigDecimal("0.20"),
+    val maxSameSidePositions: Int = 2,
+    val correlationPenalty: BigDecimal = BigDecimal("0.6"),
+    val riskPerTrade: BigDecimal = BigDecimal("0.001"),
+    val maxDailyLossPct: BigDecimal = BigDecimal("0.01"),
+    val maxDrawdownPct: BigDecimal = BigDecimal("0.06"),
+    val maxDailyTradesOverride: Int? = null,
+    val maxConsecutiveLosses: Int = 3,
+    val cooldownMinutesOverride: Int? = null,
+    val maxCooldownMinutes: Int = 240,
+    val paperBalance: BigDecimal = BigDecimal("2000"),
+    val feeRate: BigDecimal = BigDecimal("0.0005"),
+    val slippageRate: BigDecimal = BigDecimal("0.0001"),
+    val maxMarginFraction: BigDecimal = BigDecimal("0.05"),
+    val minSlPct: Double = 0.002,
+    val maxSlPct: Double = 0.012,
+    val minAtrPctBase: Double = 0.0008,
+    val maxAtrPctBase: Double = 0.004,
+    val biometricLockEnabled: Boolean = false,
+    val liveConfirmed: Boolean = false,
+    val version: String = "7.1.2"
+) {
+    val activeProfile: TimeframeProfile get() = TimeframeProfile.forInterval(signalInterval)
+    val maxDailyTrades: Int get() = maxDailyTradesOverride ?: activeProfile.maxDailyTrades
+    val cooldownMinutes: Int get() = cooldownMinutesOverride ?: activeProfile.cooldownMinutes
+    val loopSeconds: Double get() = activeProfile.loopSeconds
+}
+
+data class Candle(
+    val openTimeMs: Long,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double,
+    val volume: Double,
+    val closeTimeMs: Long
+)
+
+data class AnalyzedCandle(
+    val candle: Candle,
+    val fastEma: Double?,
+    val slowEma: Double?,
+    val rsi: Double?,
+    val volumeAvg: Double?,
+    val atr: Double?,
+    val atrPct: Double?,
+    val plusDi: Double?,
+    val minusDi: Double?,
+    val adx: Double?,
+    val bbMid: Double?,
+    val bbUpper: Double?,
+    val bbLower: Double?
+)
+
+data class TrendCandle(
+    val candle: Candle,
+    val trendEma: Double?,
+    val slope: Double?
+)
+
+data class ExitPlan(
+    val slPct: Double,
+    val tpPct: Double,
+    val breakevenMoved: Boolean = false
+)
+
+data class PositionSlot(
+    val key: String,
+    val symbol: String,
+    val side: PositionSide,
+    val status: SlotStatus,
+    val strategy: StrategyId,
+    val consensusCount: Int = 1,
+    val totalStrategies: Int = 1,
+    val clientOrderId: String,
+    val openTimeMs: Long,
+    val closeClientOrderId: String? = null,
+    val closeTimeMs: Long? = null,
+    val goneTimeMs: Long? = null,
+    val closeReason: String? = null,
+    val qty: BigDecimal = BigDecimal.ZERO,
+    val entryPrice: BigDecimal = BigDecimal.ZERO,
+    val markPrice: BigDecimal = BigDecimal.ZERO,
+    val plan: ExitPlan,
+    val riskUsdt: BigDecimal = BigDecimal.ZERO,
+    val marginUsdt: BigDecimal = BigDecimal.ZERO,
+    val riskMult: BigDecimal = BigDecimal.ONE,
+    val stopPrice: BigDecimal? = null,
+    val targetPrice: BigDecimal? = null
+) {
+    val unrealizedPnl: BigDecimal
+        get() {
+            if (qty <= BigDecimal.ZERO || entryPrice <= BigDecimal.ZERO || markPrice <= BigDecimal.ZERO) {
+                return BigDecimal.ZERO
+            }
+            val sign = if (side == PositionSide.LONG) BigDecimal.ONE else BigDecimal.ONE.negate()
+            return (markPrice - entryPrice) * qty * sign
+        }
+
+    val unrealizedPnlPct: Double
+        get() {
+            if (marginUsdt <= BigDecimal.ZERO) return 0.0
+            return (unrealizedPnl.toDouble() / marginUsdt.toDouble()) * 100.0
+        }
+}
+
+data class ProtectionOrder(
+    val id: String,
+    val symbol: String,
+    val side: PositionSide,
+    val type: String,
+    val triggerPrice: BigDecimal,
+    val clientAlgoId: String,
+    val createdAtMs: Long = 0L
+)
+
+data class ExchangeFilter(
+    val symbol: String,
+    val stepSize: BigDecimal,
+    val minQty: BigDecimal,
+    val maxQty: BigDecimal,
+    val tickSize: BigDecimal,
+    val minNotional: BigDecimal
+)
+
+data class SymbolMarketSnapshot(
+    val symbol: String,
+    val price: Double,
+    val changePct: Double,
+    val nextCandleCloseMs: Long,
+    val trendDirection: PositionSide?,
+    val trendSlopeOk: Boolean,
+    val adx: Double?,
+    val rsi: Double?,
+    val atrPct: Double?,
+    val atrRegimeLabel: String,
+    val sparkline: List<Double>,
+    val strategySignals: Map<StrategyId, PositionSide?>,
+    val consensusCount: Int
+)
+
+data class ClosedTradeRecord(
+    val id: String,
+    val mode: BotMode,
+    val symbol: String,
+    val side: PositionSide,
+    val strategy: StrategyId,
+    val consensusCount: Int,
+    val qty: Double,
+    val entryPrice: Double,
+    val exitPrice: Double,
+    val netPnl: Double,
+    val feeUsdt: Double,
+    val openTimeMs: Long,
+    val closeTimeMs: Long,
+    val exitReason: String
+) {
+    val durationMs: Long get() = (closeTimeMs - openTimeMs).coerceAtLeast(0L)
+}
+
+data class LogEvent(
+    val id: Long = 0L,
+    val timestampMs: Long,
+    val level: LogLevel,
+    val tag: String,
+    val message: String,
+    val isTradeEvent: Boolean = false
+)
+
+data class EquityPoint(
+    val timestampMs: Long,
+    val equity: Double,
+    val drawdownPct: Double = 0.0
+)
+
+data class PaperStoreState(
+    val realizedBalance: BigDecimal = BigDecimal("2000"),
+    val positions: Map<String, Pair<BigDecimal, BigDecimal>> = emptyMap(),
+    val ordersByCid: Map<String, String> = emptyMap(),
+    val resultsByCid: Map<String, BigDecimal> = emptyMap(),
+    val cidBySlot: Map<String, String> = emptyMap(),
+    val entryFeeByCid: Map<String, BigDecimal> = emptyMap(),
+    val protections: Map<String, ProtectionOrder> = emptyMap()
+)
+
+data class EngineState(
+    val schemaVersion: Int = 1,
+    val mode: BotMode = BotMode.PAPER,
+    val dayUtc: String = "",
+    val dayStartEquity: BigDecimal = BigDecimal("2000"),
+    val peakEquity: BigDecimal = BigDecimal("2000"),
+    val tradesToday: Int = 0,
+    val consecutiveLosses: Int = 0,
+    val cooldownUntilMs: Long = 0L,
+    val haltReason: String? = null,
+    val slots: Map<String, PositionSlot> = emptyMap(),
+    val paperState: PaperStoreState = PaperStoreState()
+)
+
+enum class BacktestMode {
+    SINGLE,
+    PORTFOLIO
+}
+
+data class BacktestConfig(
+    val mode: BacktestMode = BacktestMode.PORTFOLIO,
+    val days: Int = 30,
+    val symbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
+    val signalInterval: String = "5m",
+    val strategies: Set<StrategyId> = setOf(StrategyId.TREND, StrategyId.MOMENTUM),
+    val startBalance: Double = 2000.0,
+    val botConfig: BotConfig = BotConfig()
+)
+
+data class BacktestPeriodStats(
+    val trades: Int,
+    val winRatePct: Double,
+    val profitFactor: Double,
+    val totalReturnPct: Double,
+    val maxDrawdownPct: Double
+)
+
+data class BacktestResult(
+    val config: BacktestConfig,
+    val inSample: BacktestPeriodStats,
+    val outOfSample: BacktestPeriodStats,
+    val equityCurve: List<EquityPoint>,
+    val buyAndHoldCurve: List<EquityPoint>,
+    val cachedCandleCount: Int
+)
+
+data class TradeAnalytics(
+    val totalTrades: Int,
+    val winRatePct: Double,
+    val profitFactor: Double,
+    val netPnl: Double,
+    val maxDrawdownPct: Double,
+    val equityCurve: List<EquityPoint>,
+    val strategyBreakdown: Map<StrategyId, Double>
+)
+
+data class ChartMarker(
+    val candleIndex: Int,
+    val price: Double,
+    val side: PositionSide,
+    val label: String,
+    val isEntry: Boolean
+)

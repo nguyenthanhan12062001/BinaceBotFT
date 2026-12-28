@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "BotFT",
+  "description": "Quantitative Binance USD-M Futures trading bot (Paper, Testnet, Live) converted from Python V7.1.2 with live multi-strategy engine, interactive charts, backtesting, and encrypted local API storage.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

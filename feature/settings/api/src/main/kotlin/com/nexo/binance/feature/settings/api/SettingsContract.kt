@@ -1,0 +1,67 @@
+package com.nexo.binance.feature.settings.api
+
+import com.nexo.binance.core.model.AppLanguage
+import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotMode
+import com.nexo.binance.core.model.StrategyId
+
+object SettingsRoute {
+    const val ROUTE = "settings"
+}
+
+data class SettingsUiState(
+    val language: AppLanguage = AppLanguage.SYSTEM,
+    val config: BotConfig = BotConfig(),
+    val symbolsText: String = "BTCUSDT,ETHUSDT",
+    val maxOpenRiskText: String = "0.50",
+    val maxMarginText: String = "20.0",
+    val riskPerTradeText: String = "0.10",
+    val dailyLossText: String = "1.00",
+    val maxDdText: String = "6.00",
+    val paperBalanceText: String = "2000",
+    val apiKey: String = "",
+    val apiSecret: String = "",
+    val telegramToken: String = "",
+    val telegramChatId: String = "",
+    val statusMessage: String? = null,
+    val statusIsError: Boolean = false,
+    val showLiveDialog: Boolean = false,
+    val showResetBaselineDialog: Boolean = false,
+    val haltReason: String? = null,
+    val cachedFiltersCount: Int = 0
+)
+
+sealed interface SettingsUiEvent {
+    data class SetLanguage(val language: AppLanguage) : SettingsUiEvent
+    data class RequestMode(val mode: BotMode) : SettingsUiEvent
+    data object DismissLiveDialog : SettingsUiEvent
+    data object ConfirmLiveMode : SettingsUiEvent
+    data class UpdateSymbols(val raw: String) : SettingsUiEvent
+    data class SelectInterval(val interval: String) : SettingsUiEvent
+    data class ToggleStrategy(val strategy: StrategyId) : SettingsUiEvent
+    data class SelectLeverage(val leverage: Int) : SettingsUiEvent
+    data class SetBreakeven(val enabled: Boolean) : SettingsUiEvent
+    data class SetPaperWickSim(val enabled: Boolean) : SettingsUiEvent
+    data class SetBiometricLock(val enabled: Boolean) : SettingsUiEvent
+    data class UpdateRiskFields(
+        val maxOpenRisk: String,
+        val maxMargin: String,
+        val riskPerTrade: String,
+        val dailyLoss: String,
+        val maxDd: String,
+        val paperBalance: String
+    ) : SettingsUiEvent
+    data class SaveCredentials(
+        val apiKey: String,
+        val apiSecret: String,
+        val telegramToken: String,
+        val telegramChatId: String
+    ) : SettingsUiEvent
+    data object TestBinance : SettingsUiEvent
+    data object TestTelegram : SettingsUiEvent
+    data object RefreshFilters : SettingsUiEvent
+    data object RequestResetBaseline : SettingsUiEvent
+    data object DismissResetBaseline : SettingsUiEvent
+    data object ConfirmResetBaseline : SettingsUiEvent
+    data object ClearHalt : SettingsUiEvent
+}

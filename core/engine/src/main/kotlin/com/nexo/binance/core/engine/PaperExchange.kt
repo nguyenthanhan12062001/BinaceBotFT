@@ -1,0 +1,201 @@
+package com.nexo.binance.core.engine
+
+import com.nexo.binance.core.model.Candle
+import com.nexo.binance.core.model.PaperStoreState
+import com.nexo.binance.core.model.PositionSide
+import com.nexo.binance.core.model.ProtectionOrder
+import java.math.BigDecimal
+
+/**
+ * Mark-to-market Paper Exchange with results keyed strictly by clientOrderId (fixes V7 overwrite bug)
+ * and optional candle wick checking for SL/TP triggers.
+ */
+class PaperExchange(
+    private val priceProvider: suspend (String) -> BigDecimal,
+    private val latestCandleProvider: (String) -> Candle? = { null },
+    initialStore: PaperStoreState,
+    private val feeRate: BigDecimal,
+    private val slippageRate: BigDecimal,
+    private val simulateWicks: () -> Boolean = { true },
+    private val nowMs: () -> Long = { System.currentTimeMillis() }
+) : ExchangeClient {
+
+    private var realizedBalance: BigDecimal = initialStore.realizedBalance
+    private val positionsMap = initialStore.positions.toMutableMap()
+    private val ordersByCid = initialStore.ordersByCid.toMutableMap()
+    private val resultsByCid = initialStore.resultsByCid.toMutableMap()
+    private val cidBySlot = initialStore.cidBySlot.toMutableMap()
+    private val entryFeeByCid = initialStore.entryFeeByCid.toMutableMap()
+    private val protectionsMap = initialStore.protections.toMutableMap()
+    private val exitPriceByCid = mutableMapOf<String, BigDecimal>()
+    private val totalFeeByCid = mutableMapOf<String, BigDecimal>()
+
+    fun snapshot(): PaperStoreState = PaperStoreState(
+        realizedBalance = realizedBalance,
+        positions = positionsMap.toMap(),
+        ordersByCid = ordersByCid.toMap(),
+        resultsByCid = resultsByCid.toMap(),
+        cidBySlot = cidBySlot.toMap(),
+        entryFeeByCid = entryFeeByCid.toMap(),
+        protections = protectionsMap.toMap()
+    )
+
+    override suspend fun setup() = Unit
+
+    override suspend fun price(symbol: String): BigDecimal = priceProvider(symbol)
+
+    override suspend fun equityBalance(): BigDecimal {
+        var equity = realizedBalance
+        for ((key, pos) in positionsMap) {
+            val parts = key.split(":")
+            val symbol = parts[0]
+            val side = PositionSide.valueOf(parts[1])
+            val sign = if (side == PositionSide.LONG) BigDecimal.ONE else BigDecimal.ONE.negate()
+            val curPrice = priceProvider(symbol)
+            equity += (curPrice - pos.second) * pos.first * sign
+        }
+        return equity
+    }
+
+    private fun applyFill(key: String, qty: BigDecimal, rawPrice: BigDecimal, close: Boolean, cid: String) {
+        val side = PositionSide.valueOf(key.substringAfter(":"))
+        val sign = if (side == PositionSide.LONG) BigDecimal.ONE else BigDecimal.ONE.negate()
+        val slipFactor = slippageRate * sign * if (close) BigDecimal.ONE.negate() else BigDecimal.ONE
+        val fillPrice = rawPrice * (BigDecimal.ONE + slipFactor)
+        val fee = qty * fillPrice * feeRate
+
+        if (close) {
+            val entryCid = cidBySlot[key] ?: cid
+            val pos = positionsMap[key] ?: return
+            val pnl = (fillPrice - pos.second) * qty * sign - fee
+            val prior = resultsByCid[entryCid] ?: BigDecimal.ZERO
+            resultsByCid[entryCid] = prior + pnl
+            totalFeeByCid[entryCid] = (entryFeeByCid[entryCid] ?: BigDecimal.ZERO) + fee
+            exitPriceByCid[entryCid] = fillPrice
+            positionsMap.remove(key)
+            realizedBalance += pnl
+        } else {
+            positionsMap[key] = qty to fillPrice
+            cidBySlot[key] = cid
+            entryFeeByCid[cid] = fee
+            totalFeeByCid[cid] = fee
+            resultsByCid[cid] = fee.negate()
+            realizedBalance -= fee
+        }
+    }
+
+    override suspend fun positions(): Map<Pair<String, PositionSide>, Pair<BigDecimal, BigDecimal>> {
+        val useWicks = simulateWicks()
+        for (key in positionsMap.keys.toList()) {
+            val symbol = key.substringBefore(":")
+            val side = PositionSide.valueOf(key.substringAfter(":"))
+            val sign = if (side == PositionSide.LONG) BigDecimal.ONE else BigDecimal.ONE.negate()
+            val curPrice = priceProvider(symbol)
+            val candle = if (useWicks) latestCandleProvider(symbol) else null
+            val matching = protectionsMap.values.filter { it.symbol == symbol && it.side == side }
+
+            var triggeredPrice: BigDecimal? = null
+            for (o in matching) {
+                val trigger = o.triggerPrice
+                if (candle != null) {
+                    val stopTrig = if (o.type == "STOP_MARKET") {
+                        if (side == PositionSide.LONG) candle.low <= trigger.toDouble()
+                        else candle.high >= trigger.toDouble()
+                    } else false
+                    val tpTrig = if (o.type == "TAKE_PROFIT_MARKET") {
+                        if (side == PositionSide.LONG) candle.high >= trigger.toDouble()
+                        else candle.low <= trigger.toDouble()
+                    } else false
+                    if (stopTrig || tpTrig) {
+                        triggeredPrice = trigger
+                        break
+                    }
+                } else {
+                    val diff = (curPrice - trigger) * sign
+                    val hit = (o.type == "STOP_MARKET" && diff <= BigDecimal.ZERO) ||
+                        (o.type != "STOP_MARKET" && diff >= BigDecimal.ZERO)
+                    if (hit) {
+                        triggeredPrice = curPrice
+                        break
+                    }
+                }
+            }
+
+            if (triggeredPrice != null) {
+                val pos = positionsMap[key] ?: continue
+                val entryCid = cidBySlot[key] ?: continue
+                applyFill(key, pos.first, triggeredPrice, close = true, cid = entryCid)
+            }
+        }
+        return positionsMap.entries.associate { (k, v) ->
+            val sym = k.substringBefore(":")
+            val side = PositionSide.valueOf(k.substringAfter(":"))
+            (sym to side) to v
+        }
+    }
+
+    override suspend fun market(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        clientOrderId: String,
+        close: Boolean
+    ) {
+        val key = "$symbol:${side.id}"
+        val exists = key in positionsMap
+        if (close != exists) {
+            throw ExchangeException.Rejected("Paper position state mismatch for $key (close=$close, exists=$exists)")
+        }
+        val fillBasePrice = priceProvider(symbol)
+        applyFill(key, qty, fillBasePrice, close = close, cid = clientOrderId)
+        ordersByCid[clientOrderId] = "FILLED"
+    }
+
+    override suspend fun orderStatus(symbol: String, clientOrderId: String): String? =
+        ordersByCid[clientOrderId]
+
+    override suspend fun protections(symbol: String, side: PositionSide): List<ProtectionOrder> =
+        protectionsMap.values.filter { it.symbol == symbol && it.side == side }
+
+    override suspend fun protect(
+        symbol: String,
+        side: PositionSide,
+        orderType: String,
+        triggerPrice: BigDecimal,
+        clientAlgoId: String
+    ) {
+        protectionsMap[clientAlgoId] = ProtectionOrder(
+            id = clientAlgoId,
+            symbol = symbol,
+            side = side,
+            type = orderType,
+            triggerPrice = triggerPrice,
+            clientAlgoId = clientAlgoId,
+            createdAtMs = nowMs()
+        )
+    }
+
+    override suspend fun cancelProtection(symbol: String, orderId: String) {
+        protectionsMap.remove(orderId)
+    }
+
+    override suspend fun cancelOrder(symbol: String, clientOrderId: String) {
+        if (ordersByCid[clientOrderId] in setOf("NEW", "PARTIALLY_FILLED")) {
+            ordersByCid[clientOrderId] = "CANCELED"
+        }
+    }
+
+    override suspend fun tradeResult(
+        symbol: String,
+        side: PositionSide,
+        clientOrderId: String,
+        sinceMs: Long
+    ): TradeFillSummary? {
+        val net = resultsByCid[clientOrderId] ?: return null
+        val key = "$symbol:${side.id}"
+        if (key in positionsMap) return null
+        val fee = totalFeeByCid[clientOrderId] ?: BigDecimal.ZERO
+        val exitPx = exitPriceByCid[clientOrderId] ?: priceProvider(symbol)
+        return TradeFillSummary(netPnl = net, totalFee = fee, exitPrice = exitPx)
+    }
+}

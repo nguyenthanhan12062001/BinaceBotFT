@@ -1,0 +1,410 @@
+package com.nexo.binance.core.data.network
+
+import com.nexo.binance.core.engine.ExchangeClient
+import com.nexo.binance.core.engine.ExchangeException
+import com.nexo.binance.core.engine.HedgeModeParams
+import com.nexo.binance.core.engine.TradeFillSummary
+import com.nexo.binance.core.model.BotMode
+import com.nexo.binance.core.model.Candle
+import com.nexo.binance.core.model.ExchangeFilter
+import com.nexo.binance.core.model.PositionSide
+import com.nexo.binance.core.model.ProtectionOrder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.math.BigDecimal
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+data class BinanceTimeSync(
+    val offsetMs: Long,
+    val latencyMs: Long
+)
+
+/**
+ * Direct Binance USD-M Futures REST client supporting Live & Testnet,
+ * Hedge Mode, Algo Conditional Orders, server time sync (-1021 protection),
+ * and safe 429/418 backoff (never auto-retrying ambiguous market entries).
+ */
+class BinanceFuturesClient(
+    private val mode: BotMode,
+    private val apiKey: String = "",
+    private val apiSecret: String = "",
+    private val symbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
+    private val leverage: Int = 2,
+    private val httpClient: OkHttpClient = defaultClient()
+) : ExchangeClient {
+
+    private val baseUrl: String = when (mode) {
+        BotMode.TESTNET -> "https://testnet.binancefuture.com"
+        BotMode.LIVE, BotMode.PAPER -> "https://fapi.binance.com"
+    }
+
+    @Volatile private var timeOffsetMs: Long = 0L
+    @Volatile var lastLatencyMs: Long = 0L
+        private set
+
+    fun currentOffsetMs(): Long = timeOffsetMs
+
+    suspend fun syncServerTime(): BinanceTimeSync = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val body = executePublic("/fapi/v1/time", emptyMap())
+        val end = System.currentTimeMillis()
+        val serverTime = JSONObject(body).getLong("serverTime")
+        val latency = (end - start).coerceAtLeast(1L)
+        val offset = serverTime - ((start + end) / 2L)
+        timeOffsetMs = offset
+        lastLatencyMs = latency
+        BinanceTimeSync(offsetMs = offset, latencyMs = latency)
+    }
+
+    suspend fun fetchExchangeFilters(targetSymbols: List<String>): Map<String, ExchangeFilter> =
+        withContext(Dispatchers.IO) {
+            val root = JSONObject(executePublic("/fapi/v1/exchangeInfo", emptyMap()))
+            val arr = root.getJSONArray("symbols")
+            val wanted = targetSymbols.toSet()
+            val out = mutableMapOf<String, ExchangeFilter>()
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                val sym = item.getString("symbol")
+                if (sym !in wanted) continue
+                val filters = item.getJSONArray("filters")
+                var lot: JSONObject? = null
+                var marketLot: JSONObject? = null
+                var priceFilter: JSONObject? = null
+                var minNotional: JSONObject? = null
+                for (j in 0 until filters.length()) {
+                    val f = filters.getJSONObject(j)
+                    when (f.getString("filterType")) {
+                        "LOT_SIZE" -> lot = f
+                        "MARKET_LOT_SIZE" -> marketLot = f
+                        "PRICE_FILTER" -> priceFilter = f
+                        "MIN_NOTIONAL" -> minNotional = f
+                    }
+                }
+                val activeLot = marketLot ?: lot ?: continue
+                val pf = priceFilter ?: continue
+                out[sym] = ExchangeFilter(
+                    symbol = sym,
+                    stepSize = BigDecimal(activeLot.getString("stepSize")),
+                    minQty = BigDecimal(activeLot.getString("minQty")),
+                    maxQty = BigDecimal(activeLot.getString("maxQty")),
+                    tickSize = BigDecimal(pf.getString("tickSize")),
+                    minNotional = BigDecimal(minNotional?.optString("notional", "0") ?: "0")
+                )
+            }
+            out
+        }
+
+    suspend fun fetchKlines(
+        symbol: String,
+        interval: String,
+        limit: Int = 180,
+        startTimeMs: Long? = null,
+        endTimeMs: Long? = null,
+        dropForming: Boolean = true
+    ): List<Candle> = withContext(Dispatchers.IO) {
+        val params = linkedMapOf(
+            "symbol" to symbol,
+            "interval" to interval,
+            "limit" to limit.toString()
+        )
+        startTimeMs?.let { params["startTime"] = it.toString() }
+        endTimeMs?.let { params["endTime"] = it.toString() }
+        val raw = executePublic("/fapi/v1/klines", params)
+        val arr = JSONArray(raw)
+        val parsed = ArrayList<Candle>(arr.length())
+        for (i in 0 until arr.length()) {
+            val row = arr.getJSONArray(i)
+            parsed += Candle(
+                openTimeMs = row.getLong(0),
+                open = row.getString(1).toDouble(),
+                high = row.getString(2).toDouble(),
+                low = row.getString(3).toDouble(),
+                close = row.getString(4).toDouble(),
+                volume = row.getString(5).toDouble(),
+                closeTimeMs = row.getLong(6)
+            )
+        }
+        if (dropForming && parsed.size > 1) parsed.dropLast(1) else parsed
+    }
+
+    suspend fun testConnection(): Result<String> = runCatching {
+        val sync = syncServerTime()
+        if (mode == BotMode.PAPER || apiKey.isBlank() || apiSecret.isBlank()) {
+            "Public OK • ${sync.latencyMs}ms • offset ${sync.offsetMs}ms"
+        } else {
+            val eq = equityBalance()
+            "Signed OK • Equity ${eq.setScale(2, java.math.RoundingMode.HALF_UP)} USDT • ${sync.latencyMs}ms"
+        }
+    }
+
+    override suspend fun setup() {
+        syncServerTime()
+        val modeJson = JSONObject(executeSigned("GET", "/fapi/v1/positionSide/dual", emptyMap()))
+        if (!modeJson.optBoolean("dualSidePosition", false)) {
+            executeSigned("POST", "/fapi/v1/positionSide/dual", mapOf("dualSidePosition" to "true"))
+        }
+        val busy = positions().keys.map { it.first }.toSet()
+        for (sym in symbols) {
+            if (sym in busy) continue
+            executeSigned("POST", "/fapi/v1/leverage", mapOf("symbol" to sym, "leverage" to leverage.toString()))
+            try {
+                executeSigned("POST", "/fapi/v1/marginType", mapOf("symbol" to sym, "marginType" to "ISOLATED"))
+            } catch (exc: ExchangeException.Rejected) {
+                if (exc.code != -4046) throw exc
+            }
+        }
+    }
+
+    override suspend fun price(symbol: String): BigDecimal = withContext(Dispatchers.IO) {
+        val raw = executePublic("/fapi/v1/ticker/price", mapOf("symbol" to symbol))
+        BigDecimal(JSONObject(raw).getString("price"))
+    }
+
+    override suspend fun equityBalance(): BigDecimal {
+        val raw = executeSigned("GET", "/fapi/v2/account", emptyMap())
+        val obj = JSONObject(raw)
+        if (!obj.has("totalMarginBalance") || obj.isNull("totalMarginBalance")) {
+            throw IllegalStateException("Binance response missing totalMarginBalance")
+        }
+        val equity = BigDecimal(obj.getString("totalMarginBalance"))
+        if (equity <= BigDecimal.ZERO) {
+            throw IllegalStateException("Invalid account equity: $equity")
+        }
+        return equity
+    }
+
+    override suspend fun positions(): Map<Pair<String, PositionSide>, Pair<BigDecimal, BigDecimal>> {
+        val raw = executeSigned("GET", "/fapi/v2/positionRisk", emptyMap())
+        val arr = JSONArray(raw)
+        val out = mutableMapOf<Pair<String, PositionSide>, Pair<BigDecimal, BigDecimal>>()
+        val wanted = symbols.toSet()
+        for (i in 0 until arr.length()) {
+            val p = arr.getJSONObject(i)
+            val sym = p.getString("symbol")
+            if (sym !in wanted) continue
+            val amt = BigDecimal(p.getString("positionAmt")).abs()
+            if (amt > BigDecimal.ZERO) {
+                val side = PositionSide.valueOf(p.getString("positionSide"))
+                val entry = BigDecimal(p.getString("entryPrice"))
+                out[sym to side] = amt to entry
+            }
+        }
+        return out
+    }
+
+    override suspend fun market(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        clientOrderId: String,
+        close: Boolean
+    ) {
+        val params = if (close) {
+            HedgeModeParams.reduceParams(symbol, side, qty, clientOrderId)
+        } else {
+            HedgeModeParams.entryParams(symbol, side, qty, clientOrderId)
+        }
+        executeSigned("POST", "/fapi/v1/order", params, allowRateRetry = false)
+    }
+
+    override suspend fun orderStatus(symbol: String, clientOrderId: String): String? = try {
+        val raw = executeSigned(
+            "GET",
+            "/fapi/v1/order",
+            mapOf("symbol" to symbol, "origClientOrderId" to clientOrderId)
+        )
+        JSONObject(raw).getString("status")
+    } catch (exc: ExchangeException.Rejected) {
+        if (exc.code == -2013) null else throw exc
+    }
+
+    override suspend fun protections(symbol: String, side: PositionSide): List<ProtectionOrder> {
+        val raw = executeSigned("GET", "/fapi/v1/openAlgoOrders", mapOf("symbol" to symbol))
+        val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else {
+            JSONObject(raw).optJSONArray("orders") ?: JSONArray()
+        }
+        val out = mutableListOf<ProtectionOrder>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val cid = o.optString("clientAlgoId", "")
+            if (o.optString("positionSide") == side.id && cid.startsWith(PREFIX)) {
+                out += ProtectionOrder(
+                    id = o.get("algoId").toString(),
+                    symbol = symbol,
+                    side = side,
+                    type = o.optString("orderType").ifEmpty { o.optString("type") },
+                    triggerPrice = BigDecimal(o.getString("triggerPrice")),
+                    clientAlgoId = cid,
+                    createdAtMs = o.optLong("createTime", 0L)
+                )
+            }
+        }
+        return out
+    }
+
+    override suspend fun protect(
+        symbol: String,
+        side: PositionSide,
+        orderType: String,
+        triggerPrice: BigDecimal,
+        clientAlgoId: String
+    ) {
+        val params = HedgeModeParams.protectionParams(symbol, side, orderType, triggerPrice, clientAlgoId)
+        executeSigned("POST", "/fapi/v1/algoOrder", params)
+    }
+
+    override suspend fun cancelProtection(symbol: String, orderId: String) {
+        executeSigned("DELETE", "/fapi/v1/algoOrder", mapOf("symbol" to symbol, "algoId" to orderId))
+    }
+
+    override suspend fun cancelOrder(symbol: String, clientOrderId: String) {
+        executeSigned(
+            "DELETE",
+            "/fapi/v1/order",
+            mapOf("symbol" to symbol, "origClientOrderId" to clientOrderId)
+        )
+    }
+
+    override suspend fun tradeResult(
+        symbol: String,
+        side: PositionSide,
+        clientOrderId: String,
+        sinceMs: Long
+    ): TradeFillSummary? {
+        val raw = executeSigned(
+            "GET",
+            "/fapi/v1/userTrades",
+            mapOf("symbol" to symbol, "startTime" to (sinceMs - 5_000L).toString())
+        )
+        val arr = JSONArray(raw)
+        val closeSide = if (side == PositionSide.LONG) "SELL" else "BUY"
+        var sawClose = false
+        var net = BigDecimal.ZERO
+        var feeTotal = BigDecimal.ZERO
+        var exitPx = BigDecimal.ZERO
+        for (i in 0 until arr.length()) {
+            val t = arr.getJSONObject(i)
+            if (t.optString("positionSide") != side.id) continue
+            if (t.optString("side") == closeSide) {
+                sawClose = true
+                exitPx = BigDecimal(t.optString("price", "0"))
+            }
+            var fee = BigDecimal(t.optString("commission", "0"))
+            if (t.optString("commissionAsset") == "BNB") {
+                fee *= runCatching { price("BNBUSDT") }.getOrDefault(BigDecimal.ZERO)
+            }
+            feeTotal += fee
+            net += BigDecimal(t.optString("realizedPnl", "0")) - fee
+        }
+        return if (sawClose) TradeFillSummary(net, feeTotal, exitPx) else null
+    }
+
+    private suspend fun executePublic(path: String, params: Map<String, String>): String =
+        withContext(Dispatchers.IO) {
+            val urlBuilder = (baseUrl + path).toHttpUrl().newBuilder()
+            params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
+            val req = Request.Builder().url(urlBuilder.build()).get().build()
+            executeWithBackoff(req, allowRetry = true)
+        }
+
+    private suspend fun executeSigned(
+        method: String,
+        path: String,
+        params: Map<String, String>,
+        allowRateRetry: Boolean = true
+    ): String = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank() || apiSecret.isBlank()) {
+            throw ExchangeException.Rejected("Missing Binance API key/secret")
+        }
+        val queryMap = LinkedHashMap<String, String>(params)
+        queryMap["recvWindow"] = "5000"
+        queryMap["timestamp"] = (System.currentTimeMillis() + timeOffsetMs).toString()
+
+        val queryString = queryMap.entries.joinToString("&") { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }
+        val signature = hmacSha256(queryString, apiSecret)
+        val fullQuery = "$queryString&signature=$signature"
+        val url = "$baseUrl$path?$fullQuery"
+
+        val builder = Request.Builder()
+            .url(url)
+            .header("X-MBX-APIKEY", apiKey)
+        val req = when (method) {
+            "POST" -> builder.post("".toRequestBody("application/x-www-form-urlencoded".toMediaType())).build()
+            "DELETE" -> builder.delete().build()
+            else -> builder.get().build()
+        }
+        executeWithBackoff(req, allowRetry = allowRateRetry)
+    }
+
+    private suspend fun executeWithBackoff(req: Request, allowRetry: Boolean): String {
+        val maxAttempts = if (allowRetry) 3 else 1
+        var delayMs = 800L
+        var lastError: Throwable? = null
+        for (attempt in 1..maxAttempts) {
+            val t0 = System.currentTimeMillis()
+            try {
+                httpClient.newCall(req).execute().use { resp ->
+                    lastLatencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) return body
+
+                    if ((resp.code == 429 || resp.code == 418) && attempt < maxAttempts) {
+                        delay(delayMs)
+                        delayMs *= 2
+                        continue
+                    }
+
+                    val code = runCatching { JSONObject(body).optInt("code", 0) }.getOrDefault(0).takeIf { it != 0 }
+                    val msg = runCatching { JSONObject(body).optString("msg", body) }.getOrDefault(body)
+                    if (code != null && code in REJECT_CODES) {
+                        throw ExchangeException.Rejected("Binance [$code]: $msg", code = code)
+                    }
+                    if (resp.code in 400..499) {
+                        throw ExchangeException.Rejected("Binance HTTP ${resp.code}: $msg", code = code)
+                    }
+                    throw ExchangeException.Ambiguous("Binance HTTP ${resp.code}: $msg")
+                }
+            } catch (e: ExchangeException.Rejected) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt >= maxAttempts) throw ExchangeException.Ambiguous(e.message ?: "Network error", e)
+                delay(delayMs)
+                delayMs *= 2
+            }
+        }
+        throw ExchangeException.Ambiguous(lastError?.message ?: "Request failed", lastError)
+    }
+
+    private fun hmacSha256(data: String, secret: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        return mac.doFinal(data.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        private const val PREFIX = "FVB7"
+        private val REJECT_CODES = setOf(
+            -1013, -1102, -1106, -1111, -1116, -2013, -2019, -2022, -4003, -4046, -4061, -4164
+        )
+
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
+}

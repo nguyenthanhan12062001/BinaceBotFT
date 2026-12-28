@@ -1,0 +1,233 @@
+package com.nexo.binance.core.engine
+
+import com.nexo.binance.core.common.DecimalMath
+import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.ExchangeFilter
+import com.nexo.binance.core.model.ExitPlan
+import com.nexo.binance.core.model.PositionSide
+import java.math.BigDecimal
+import java.math.RoundingMode
+import kotlin.math.min
+import kotlin.math.pow
+
+class PortfolioRiskManager(
+    private val maxOpenRiskPct: BigDecimal?,
+    private val maxMarginPct: BigDecimal?,
+    private val maxSameSidePositions: Int = 2,
+    private val correlationPenalty: BigDecimal = BigDecimal("0.6")
+) {
+    fun riskMultiplier(sameSideCount: Int, adx: Double?): BigDecimal {
+        var mult = BigDecimal.ONE
+        if (adx != null && !adx.isNaN()) {
+            if (adx >= 28.0) mult = mult.multiply(BigDecimal("1.15"))
+            else if (adx < 18.0) mult = mult.multiply(BigDecimal("0.75"))
+        }
+        if (sameSideCount > 0) {
+            val penalty = correlationPenalty.toDouble().pow(sameSideCount.toDouble())
+            mult = mult.multiply(BigDecimal.valueOf(penalty))
+        }
+        return mult.coerceIn(BigDecimal("0.25"), BigDecimal("1.25"))
+    }
+
+    fun authorize(
+        equity: BigDecimal,
+        currentRisk: BigDecimal,
+        proposedRisk: BigDecimal,
+        currentMargin: BigDecimal,
+        proposedMargin: BigDecimal,
+        sameSideCount: Int
+    ): Pair<Boolean, String> {
+        if (equity <= BigDecimal.ZERO ||
+            currentRisk < BigDecimal.ZERO ||
+            proposedRisk < BigDecimal.ZERO ||
+            currentMargin < BigDecimal.ZERO ||
+            proposedMargin < BigDecimal.ZERO
+        ) return false to "invalid_portfolio_values"
+
+        if (maxOpenRiskPct == null) return false to "MAX_OPEN_RISK_PCT_not_configured"
+        if (maxMarginPct == null) return false to "MAX_PORTFOLIO_MARGIN_PCT_not_configured"
+        if (sameSideCount >= maxSameSidePositions) return false to "correlated_same_side_limit"
+        if (currentRisk + proposedRisk > equity * maxOpenRiskPct) return false to "portfolio_open_risk_limit"
+        if (currentMargin + proposedMargin > equity * maxMarginPct) return false to "portfolio_margin_limit"
+        return true to "OK"
+    }
+}
+
+class AdaptiveCooldown(
+    private val baseMinutes: Int,
+    private val maxMinutes: Int
+) {
+    fun durationMinutes(consecutiveLosses: Int): Int {
+        val losses = consecutiveLosses.coerceAtLeast(0)
+        val exp = (losses - 3).coerceAtLeast(0)
+        val mult = 1L shl min(exp, 16)
+        return min(baseMinutes.toLong() * mult, maxMinutes.toLong()).toInt()
+    }
+}
+
+object SizingUtils {
+    fun buildExitPlan(
+        atrPct: Double?,
+        slAtr: Double,
+        rr: Double,
+        config: BotConfig
+    ): ExitPlan? {
+        if (atrPct == null || atrPct.isNaN() || atrPct <= 0.0) return null
+        val sl = (atrPct * slAtr).coerceIn(config.minSlPct, config.maxSlPct)
+        val roundTripCost = 2.0 * (config.feeRate.toDouble() + config.slippageRate.toDouble())
+        val tp = sl * rr + (rr + 1.0) * roundTripCost
+        return ExitPlan(slPct = sl, tpPct = tp, breakevenMoved = false)
+    }
+
+    fun worthTrading(plan: ExitPlan?, config: BotConfig): Boolean {
+        if (plan == null || plan.slPct <= 0.0) return false
+        val cost = 2.0 * (config.feeRate.toDouble() + config.slippageRate.toDouble())
+        return (cost / plan.slPct) <= config.activeProfile.maxCostR
+    }
+
+    fun reachedBreakeven(side: PositionSide, entry: BigDecimal, price: BigDecimal, plan: ExitPlan): Boolean {
+        if (entry <= BigDecimal.ZERO) return false
+        val dir = if (side == PositionSide.LONG) 1.0 else -1.0
+        return (price.toDouble() / entry.toDouble() - 1.0) * dir >= plan.slPct
+    }
+
+    fun protectionLevels(
+        side: PositionSide,
+        entry: BigDecimal,
+        tickSize: BigDecimal,
+        plan: ExitPlan,
+        config: BotConfig
+    ): Pair<BigDecimal, BigDecimal> {
+        val sl = if (plan.breakevenMoved) {
+            DecimalMath.TWO.negate().multiply(config.feeRate + config.slippageRate)
+        } else {
+            BigDecimal.valueOf(plan.slPct)
+        }
+        val tp = BigDecimal.valueOf(plan.tpPct)
+        val d = if (side == PositionSide.LONG) BigDecimal.ONE else BigDecimal.ONE.negate()
+        val rawStop = entry.multiply(BigDecimal.ONE - sl.multiply(d))
+        val rawTarget = entry.multiply(BigDecimal.ONE + tp.multiply(d))
+        val stop = DecimalMath.roundStep(
+            rawStop,
+            tickSize,
+            if (side == PositionSide.LONG) RoundingMode.DOWN else RoundingMode.UP
+        )
+        val target = DecimalMath.roundStep(
+            rawTarget,
+            tickSize,
+            if (side == PositionSide.LONG) RoundingMode.UP else RoundingMode.DOWN
+        )
+        return stop to target
+    }
+
+    fun calcBaseQty(
+        price: BigDecimal,
+        filter: ExchangeFilter,
+        equity: BigDecimal,
+        slPct: Double,
+        config: BotConfig
+    ): Result<BigDecimal> {
+        val marginCap = BigDecimal("100").min(equity.multiply(config.maxMarginFraction))
+        if (marginCap <= BigDecimal.ZERO) {
+            return Result.failure(IllegalArgumentException("Insufficient equity for position"))
+        }
+        var notional = marginCap.multiply(BigDecimal.valueOf(config.leverage.toLong()))
+        if (slPct > 0.0) {
+            val cost = DecimalMath.TWO.multiply(config.feeRate + config.slippageRate)
+            val riskNotional = equity.multiply(config.riskPerTrade)
+                .divide(BigDecimal.valueOf(slPct) + cost, 10, RoundingMode.DOWN)
+            notional = notional.min(riskNotional)
+        }
+        val qty = DecimalMath.roundStep(notional.divide(price, 10, RoundingMode.DOWN), filter.stepSize, RoundingMode.DOWN)
+        val floorQty = filter.minQty.max(
+            DecimalMath.roundStep(
+                filter.minNotional.divide(price, 10, RoundingMode.UP),
+                filter.stepSize,
+                RoundingMode.UP
+            )
+        )
+        if (qty < floorQty) {
+            return Result.failure(IllegalArgumentException("Exchange min qty exceeds risk budget"))
+        }
+        if (qty > filter.maxQty) {
+            return Result.failure(IllegalArgumentException("Qty exceeds exchange max qty"))
+        }
+        return Result.success(qty)
+    }
+
+    fun resolveCandleExit(
+        side: PositionSide,
+        open: Double,
+        high: Double,
+        low: Double,
+        stop: Double,
+        target: Double
+    ): Pair<String, Double>? = if (side == PositionSide.LONG) {
+        when {
+            open <= stop -> "stop_loss" to open
+            low <= stop -> "stop_loss" to stop
+            high >= target -> "take_profit" to target
+            else -> null
+        }
+    } else {
+        when {
+            open >= stop -> "stop_loss" to open
+            high >= stop -> "stop_loss" to stop
+            low <= target -> "take_profit" to target
+            else -> null
+        }
+    }
+}
+
+object HedgeModeParams {
+    fun entryParams(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        clientOrderId: String
+    ): Map<String, String> = mapOf(
+        "symbol" to symbol,
+        "side" to if (side == PositionSide.LONG) "BUY" else "SELL",
+        "type" to "MARKET",
+        "quantity" to DecimalMath.formatQty(qty),
+        "positionSide" to side.id,
+        "newClientOrderId" to clientOrderId
+    )
+
+    fun reduceParams(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        clientOrderId: String
+    ): Map<String, String> = mapOf(
+        "symbol" to symbol,
+        "side" to if (side == PositionSide.LONG) "SELL" else "BUY",
+        "type" to "MARKET",
+        "quantity" to DecimalMath.formatQty(qty),
+        "positionSide" to side.id,
+        "newClientOrderId" to clientOrderId
+    )
+
+    fun protectionParams(
+        symbol: String,
+        side: PositionSide,
+        orderType: String,
+        triggerPrice: BigDecimal,
+        clientAlgoId: String
+    ): Map<String, String> {
+        require(orderType == "STOP_MARKET" || orderType == "TAKE_PROFIT_MARKET") {
+            "Unsupported protection order type: $orderType"
+        }
+        return mapOf(
+            "algoType" to "CONDITIONAL",
+            "symbol" to symbol,
+            "side" to if (side == PositionSide.LONG) "SELL" else "BUY",
+            "type" to orderType,
+            "triggerPrice" to DecimalMath.formatQty(triggerPrice),
+            "closePosition" to "true",
+            "workingType" to "MARK_PRICE",
+            "positionSide" to side.id,
+            "clientAlgoId" to clientAlgoId
+        )
+    }
+}

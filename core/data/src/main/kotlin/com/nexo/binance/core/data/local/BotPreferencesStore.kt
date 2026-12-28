@@ -1,0 +1,119 @@
+package com.nexo.binance.core.data.local
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.nexo.binance.core.model.AppLanguage
+import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotMode
+import com.nexo.binance.core.model.StrategyId
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import java.math.BigDecimal
+
+private val Context.botPrefsDataStore by preferencesDataStore(name = "botft_preferences")
+
+class BotPreferencesStore(private val context: Context) {
+
+    val languageFlow: Flow<AppLanguage> = context.botPrefsDataStore.data.map { prefs ->
+        AppLanguage.fromCode(prefs[KEY_LANGUAGE] ?: AppLanguage.SYSTEM.code)
+    }
+
+    val onboardingCompletedFlow: Flow<Boolean> = context.botPrefsDataStore.data.map { prefs ->
+        prefs[KEY_ONBOARDING_DONE] ?: false
+    }
+
+    val configFlow: Flow<BotConfig> = context.botPrefsDataStore.data.map { prefs ->
+        val rawSymbols = prefs[KEY_SYMBOLS] ?: "BTCUSDT,ETHUSDT"
+        val symbols = rawSymbols.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+            .ifEmpty { listOf("BTCUSDT", "ETHUSDT") }
+        val rawStrats = prefs[KEY_STRATEGIES] ?: "trend,momentum"
+        val strategies = rawStrats.split(",").mapNotNull { id ->
+            StrategyId.entries.firstOrNull { it.id == id.trim().lowercase() }
+        }.toSet().ifEmpty { setOf(StrategyId.TREND, StrategyId.MOMENTUM) }
+
+        val maxOpenRisk = prefs[KEY_MAX_OPEN_RISK]?.takeIf { it.isNotBlank() }?.let { runCatching { BigDecimal(it) }.getOrNull() }
+            ?: BigDecimal("0.005")
+        val maxMargin = prefs[KEY_MAX_MARGIN]?.takeIf { it.isNotBlank() }?.let { runCatching { BigDecimal(it) }.getOrNull() }
+            ?: BigDecimal("0.20")
+
+        BotConfig(
+            mode = BotMode.fromId(prefs[KEY_MODE] ?: BotMode.PAPER.id),
+            symbols = symbols,
+            signalInterval = prefs[KEY_INTERVAL] ?: "5m",
+            activeStrategies = strategies,
+            leverage = prefs[KEY_LEVERAGE] ?: 2,
+            breakevenEnabled = prefs[KEY_BREAKEVEN] ?: true,
+            paperWickSimulation = prefs[KEY_PAPER_WICK] ?: true,
+            maxOpenRiskPct = if (prefs[KEY_MAX_OPEN_RISK_UNSET] == true) null else maxOpenRisk,
+            maxPortfolioMarginPct = if (prefs[KEY_MAX_MARGIN_UNSET] == true) null else maxMargin,
+            riskPerTrade = prefs[KEY_RISK_PER_TRADE]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.001"),
+            maxDailyLossPct = prefs[KEY_DAILY_LOSS]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.01"),
+            maxDrawdownPct = prefs[KEY_MAX_DD]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.06"),
+            maxConsecutiveLosses = prefs[KEY_MAX_LOSSES] ?: 3,
+            paperBalance = prefs[KEY_PAPER_BALANCE]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("2000"),
+            biometricLockEnabled = prefs[KEY_BIOMETRIC] ?: false,
+            liveConfirmed = prefs[KEY_LIVE_CONFIRMED] ?: false
+        )
+    }
+
+    suspend fun getConfig(): BotConfig = configFlow.first()
+
+    suspend fun setLanguage(language: AppLanguage) {
+        context.botPrefsDataStore.edit { it[KEY_LANGUAGE] = language.code }
+    }
+
+    suspend fun setOnboardingDone(done: Boolean) {
+        context.botPrefsDataStore.edit { it[KEY_ONBOARDING_DONE] = done }
+    }
+
+    suspend fun saveConfig(config: BotConfig) {
+        context.botPrefsDataStore.edit { p ->
+            p[KEY_MODE] = config.mode.id
+            p[KEY_SYMBOLS] = config.symbols.joinToString(",")
+            p[KEY_INTERVAL] = config.signalInterval
+            p[KEY_STRATEGIES] = config.activeStrategies.joinToString(",") { it.id }
+            p[KEY_LEVERAGE] = config.leverage
+            p[KEY_BREAKEVEN] = config.breakevenEnabled
+            p[KEY_PAPER_WICK] = config.paperWickSimulation
+            p[KEY_MAX_OPEN_RISK_UNSET] = config.maxOpenRiskPct == null
+            p[KEY_MAX_OPEN_RISK] = config.maxOpenRiskPct?.toPlainString().orEmpty()
+            p[KEY_MAX_MARGIN_UNSET] = config.maxPortfolioMarginPct == null
+            p[KEY_MAX_MARGIN] = config.maxPortfolioMarginPct?.toPlainString().orEmpty()
+            p[KEY_RISK_PER_TRADE] = config.riskPerTrade.toPlainString()
+            p[KEY_DAILY_LOSS] = config.maxDailyLossPct.toPlainString()
+            p[KEY_MAX_DD] = config.maxDrawdownPct.toPlainString()
+            p[KEY_MAX_LOSSES] = config.maxConsecutiveLosses
+            p[KEY_PAPER_BALANCE] = config.paperBalance.toPlainString()
+            p[KEY_BIOMETRIC] = config.biometricLockEnabled
+            p[KEY_LIVE_CONFIRMED] = config.liveConfirmed
+        }
+    }
+
+    companion object {
+        private val KEY_LANGUAGE = stringPreferencesKey("app_language")
+        private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+        private val KEY_MODE = stringPreferencesKey("bot_mode")
+        private val KEY_SYMBOLS = stringPreferencesKey("bot_symbols")
+        private val KEY_INTERVAL = stringPreferencesKey("signal_interval")
+        private val KEY_STRATEGIES = stringPreferencesKey("active_strategies")
+        private val KEY_LEVERAGE = intPreferencesKey("leverage")
+        private val KEY_BREAKEVEN = booleanPreferencesKey("breakeven")
+        private val KEY_PAPER_WICK = booleanPreferencesKey("paper_wick_sim")
+        private val KEY_MAX_OPEN_RISK = stringPreferencesKey("max_open_risk_pct")
+        private val KEY_MAX_OPEN_RISK_UNSET = booleanPreferencesKey("max_open_risk_unset")
+        private val KEY_MAX_MARGIN = stringPreferencesKey("max_portfolio_margin_pct")
+        private val KEY_MAX_MARGIN_UNSET = booleanPreferencesKey("max_margin_unset")
+        private val KEY_RISK_PER_TRADE = stringPreferencesKey("risk_per_trade")
+        private val KEY_DAILY_LOSS = stringPreferencesKey("max_daily_loss_pct")
+        private val KEY_MAX_DD = stringPreferencesKey("max_drawdown_pct")
+        private val KEY_MAX_LOSSES = intPreferencesKey("max_consecutive_losses")
+        private val KEY_PAPER_BALANCE = stringPreferencesKey("paper_balance")
+        private val KEY_BIOMETRIC = booleanPreferencesKey("biometric_lock")
+        private val KEY_LIVE_CONFIRMED = booleanPreferencesKey("live_confirmed")
+    }
+}

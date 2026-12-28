@@ -9,11 +9,11 @@ plugins {
 }
 
 android {
-  namespace = "com.example"
+  namespace = "com.nexo.binance"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.example"
+    applicationId = "com.nexo.binance"
     minSdk = 24
     targetSdk = 37
     versionCode = 1
@@ -83,6 +83,29 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
+  implementation(project(":core:model"))
+  implementation(project(":core:common"))
+  implementation(project(":core:engine"))
+  implementation(project(":core:data"))
+  implementation(project(":core:designsystem"))
+
+  implementation(project(":feature:onboarding:api"))
+  implementation(project(":feature:onboarding:impl"))
+  implementation(project(":feature:dashboard:api"))
+  implementation(project(":feature:dashboard:impl"))
+  implementation(project(":feature:chart:api"))
+  implementation(project(":feature:chart:impl"))
+  implementation(project(":feature:positions:api"))
+  implementation(project(":feature:positions:impl"))
+  implementation(project(":feature:history:api"))
+  implementation(project(":feature:history:impl"))
+  implementation(project(":feature:backtest:api"))
+  implementation(project(":feature:backtest:impl"))
+  implementation(project(":feature:logs:api"))
+  implementation(project(":feature:logs:impl"))
+  implementation(project(":feature:settings:api"))
+  implementation(project(":feature:settings:impl"))
+
   implementation(platform(libs.androidx.compose.bom))
   implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
@@ -98,11 +121,11 @@ dependencies {
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
-  // implementation(libs.androidx.datastore.preferences)
+  implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
-  // implementation(libs.androidx.navigation.compose)
+  implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   // implementation(libs.coil.compose)
