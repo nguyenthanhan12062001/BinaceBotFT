@@ -234,6 +234,7 @@ data class BotStrings(
     val presetOvernight: String,
     val presetDanger: String,
     val presetScalpHighWr: String,
+    val presetHyperScalp: String,
     val presetSmallCapital: String,
     val presetAntiCrowd: String,
     val presetSmartMoney: String,

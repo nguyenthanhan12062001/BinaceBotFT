@@ -61,6 +61,8 @@ class BotPreferencesStore(private val context: Context) {
             maxDailyLossPct = prefs[KEY_DAILY_LOSS]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.01"),
             maxWeeklyLossPct = prefs[KEY_WEEKLY_LOSS]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.03"),
             maxDrawdownPct = prefs[KEY_MAX_DD]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.06"),
+            maxDailyTradesOverride = prefs[KEY_MAX_DAILY_TRADES_OVERRIDE]?.takeIf { it > 0 },
+            cooldownMinutesOverride = prefs[KEY_COOLDOWN_MINUTES_OVERRIDE]?.takeIf { it > 0 },
             maxConsecutiveLosses = prefs[KEY_MAX_LOSSES] ?: 3,
             paperBalance = prefs[KEY_PAPER_BALANCE]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("2000"),
             entryOrderType = EntryOrderType.fromId(prefs[KEY_ENTRY_ORDER_TYPE] ?: EntryOrderType.LIMIT_MAKER.id),
@@ -285,6 +287,10 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_AI_FAIL_OPEN] = config.aiFailOpenOnError
             p[KEY_BASIC_SETTINGS_MODE] = config.basicSettingsMode
             p[KEY_SCENARIO_PRESET] = config.activeScenarioPreset?.id.orEmpty()
+            val dtOvr = config.maxDailyTradesOverride
+            if (dtOvr != null && dtOvr > 0) p[KEY_MAX_DAILY_TRADES_OVERRIDE] = dtOvr else p.remove(KEY_MAX_DAILY_TRADES_OVERRIDE)
+            val cdOvr = config.cooldownMinutesOverride
+            if (cdOvr != null && cdOvr > 0) p[KEY_COOLDOWN_MINUTES_OVERRIDE] = cdOvr else p.remove(KEY_COOLDOWN_MINUTES_OVERRIDE)
         }
     }
 
@@ -389,6 +395,8 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_MIN_LIQ_BUFFER = stringPreferencesKey("min_liq_buffer_ratio")
         private val KEY_BASIC_SETTINGS_MODE = booleanPreferencesKey("basic_settings_mode")
         private val KEY_SCENARIO_PRESET = stringPreferencesKey("active_scenario_preset")
+        private val KEY_MAX_DAILY_TRADES_OVERRIDE = intPreferencesKey("max_daily_trades_override")
+        private val KEY_COOLDOWN_MINUTES_OVERRIDE = intPreferencesKey("cooldown_minutes_override")
         private val KEY_AI_FAIL_OPEN = booleanPreferencesKey("ai_fail_open_on_error")
         private val KEY_AI_SCORECARD_JSON = stringPreferencesKey("ai_scorecard_json")
     }

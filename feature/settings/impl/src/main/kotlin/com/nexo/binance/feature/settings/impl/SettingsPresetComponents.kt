@@ -74,6 +74,22 @@ internal data class SettingsPresetMeta(
 internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
     val vi = s.isVi
     return listOf(
+        // Featured Hyper-Scalp (all 3 modes: Paper / Demo / Live)
+        SettingsPresetMeta(
+            preset = BotScenarioPreset.HYPER_SCALP,
+            group = PresetGroup.VOLATILE_LAB,
+            title = s.presetHyperScalp,
+            description = if (vi) "1m Market, 120 lệnh/ngày, cooldown 3p, chạy cả Paper/Demo/Live."
+            else "1m Market, 120 trades/day, 3m cooldown, ready for Paper/Demo/Live.",
+            timeframeChip = "1m→5m",
+            icon = Icons.Filled.Bolt,
+            accent = BotColors.Warning,
+            badge = "3 Modes",
+            testTagSuffix = "hyper_scalp",
+            frequencyScore = 5,
+            riskScore = 4,
+            sidewayFitScore = 5
+        ),
         // Safe & Small Capital
         SettingsPresetMeta(
             preset = BotScenarioPreset.SMALL_CAPITAL,
@@ -210,6 +226,7 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
 }
 
 internal fun basicModePresetOrder(): Set<BotScenarioPreset> = setOf(
+    BotScenarioPreset.HYPER_SCALP,
     BotScenarioPreset.SMALL_CAPITAL,
     BotScenarioPreset.CONSERVATIVE,
     BotScenarioPreset.ACTIVE_OVERNIGHT,

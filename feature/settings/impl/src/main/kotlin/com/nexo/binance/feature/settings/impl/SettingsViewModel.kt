@@ -203,6 +203,7 @@ class SettingsViewModel(
                 BotScenarioPreset.GROWTH_RUNNER -> "Tăng trưởng (Runner)"
                 BotScenarioPreset.DANGER_HUNTER -> "Biến động mạnh (Danger)"
                 BotScenarioPreset.SCALP_HIGH_WR -> "Lướt sóng 1m WR"
+                BotScenarioPreset.HYPER_SCALP -> "Siêu lướt sóng (Hyper Scalp)"
                 BotScenarioPreset.SMALL_CAPITAL -> "Vốn nhỏ (Small Capital)"
                 BotScenarioPreset.ANTI_CROWD -> "Chống bắt bài (Anti-Crowd)"
                 BotScenarioPreset.SMART_MONEY -> "Theo dòng tiền lớn (Smart Money)"

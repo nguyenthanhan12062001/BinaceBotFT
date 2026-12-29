@@ -59,6 +59,7 @@ enum class BotScenarioPreset(val id: String) {
     GROWTH_RUNNER("growth_runner"),
     DANGER_HUNTER("danger_hunter"),
     SCALP_HIGH_WR("scalp_high_wr"),
+    HYPER_SCALP("hyper_scalp"),
     SMALL_CAPITAL("small_capital"),
     ANTI_CROWD("anti_crowd"),
     SMART_MONEY("smart_money"),

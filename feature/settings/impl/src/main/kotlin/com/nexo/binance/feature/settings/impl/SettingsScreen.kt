@@ -368,6 +368,8 @@ private fun buildPresetDiffSummary(
         if (oldVal != newVal) lines += "• $label: $oldVal → $newVal"
     }
     addIfDiff(if (isVi) "Khung giờ" else "Interval", cur.signalInterval, next.signalInterval)
+    addIfDiff(if (isVi) "Trần lệnh/ngày" else "Max trades/day", cur.maxDailyTrades.toString(), next.maxDailyTrades.toString())
+    addIfDiff(if (isVi) "Cooldown (phút)" else "Cooldown (min)", cur.cooldownMinutes.toString(), next.cooldownMinutes.toString())
     addIfDiff(if (isVi) "Rủi ro/lệnh" else "Risk/trade", pct(cur.riskPerTrade), pct(next.riskPerTrade))
     addIfDiff(if (isVi) "Max open risk" else "Max open risk", cur.maxOpenRiskPct?.let(::pct) ?: "auto", next.maxOpenRiskPct?.let(::pct) ?: "auto")
     addIfDiff(if (isVi) "Đòn bẩy" else "Leverage", "${cur.leverage}x", "${next.leverage}x")
