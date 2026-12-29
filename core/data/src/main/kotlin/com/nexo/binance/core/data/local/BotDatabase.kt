@@ -46,7 +46,8 @@ data class ClosedTradeEntity(
     val tpPct: Double = 0.0,
     val feeTier: String = "TAKER",
     val mfePct: Double = 0.0,
-    val maePct: Double = 0.0
+    val maePct: Double = 0.0,
+    val regime: String = ""
 )
 
 @Entity(tableName = "bot_logs")
@@ -219,7 +220,7 @@ interface AiMemoryDao {
         CachedNewsEntity::class,
         AiMemoryEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class BotDatabase : RoomDatabase() {
@@ -256,13 +257,19 @@ abstract class BotDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `closed_trades` ADD COLUMN `regime` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun get(context: Context): BotDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     BotDatabase::class.java,
                     "botft_local.db"
-                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration(true)
                     .build().also { instance = it }
             }
@@ -293,7 +300,8 @@ class LocalBotStore(private val db: BotDatabase) {
                     tpPct = e.tpPct,
                     feeTier = e.feeTier,
                     mfePct = e.mfePct,
-                    maePct = e.maePct
+                    maePct = e.maePct,
+                    regime = e.regime
                 )
             }
         }
@@ -307,7 +315,7 @@ class LocalBotStore(private val db: BotDatabase) {
                 exitPrice = e.exitPrice, netPnl = e.netPnl, feeUsdt = e.feeUsdt,
                 openTimeMs = e.openTimeMs, closeTimeMs = e.closeTimeMs, exitReason = e.exitReason,
                 signalInterval = e.signalInterval, slPct = e.slPct, tpPct = e.tpPct, feeTier = e.feeTier,
-                mfePct = e.mfePct, maePct = e.maePct
+                mfePct = e.mfePct, maePct = e.maePct, regime = e.regime
             )
         }
 
@@ -333,7 +341,8 @@ class LocalBotStore(private val db: BotDatabase) {
                 tpPct = record.tpPct,
                 feeTier = record.feeTier,
                 mfePct = record.mfePct,
-                maePct = record.maePct
+                maePct = record.maePct,
+                regime = record.regime
             )
         )
     }

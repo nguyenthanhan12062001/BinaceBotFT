@@ -71,8 +71,32 @@ internal object RuntimeLoopHelper {
         val rtFeePct = com.nexo.binance.core.engine.SizingUtils.effectiveRoundTripCost(liveCfg, strat).toDouble()
         val estRiskUsdt = (liveCfg.paperBalance.toDouble() * liveCfg.riskPerTrade.toDouble()).coerceAtLeast(1.0)
         val aiAllowed = isAiAllowed(liveCfg, ai.breakerStatus().tripped)
-        if (aiAllowed && control != null && control.overlayPrefs.value.asyncBiasEnabled && liveCfg.activeProfile.intervalMinutes < 15) {
-            control.biasCache.readInstantDecision(sym, side, fallbackRiskScaleOnStale = 0.5)?.let { cached ->
+        val btcTrend = marketFeed.trendSnapshotFor("BTCUSDT")
+        val adaptive = if (sigFrame.size >= 30) {
+            com.nexo.binance.core.engine.AdaptiveRegimeDetector.detect(sigFrame, btcTrend.lastOrNull(), liveCfg)
+        } else null
+        val regime = adaptive?.let { com.nexo.binance.core.engine.AdaptiveRegimeDetector.toMarketRegime(it) }
+            ?: lastAc?.let {
+                com.nexo.binance.core.engine.RegimeRouter.detectRegime(it, btcTrend.lastOrNull(), liveCfg, symbol = sym)
+            }
+            ?: com.nexo.binance.core.engine.MarketRegime.SIDEWAY
+        val regimeW = com.nexo.binance.core.engine.RegimeRouter.resolveVoteWeight(strat, regime, adaptive, liveCfg)
+        val isQuiet = adaptive == com.nexo.binance.core.engine.AdaptiveRegime.QUIET_RANGE ||
+            adaptive == com.nexo.binance.core.engine.AdaptiveRegime.SQUEEZE_COIL ||
+            regime == com.nexo.binance.core.engine.MarketRegime.SIDEWAY
+        val conviction = if (realPlan != null && sigFrame.size >= 12) {
+            com.nexo.binance.core.engine.ConvictionScorer.evaluate(
+                side = side, strategy = strat, regimeWeight = regimeW,
+                isQuietRegime = isQuiet,
+                consensusCount = 1, signalFrame = sigFrame, plan = realPlan,
+                btcTrend = btcTrend, flow = flow, cfg = liveCfg
+            )
+        } else null
+        val forceAiTiebreak = conviction?.needsAiTiebreak == true
+        if (aiAllowed && control != null && control.overlayPrefs.value.asyncBiasEnabled &&
+            liveCfg.activeProfile.intervalMinutes < 15 && !forceAiTiebreak
+        ) {
+            control.biasCache.readInstantDecision(sym, side, fallbackRiskScaleOnStale = 0.65)?.let { cached ->
                 control.scorecard.recordEvaluated(cached.allow)
                 if (!cached.allow) control.scorecard.recordBlocked(sym, side, strat, markPx, slPct, tpPct, estRiskUsdt, rtFeePct)
                 return cached

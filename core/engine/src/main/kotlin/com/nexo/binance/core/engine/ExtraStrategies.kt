@@ -47,8 +47,9 @@ class SqueezeBreakoutStrategy : TradingStrategy {
 
         val atrPct = cur.atrPct
         val scale = profile.atrScale
+        val deepCoil = minPriorW <= avgPriorW * 0.80
         if (config.strictEntryFiltersEnabled && atrPct != null &&
-            (atrPct < config.minAtrPctBase * scale * 0.85 || atrPct > config.maxAtrPctBase * scale * 1.25)
+            ((!deepCoil && atrPct < config.minAtrPctBase * scale * 0.85) || atrPct > config.maxAtrPctBase * scale * 1.25)
         ) return null
 
         val (trendSide, slopeOk) = hasAlignedSlope(trend)

@@ -1,5 +1,6 @@
 package com.nexo.binance.feature.dashboard.api
 
+import com.nexo.binance.core.model.AdaptiveRegime
 import com.nexo.binance.core.model.AiNewsGateStatus
 import com.nexo.binance.core.model.AiRegimeProposal
 import com.nexo.binance.core.model.BotConfig
@@ -69,7 +70,12 @@ data class DashboardUiState(
     val shadowStatsText: String = "",
     val effectiveRiskPct: Double = 0.0,
     val missingSlSymbols: List<String> = emptyList(),
-    val showClearHaltDialog: Boolean = false
+    val showClearHaltDialog: Boolean = false,
+    val winRatePct: Double = 0.0,
+    val profitFactor: Double = 1.0,
+    val totalClosedTrades: Int = 0,
+    val activeRegime: AdaptiveRegime? = null,
+    val topConvictionScore: Int? = null
 )
 
 sealed interface DashboardUiEvent {

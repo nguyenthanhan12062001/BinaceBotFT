@@ -60,12 +60,12 @@ class AntiCrowdModeTest {
     }
 
     @Test
-    fun regimeRouterUsesChopDeadZoneAndAllowsTrendSweep() {
+    fun regimeRouterKeepsSidewayActiveInChopAndAllowsTrendSweep() {
         val state = RegimeRouter.State()
         val cfg = BotConfig(signalInterval = "30m", antiCrowdMode = true)
         val bar = analyzed(0, 100.0, 100.5, 99.5, 100.0, adx = 19.5)
         val flatTrend = TrendCandle(candle(0, 100.0, 100.5, 99.5, 100.0), trendEma = 100.0, slope = 0.0)
-        assertEquals(MarketRegime.WAIT, RegimeRouter.detectRegime(bar, flatTrend, cfg, symbol = "ETHUSDT", state = state))
+        assertEquals(MarketRegime.SIDEWAY, RegimeRouter.detectRegime(bar, flatTrend, cfg, symbol = "ETHUSDT", state = state))
         assertTrue(RegimeRouter.strategyWeightForRegime(StrategyId.LIQUIDITY_SWEEP, MarketRegime.TRENDING, antiCrowdMode = true) > 1.0)
         assertEquals(0.0, RegimeRouter.strategyWeightForRegime(StrategyId.LIQUIDITY_SWEEP, MarketRegime.TRENDING, antiCrowdMode = false), 1e-9)
     }

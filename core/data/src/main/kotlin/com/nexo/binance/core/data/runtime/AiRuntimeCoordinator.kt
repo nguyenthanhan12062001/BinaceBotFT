@@ -158,7 +158,8 @@ class AiRuntimeCoordinator(
         )
     }
 
-    fun strategyWeightFor(symbol: String, strategy: StrategyId): Double = autopilot.strategyWeightFor(symbol, strategy)
+    fun strategyWeightFor(symbol: String, strategy: StrategyId, regime: String = ""): Double =
+        autopilot.strategyWeightFor(symbol, strategy, regime)
     suspend fun refreshMemoryWeights() = autopilot.refreshMemoryWeights()
     suspend fun onTradeClosed(closed: ClosedTradeRecord) = autopilot.onTradeClosed(closed)
     suspend fun pinMemory(id: Long, pinned: Boolean) = localStore.pinAiMemory(id, pinned)
@@ -271,10 +272,11 @@ class AiRuntimeCoordinator(
         onTunerProposalOnly: (AiRegimeProposal) -> Unit,
         onSmartPicks: suspend (List<SmartScanPick>) -> Unit,
         loadRecentTrades: suspend () -> List<ClosedTradeRecord>,
-        onAutoAudit: (AiPostTradeAudit) -> Unit
+        onAutoAudit: (AiPostTradeAudit) -> Unit,
+        biasCache: AiContextBiasCache? = null
     ) = autopilot.runCycle(
         cfg, slots, consecutiveLosses, analyzedMap, snaps, newsGate, restClient, localStore,
-        marketFeed, applyWatchAdvice, onVerifiedTunerApply, onTunerProposalOnly, onSmartPicks, loadRecentTrades, onAutoAudit
+        marketFeed, applyWatchAdvice, onVerifiedTunerApply, onTunerProposalOnly, onSmartPicks, loadRecentTrades, onAutoAudit, biasCache
     )
 
     companion object {

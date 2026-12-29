@@ -14,13 +14,26 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class AiContextBiasCache(private val ttlMs: Long = 30 * 60_000L) {
     private val bySymbol = ConcurrentHashMap<String, AiContextBias>()
+    @Volatile private var latestBriefing: com.nexo.binance.core.model.AiMarketBriefing? = null
+
+    fun updateBriefing(briefing: com.nexo.binance.core.model.AiMarketBriefing) {
+        latestBriefing = briefing.copy(
+            riskBudgetMultiplier = briefing.riskBudgetMultiplier.coerceIn(0.50, 1.25),
+            updatedAtMs = briefing.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        )
+    }
+
+    fun currentBriefing(nowMs: Long = System.currentTimeMillis()): com.nexo.binance.core.model.AiMarketBriefing? {
+        val b = latestBriefing ?: return null
+        return if (nowMs - b.updatedAtMs <= ttlMs) b else null
+    }
 
     fun updateFromNewsGate(status: AiNewsGateStatus, symbols: List<String>) {
         val now = System.currentTimeMillis()
         val riskScale = when (status.riskLevel) {
             AiRiskLevel.HIGH -> 0.55
             AiRiskLevel.ELEVATED -> 0.80
-            AiRiskLevel.NORMAL -> 1.0
+            AiRiskLevel.NORMAL -> 1.05
         }
         val blocked = status.pauseRecommended
         for (sym in symbols) {
@@ -46,7 +59,7 @@ class AiContextBiasCache(private val ttlMs: Long = 30 * 60_000L) {
         bySymbol[symbol.uppercase()] = AiContextBias(
             symbol = symbol.uppercase(),
             bias = bias,
-            riskScale = decision.riskScale.coerceIn(0.5, 1.0),
+            riskScale = decision.riskScale.coerceIn(0.40, 1.35),
             blocked = false,
             reasonVi = decision.reasonVi.take(90),
             updatedAtMs = System.currentTimeMillis()
@@ -56,25 +69,28 @@ class AiContextBiasCache(private val ttlMs: Long = 30 * 60_000L) {
     fun readInstantDecision(
         symbol: String,
         side: PositionSide,
-        fallbackRiskScaleOnStale: Double? = null
+        fallbackRiskScaleOnStale: Double? = null,
+        nowMs: Long = System.currentTimeMillis()
     ): AiEntryDecision? {
+        val briefing = currentBriefing(nowMs)
+        val briefMult = briefing?.riskBudgetMultiplier ?: 1.0
         val entry = bySymbol[symbol.uppercase()] ?: return fallbackRiskScaleOnStale?.let { staleScale ->
-            val clamped = staleScale.coerceIn(0.5, 1.0)
+            val clamped = (staleScale * briefMult).coerceIn(0.40, 1.35)
             AiEntryDecision(
                 allow = true,
                 riskScale = clamped,
                 confidence = 50,
-                reasonVi = "Chưa có AI Bias tươi — hạ rủi ro ${"%.2f".format(clamped)}x"
+                reasonVi = "Chưa có AI Bias tươi — điều chỉnh ${"%.2f".format(clamped)}x"
             )
         }
-        if (System.currentTimeMillis() - entry.updatedAtMs > ttlMs) {
+        if (nowMs - entry.updatedAtMs > ttlMs) {
             return fallbackRiskScaleOnStale?.let { staleScale ->
-                val clamped = staleScale.coerceIn(0.5, 1.0)
+                val clamped = (staleScale * briefMult).coerceIn(0.40, 1.35)
                 AiEntryDecision(
                     allow = true,
                     riskScale = clamped,
                     confidence = 45,
-                    reasonVi = "AI Bias hết hạn (stale) — hạ rủi ro ${"%.2f".format(clamped)}x"
+                    reasonVi = "AI Bias hết hạn (stale) — điều chỉnh ${"%.2f".format(clamped)}x"
                 )
             }
         }
@@ -88,12 +104,15 @@ class AiContextBiasCache(private val ttlMs: Long = 30 * 60_000L) {
         }
         val aligned = (side == PositionSide.LONG && entry.bias == AiMarketBias.BULLISH) ||
             (side == PositionSide.SHORT && entry.bias == AiMarketBias.BEARISH)
-        val clampedBase = entry.riskScale.coerceIn(0.5, 1.0)
-        val scale = if (entry.bias == AiMarketBias.NEUTRAL) clampedBase else if (aligned) clampedBase else (clampedBase * 0.75).coerceAtLeast(0.5)
+        val clampedBase = entry.riskScale.coerceIn(0.40, 1.35)
+        val rawScale = if (entry.bias == AiMarketBias.NEUTRAL) clampedBase
+        else if (aligned) (clampedBase * briefMult)
+        else (clampedBase * 0.75 * briefMult)
+        val scale = rawScale.coerceIn(0.40, 1.35)
         return AiEntryDecision(
             allow = true,
             riskScale = scale,
-            confidence = if (aligned) 74 else 58,
+            confidence = if (aligned) 76 else 58,
             reasonVi = "Bias Cache (${entry.bias.name}, ${"%.2f".format(scale)}x): ${entry.reasonVi}"
         )
     }

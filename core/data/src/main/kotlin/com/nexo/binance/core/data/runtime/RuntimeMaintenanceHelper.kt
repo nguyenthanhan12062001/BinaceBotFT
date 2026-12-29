@@ -241,13 +241,7 @@ internal class RuntimeMaintenanceHelper(
             card.watchAdvice?.let { adv -> engineMutex.withLock { engine?.applyAiWatchAdvice(adv) } }
             card.regimeProposal?.let { prop ->
                 val cfg = prefs.getConfig()
-                prefs.saveConfig(
-                    cfg.copy(
-                        signalInterval = prop.targetInterval,
-                        activeStrategies = prop.targetStrategies,
-                        entryOrderType = if (prop.useMakerFee) com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER else com.nexo.binance.core.model.EntryOrderType.MARKET
-                    )
-                )
+                prefs.saveConfig(AiTunerHelper.applyProposalToConfig(cfg, prop))
             }
             if (card.pauseTrading) onPauseNeeded()
             onLog(LogLevel.INFO, "AI-GUARD", "Đã duyệt thẻ ${card.source.tag}: ${card.actionLabelVi}", false)

@@ -108,9 +108,30 @@ object SizingUtils {
         return entryCost + exitStopCost
     }
 
-    /** Uses lossRoundTripCost conservatively for risk sizing, breakeven buffer, and costR guard (3.1). */
+    /** Uses lossRoundTripCost conservatively for risk sizing and breakeven buffer. */
     fun effectiveRoundTripCost(config: BotConfig, strategy: com.nexo.binance.core.model.StrategyId? = null): BigDecimal =
         lossRoundTripCost(config, strategy)
+
+    private val MAKER_FRIENDLY_STRATEGIES = setOf(
+        com.nexo.binance.core.model.StrategyId.MEAN_REVERSION,
+        com.nexo.binance.core.model.StrategyId.VWAP_REVERSION,
+        com.nexo.binance.core.model.StrategyId.LIQUIDITY_SWEEP
+    )
+
+    /** Expected round-trip cost used ONLY by worthTrading/minAtrForFee (keeps lossRoundTripCost for SL sizing). */
+    fun expectedWorthCost(config: BotConfig, strategy: com.nexo.binance.core.model.StrategyId? = null): BigDecimal {
+        val isMakerMeanRev = strategy in MAKER_FRIENDLY_STRATEGIES &&
+            config.entryOrderType == com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER &&
+            config.makerTpEnabled
+        return if (isMakerMeanRev) {
+            val makerEntry = config.makerFeeRate
+            val makerTp = config.makerFeeRate
+            val takerSl = config.feeRate + config.slippageRate
+            makerEntry + (makerTp + takerSl).multiply(BigDecimal("0.5"))
+        } else {
+            lossRoundTripCost(config, strategy)
+        }
+    }
 
     /** Effective SL cap per timeframe so 1h/4h are not artificially choked to 1.2%–1.8%. */
     fun effectiveMaxSlPct(config: BotConfig): Double {
@@ -207,21 +228,38 @@ object SizingUtils {
         return if (config.dangerMarketMode) maxOf(config.activeProfile.maxCostR, 0.42) else config.activeProfile.maxCostR
     }
 
-    fun minAtrForFee(config: BotConfig): Double {
+    fun minAtrForFee(config: BotConfig, strategy: com.nexo.binance.core.model.StrategyId? = null): Double {
         val slAtr = config.slAtrOverride ?: config.activeProfile.slAtr
-        val rtCost = effectiveRoundTripCost(config).toDouble()
+        val rtCost = expectedWorthCost(config, strategy).toDouble()
         val maxCostR = effectiveMaxCostR(config).coerceAtLeast(0.05)
         return (rtCost / maxCostR) / slAtr.coerceAtLeast(0.5)
+    }
+
+    fun isPriorBbCompressed(signalFrame: List<com.nexo.binance.core.model.AnalyzedCandle>?): Boolean {
+        if (signalFrame == null || signalFrame.size < 12) return false
+        val start = kotlin.math.max(0, signalFrame.size - 21)
+        val widths = signalFrame.subList(start, signalFrame.size - 1).mapNotNull { ac ->
+            val mid = ac.bbMid ?: return@mapNotNull null
+            val up = ac.bbUpper ?: return@mapNotNull null
+            val lo = ac.bbLower ?: return@mapNotNull null
+            if (mid > 0.0) (up - lo) / mid else null
+        }
+        if (widths.size < 10) return false
+        val avg = widths.average()
+        return avg > 0.0 && widths.min() <= avg * 0.85
     }
 
     fun worthTrading(
         plan: ExitPlan?,
         config: BotConfig,
-        strategy: com.nexo.binance.core.model.StrategyId? = null
+        strategy: com.nexo.binance.core.model.StrategyId? = null,
+        signalFrame: List<com.nexo.binance.core.model.AnalyzedCandle>? = null
     ): Boolean {
         if (plan == null || plan.slPct <= 0.0) return false
-        val cost = effectiveRoundTripCost(config, strategy).toDouble()
-        return (cost / plan.slPct) <= effectiveMaxCostR(config)
+        val cost = expectedWorthCost(config, strategy).toDouble()
+        val maxCostR = effectiveMaxCostR(config)
+        val squeezeGrace = if (strategy == com.nexo.binance.core.model.StrategyId.SQUEEZE && isPriorBbCompressed(signalFrame)) 1.25 else 1.0
+        return (cost / plan.slPct) <= maxCostR * squeezeGrace
     }
 
     fun reachedBreakeven(

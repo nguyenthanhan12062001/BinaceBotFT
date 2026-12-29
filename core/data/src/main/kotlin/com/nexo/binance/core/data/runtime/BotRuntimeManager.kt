@@ -285,7 +285,8 @@ class BotRuntimeManager(
                         logEvent(LogLevel.INFO, tag, "${audit.symbol} ${audit.side?.id ?: "-"} [${audit.strategy?.shortCode ?: "-"}] (${audit.regime}): ${audit.reason}")
                     },
                     nextFundingTimeProvider = { sym -> marketFeed.nextFundingTimeMs(sym) },
-                    betaMapProvider = { betaBySymbol }
+                    betaMapProvider = { betaBySymbol },
+                    regimeMemoryWeightProvider = { sym, strat, reg -> ai.strategyWeightFor(sym, strat, reg) }
                 )
                 engine = eng
                 activeClient = restClient
@@ -411,7 +412,8 @@ class BotRuntimeManager(
                         )
                     },
                     loadRecentTrades = { localStore.observeTrades().first() },
-                    onAutoAudit = { audit -> _snapshot.value = _snapshot.value.copy(aiPostTradeAudit = audit) }
+                    onAutoAudit = { audit -> _snapshot.value = _snapshot.value.copy(aiPostTradeAudit = audit) },
+                    biasCache = control.biasCache
                 )
 
                 val (overview, exPos) = fetchExchangeSyncData(restClient, liveCfg)

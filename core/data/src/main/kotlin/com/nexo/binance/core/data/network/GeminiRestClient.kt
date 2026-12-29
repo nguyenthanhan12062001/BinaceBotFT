@@ -265,6 +265,15 @@ class GeminiRestClient(
         ).map { AiAutopilotCodec.parseRegimeProposal(it, cfg) }
     }
 
+    suspend fun runBriefingPrompt(prompt: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        generateJson(
+            prompt = prompt,
+            maxTokens = 280,
+            track = AiModelTrack.FAST,
+            priority = AiQuotaPriority.STANDARD_AUTO
+        )
+    }
+
     suspend fun auditClosedTrades(
         trades: List<ClosedTradeRecord>,
         cfg: BotConfig,

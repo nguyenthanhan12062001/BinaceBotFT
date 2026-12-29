@@ -21,7 +21,8 @@ internal data class WeightedVoteOutcome(
     val longScore: Double,
     val shortScore: Double,
     val detail: String,
-    val skipReason: String?
+    val skipReason: String?,
+    val adaptiveRegime: AdaptiveRegime? = null
 )
 
 /**
@@ -74,8 +75,6 @@ object RegimeRouter {
             prevRegime == MarketRegime.TRENDING && adx >= maxOf(18.0, profile.minAdx - 2.0) -> MarketRegime.TRENDING
             prevRegime == MarketRegime.SIDEWAY && adx <= if (cfg.antiCrowdMode) 19.5 else 23.0 -> MarketRegime.SIDEWAY
             adx >= maxOf(22.0, profile.minAdx) || (adx >= 20.0 && clearTrendSlope) -> MarketRegime.TRENDING
-            cfg.antiCrowdMode && adx in 18.0..22.0 && !clearTrendSlope -> MarketRegime.WAIT
-            adx < 20.0 -> MarketRegime.SIDEWAY
             else -> MarketRegime.SIDEWAY
         }
         state.set(key, next)
@@ -100,6 +99,7 @@ object RegimeRouter {
             StrategyId.MEAN_REVERSION -> if (antiCrowdMode) 1.15 else 1.35
             StrategyId.VWAP_REVERSION -> 1.25
             StrategyId.LIQUIDITY_SWEEP -> if (antiCrowdMode) 1.30 else 1.15
+            StrategyId.SQUEEZE -> 0.85
             else -> 0.0
         }
         MarketRegime.HIGH_VOL -> if (dangerMode) {
@@ -114,6 +114,17 @@ object RegimeRouter {
         MarketRegime.WAIT -> 0.0
     }
 
+    fun resolveVoteWeight(
+        strategy: StrategyId,
+        regime: MarketRegime,
+        adaptive: AdaptiveRegime?,
+        cfg: BotConfig
+    ): Double = if (adaptive != null) {
+        AdaptiveRegimeDetector.strategyWeight(strategy, adaptive, cfg)
+    } else {
+        strategyWeightForRegime(strategy, regime, cfg.dangerMarketMode, cfg.antiCrowdMode)
+    }
+
     internal fun resolveWeightedVote(
         found: Map<TradingStrategy, PositionSide?>,
         last: AnalyzedCandle?,
@@ -121,17 +132,23 @@ object RegimeRouter {
         cfg: BotConfig,
         symbol: String = "GLOBAL",
         state: State = defaultState,
+        signalFrame: List<AnalyzedCandle>? = null,
         memoryWeightProvider: (StrategyId) -> Double = { 1.0 }
     ): WeightedVoteOutcome {
-        val regime = detectRegime(last, trend, cfg, symbol = symbol, state = state)
+        val adaptive = if (signalFrame != null && signalFrame.size >= 30) {
+            AdaptiveRegimeDetector.detect(signalFrame, trend, cfg)
+        } else null
+        val regime = adaptive?.let { AdaptiveRegimeDetector.toMarketRegime(it) }
+            ?: detectRegime(last, trend, cfg, symbol = symbol, state = state)
         if (regime == MarketRegime.HIGH_VOL && !cfg.dangerMarketMode) {
             return WeightedVoteOutcome(
                 vote = null,
                 regime = regime,
                 longScore = 0.0,
                 shortScore = 0.0,
-                detail = "Regime=HIGH_VOL",
-                skipReason = "chế độ biến động mạnh (HIGH_VOL) -> đứng ngoài bảo vệ vốn"
+                detail = "Regime=${adaptive?.name ?: "HIGH_VOL"}",
+                skipReason = "chế độ biến động mạnh (${adaptive?.name ?: "HIGH_VOL"}) -> đứng ngoài bảo vệ vốn",
+                adaptiveRegime = adaptive
             )
         }
         val longEntries = mutableListOf<Pair<TradingStrategy, Double>>()
@@ -139,7 +156,7 @@ object RegimeRouter {
 
         for ((strat, side) in found) {
             if (side == null) continue
-            val regimeW = strategyWeightForRegime(strat.id, regime, cfg.dangerMarketMode, cfg.antiCrowdMode)
+            val regimeW = resolveVoteWeight(strat.id, regime, adaptive, cfg)
             if (regimeW <= 0.0) continue
             val memW = memoryWeightProvider(strat.id).coerceIn(0.45, 1.45)
             val w = regimeW * memW
@@ -149,10 +166,10 @@ object RegimeRouter {
 
         val longScore = longEntries.sumOf { it.second }
         val shortScore = shortEntries.sumOf { it.second }
-        val scoreStr = "Regime=${regime.name} | L=${fmt(longScore)} (${longEntries.joinToString("+") { it.first.id.shortCode }.ifBlank { "-" }}) vs S=${fmt(shortScore)} (${shortEntries.joinToString("+") { it.first.id.shortCode }.ifBlank { "-" }})"
+        val scoreStr = "Regime=${adaptive?.name ?: regime.name} | L=${fmt(longScore)} (${longEntries.joinToString("+") { it.first.id.shortCode }.ifBlank { "-" }}) vs S=${fmt(shortScore)} (${shortEntries.joinToString("+") { it.first.id.shortCode }.ifBlank { "-" }})"
 
         if (longEntries.isEmpty() && shortEntries.isEmpty()) {
-            return WeightedVoteOutcome(null, regime, 0.0, 0.0, scoreStr, null)
+            return WeightedVoteOutcome(null, regime, 0.0, 0.0, scoreStr, null, adaptive)
         }
 
         val diff = abs(longScore - shortScore)
@@ -179,7 +196,8 @@ object RegimeRouter {
                 longScore = longScore,
                 shortScore = shortScore,
                 detail = scoreStr,
-                skipReason = "cần đồng thuận >=2 chiến lược (${winners.size}/${found.size}) | $scoreStr"
+                skipReason = "cần đồng thuận >=2 chiến lược (${winners.size}/${found.size}) | $scoreStr",
+                adaptiveRegime = adaptive
             )
         }
         if (winScore < minScoreThreshold) {
@@ -189,7 +207,8 @@ object RegimeRouter {
                 longScore = longScore,
                 shortScore = shortScore,
                 detail = scoreStr,
-                skipReason = "điểm tín hiệu yếu (${fmt(winScore)} < ${fmt(minScoreThreshold)}) | $scoreStr"
+                skipReason = "điểm tín hiệu yếu (${fmt(winScore)} < ${fmt(minScoreThreshold)}) | $scoreStr",
+                adaptiveRegime = adaptive
             )
         }
         if (longEntries.isNotEmpty() && shortEntries.isNotEmpty() && diff < minMarginDiff) {
@@ -199,7 +218,8 @@ object RegimeRouter {
                 longScore = longScore,
                 shortScore = shortScore,
                 detail = scoreStr,
-                skipReason = "xung đột tín hiệu sát điểm (chênh ${fmt(diff)} < ${fmt(minMarginDiff)}) | $scoreStr"
+                skipReason = "xung đột tín hiệu sát điểm (chênh ${fmt(diff)} < ${fmt(minMarginDiff)}) | $scoreStr",
+                adaptiveRegime = adaptive
             )
         }
 
@@ -209,7 +229,7 @@ object RegimeRouter {
             consensusCount = winners.size,
             hadConflict = longEntries.isNotEmpty() && shortEntries.isNotEmpty()
         )
-        return WeightedVoteOutcome(vote, regime, longScore, shortScore, scoreStr, null)
+        return WeightedVoteOutcome(vote, regime, longScore, shortScore, scoreStr, null, adaptive)
     }
 
     private fun fmt(v: Double): String = String.format(Locale.US, "%.2f", v)

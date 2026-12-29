@@ -165,11 +165,13 @@ class MeanReversionStrategy : TradingStrategy {
         val adx = cur.adx
         if (adx != null && adx >= adxLimit) return null
 
+        val lowVolQuiet = isLowVolatilityQuiet(signal, cur, profile, config)
         val prevClose = prev.candle.close
         val curClose = cur.candle.close
-        val wickTouchLong = !config.strictEntryFiltersEnabled &&
+        val allowWickTouch = !config.strictEntryFiltersEnabled || lowVolQuiet
+        val wickTouchLong = allowWickTouch &&
             prev.candle.low <= lower && curClose > lower && curClose > cur.candle.open && curClose > prevClose
-        val wickTouchShort = !config.strictEntryFiltersEnabled &&
+        val wickTouchShort = allowWickTouch &&
             prev.candle.high >= upper && curClose < upper && curClose < cur.candle.open && curClose < prevClose
         val rawSide = when {
             (prevClose < lower && curClose > lower && curClose > prevClose) || wickTouchLong -> PositionSide.LONG
@@ -178,19 +180,21 @@ class MeanReversionStrategy : TradingStrategy {
         }
 
         if (config.strictEntryFiltersEnabled) {
-            // Confirm extreme RSI on signal or prior candle to avoid mid-range noise.
+            val rsiLongCap = if (lowVolQuiet) 38.0 else 35.0
+            val rsiShortFloor = if (lowVolQuiet) 62.0 else 65.0
             val prevRsi = prev.rsi
             val curRsi = cur.rsi
             val rsiOk = if (rawSide == PositionSide.LONG) {
-                (prevRsi != null && prevRsi <= 35.0) || (curRsi != null && curRsi <= 35.0)
+                (prevRsi != null && prevRsi <= rsiLongCap) || (curRsi != null && curRsi <= rsiLongCap)
             } else {
-                (prevRsi != null && prevRsi >= 65.0) || (curRsi != null && curRsi >= 65.0)
+                (prevRsi != null && prevRsi >= rsiShortFloor) || (curRsi != null && curRsi >= rsiShortFloor)
             }
             if ((prevRsi != null || curRsi != null) && !rsiOk) return null
 
             // Require minimum reversal volume so mean-reversion doesn't catch weak dead-cat bounces.
             val volAvg = cur.volumeAvg
-            if (volAvg != null && volAvg > 0.0 && cur.candle.volume < volAvg * 0.9) return null
+            val minVol = if (lowVolQuiet) 0.80 else 0.90
+            if (volAvg != null && volAvg > 0.0 && cur.candle.volume < volAvg * minVol) return null
 
             // Avoid fading fresh Bollinger Band expansions (early breakout into strong trend).
             val curW = bbWidth(cur)
@@ -204,6 +208,22 @@ class MeanReversionStrategy : TradingStrategy {
         }
 
         return rawSide
+    }
+
+    private fun isLowVolatilityQuiet(
+        signal: List<AnalyzedCandle>,
+        cur: AnalyzedCandle,
+        profile: TimeframeProfile,
+        config: BotConfig
+    ): Boolean {
+        val atrPct = cur.atrPct ?: return false
+        val adx = cur.adx ?: 15.0
+        if (adx >= 21.0) return false
+        val atrHist = signal.takeLast(80).mapNotNull { it.atrPct }
+        val atrRank = if (atrHist.size >= 20) {
+            atrHist.count { it <= atrPct }.toDouble() / atrHist.size.toDouble()
+        } else 1.0
+        return atrRank <= 0.30 || atrPct <= config.minAtrPctBase * profile.atrScale * 2.0
     }
 
     override fun exitPlan(

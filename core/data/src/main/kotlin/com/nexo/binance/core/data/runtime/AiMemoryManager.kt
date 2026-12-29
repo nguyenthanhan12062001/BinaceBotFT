@@ -20,32 +20,49 @@ class AiMemoryManager(
     private val localStore: LocalBotStore
 ) {
     @Volatile private var cachedWeights: Map<Pair<String, StrategyId>, Double> = emptyMap()
+    @Volatile private var cached3dWeights: Map<Triple<String, StrategyId, String>, Double> = emptyMap()
 
-    fun weightFor(symbol: String, strategy: StrategyId): Double =
-        cachedWeights[symbol.uppercase() to strategy] ?: 1.0
+    fun weightFor(symbol: String, strategy: StrategyId, regime: String = ""): Double {
+        val sym = symbol.uppercase()
+        val reg = regime.trim().uppercase()
+        if (reg.isNotBlank()) {
+            cached3dWeights[Triple(sym, strategy, reg)]?.let { return it }
+        }
+        return cachedWeights[sym to strategy] ?: 1.0
+    }
 
     fun refreshWeightsCache(trades: List<ClosedTradeRecord>) {
         val cutoff = System.currentTimeMillis() - 30L * 86_400_000L
         val recent = trades.filter { it.closeTimeMs >= cutoff }
-        val next = mutableMapOf<Pair<String, StrategyId>, Double>()
+        val next2d = mutableMapOf<Pair<String, StrategyId>, Double>()
         recent.groupBy { it.symbol.uppercase() to it.strategy }.forEach { (key, list) ->
-            if (list.size < 30) return@forEach
-            val wins = list.count { it.netPnl > 0 }
-            val wr = wins.toDouble() / list.size
-            val gp = list.filter { it.netPnl > 0 }.sumOf { it.netPnl }
-            val gl = list.filter { it.netPnl < 0 }.sumOf { abs(it.netPnl) }
-            val pf = if (gl > 0) gp / gl else if (gp > 0) 2.5 else 0.0
-            val rawMult = when {
-                pf >= 1.5 && wr >= 0.50 -> 1.25
-                pf >= 1.15 -> 1.10
-                pf < 0.70 || wr < 0.30 -> 0.70
-                pf < 0.90 -> 0.85
-                else -> 1.0
-            }
-            val shrink = (list.size / 60.0).coerceIn(0.0, 1.0)
-            next[key] = 1.0 + (rawMult - 1.0) * shrink
+            if (list.size >= 20) next2d[key] = computeStatWeight(list, fullShrinkN = 60.0)
         }
-        cachedWeights = next
+        val next3d = mutableMapOf<Triple<String, StrategyId, String>, Double>()
+        recent.filter { it.regime.isNotBlank() }
+            .groupBy { Triple(it.symbol.uppercase(), it.strategy, it.regime.trim().uppercase()) }
+            .forEach { (key, list) ->
+                if (list.size >= 12) next3d[key] = computeStatWeight(list, fullShrinkN = 30.0)
+            }
+        cachedWeights = next2d
+        cached3dWeights = next3d
+    }
+
+    private fun computeStatWeight(list: List<ClosedTradeRecord>, fullShrinkN: Double): Double {
+        val wins = list.count { it.netPnl > 0 }
+        val wr = wins.toDouble() / list.size
+        val gp = list.filter { it.netPnl > 0 }.sumOf { it.netPnl }
+        val gl = list.filter { it.netPnl < 0 }.sumOf { abs(it.netPnl) }
+        val pf = if (gl > 0) gp / gl else if (gp > 0) 2.5 else 0.0
+        val rawMult = when {
+            pf >= 1.5 && wr >= 0.50 -> 1.25
+            pf >= 1.15 -> 1.10
+            pf < 0.70 || wr < 0.30 -> 0.70
+            pf < 0.90 -> 0.85
+            else -> 1.0
+        }
+        val shrink = (list.size / fullShrinkN).coerceIn(0.0, 1.0)
+        return 1.0 + (rawMult - 1.0) * shrink
     }
 
     suspend fun buildMemoryContext(
@@ -148,19 +165,20 @@ class AiMemoryManager(
         val gl = bucketPlus.filter { it.netPnl < 0 }.sumOf { abs(it.netPnl) }
         val pf = if (gl > 0) gp / gl else if (gp > 0) 2.5 else 0.0
 
+        val regTag = closed.regime.takeIf { it.isNotBlank() }?.let { " @$it" } ?: ""
         // 2A) Learn from LOSS clusters & fee drag
         if (!isWin) {
             val consecutiveLossInBucket = bucketPlus.takeWhile { it.netPnl < 0 }.size
             val grossLoss = abs(closed.netPnl)
             val highFeeDrag = closed.feeUsdt > 0 && closed.feeUsdt >= grossLoss * 0.35
             if (consecutiveLossInBucket >= 2 || (total >= 4 && wrPct < 35.0)) {
-                val lesson = "Tránh ${closed.symbol} ${closed.strategy.shortCode} (${closed.signalInterval.ifBlank { "cur" }}): thua $consecutiveLossInBucket lệnh liên tiếp (WR ${wrPct.toInt()}%/$total) — hạ riskScale 0.5x."
+                val lesson = "Tránh ${closed.symbol} ${closed.strategy.shortCode} (${closed.signalInterval.ifBlank { "cur" }}$regTag): thua $consecutiveLossInBucket lệnh liên tiếp (WR ${wrPct.toInt()}%/$total) — hạ riskScale 0.5x."
                 upsertMergedLesson("MISTAKE", closed.symbol, closed.strategy.name, lesson, confidence = 78, now = now)
             } else if (highFeeDrag) {
-                val lesson = "${closed.symbol} ${closed.strategy.shortCode} fee drag cao (${fmt(closed.feeUsdt)} USDT phí vs lỗ ${fmt(grossLoss)}) — ưu tiên LIMIT_MAKER."
+                val lesson = "${closed.symbol} ${closed.strategy.shortCode}$regTag fee drag cao (${fmt(closed.feeUsdt)} USDT phí vs lỗ ${fmt(grossLoss)}) — ưu tiên LIMIT_MAKER."
                 upsertMergedLesson("MISTAKE", closed.symbol, closed.strategy.name, lesson, confidence = 72, now = now)
             } else if (entryWasAiScaled && closed.exitReason.contains("sl", ignoreCase = true)) {
-                val lesson = "${closed.symbol} ${closed.side.id} (${closed.strategy.shortCode}) dính SL dù đã tăng risk — thận trọng trước cản gần."
+                val lesson = "${closed.symbol} ${closed.side.id} (${closed.strategy.shortCode}$regTag) dính SL dù đã tăng risk — thận trọng trước cản gần."
                 upsertMergedLesson("MISTAKE", closed.symbol, closed.strategy.name, lesson, confidence = 66, now = now)
             }
         } else {
@@ -179,7 +197,7 @@ class AiMemoryManager(
                     else -> "giữ kỷ luật thoát lệnh"
                 }
                 val feeNote = if (closed.feeTier.equals("MAKER", true) && lowFeeShare) "Maker phí thấp" else closed.feeTier
-                val lesson = "Ưu tiên ${closed.symbol} ${closed.strategy.shortCode} (${closed.signalInterval.ifBlank { "cur" }}, $feeNote): lãi tốt ${if (rMult > 0) "+${fmt(rMult)}R" else "+${fmt(closed.netPnl)}$"} nhờ $edgeNote (WR ${wrPct.toInt()}%, PF ${fmt(pf)})."
+                val lesson = "Ưu tiên ${closed.symbol} ${closed.strategy.shortCode} (${closed.signalInterval.ifBlank { "cur" }}$regTag, $feeNote): lãi tốt ${if (rMult > 0) "+${fmt(rMult)}R" else "+${fmt(closed.netPnl)}$"} nhờ $edgeNote (WR ${wrPct.toInt()}%, PF ${fmt(pf)})."
                 upsertMergedLesson("WIN_PATTERN", closed.symbol, closed.strategy.name, lesson, confidence = 76, now = now)
             }
         }

@@ -156,7 +156,8 @@ internal fun buildClosedTradeRecord(
     feeTier = if (cfg.entryOrderType == EntryOrderType.LIMIT_MAKER) "MAKER" else "TAKER",
     mfePct = slot.plan.mfePct,
     maePct = slot.plan.maePct,
-    fundingUsdt = res.fundingFee.toDouble()
+    fundingUsdt = res.fundingFee.toDouble(),
+    regime = slot.regime
 )
 
 internal suspend fun verifyAndProtectSlot(
@@ -348,7 +349,7 @@ internal fun computeAiSlotUpdate(
                 stopPrice = better
             )
         }
-        AiWatchAction.HOLD, AiWatchAction.CLOSE_EARLY -> null
+        AiWatchAction.HOLD, AiWatchAction.CLOSE_EARLY, AiWatchAction.TAKE_PARTIAL_NOW, AiWatchAction.EXTEND_TP -> null
     }
 }
 

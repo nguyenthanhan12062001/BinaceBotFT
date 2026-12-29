@@ -1,0 +1,167 @@
+package com.nexo.binance.core.engine
+
+import com.nexo.binance.core.model.AnalyzedCandle
+import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.EngineState
+import com.nexo.binance.core.model.ExitPlan
+import com.nexo.binance.core.model.LogLevel
+import com.nexo.binance.core.model.OrderflowSnapshot
+import com.nexo.binance.core.model.PositionSide
+import com.nexo.binance.core.model.PositionSlot
+import com.nexo.binance.core.model.SignalAuditRecord
+import com.nexo.binance.core.model.StrategyId
+import com.nexo.binance.core.model.TrendCandle
+import java.math.BigDecimal
+
+/**
+ * Shared cooldown & conviction helpers for TradingEngine's blocking and non-blocking paths,
+ * keeping TradingEngine.kt concise and preventing divergence between entry flows.
+ */
+internal object TradingEnginePipelineHelper {
+
+    fun applyScopedCooldownsOnClose(
+        state: EngineState,
+        slot: PositionSlot,
+        net: BigDecimal,
+        now: Long,
+        cfg: BotConfig,
+        onLog: (LogLevel, String, String, Boolean) -> Unit
+    ): EngineState {
+        val isLoss = net < BigDecimal.ZERO
+        val losses = if (isLoss) state.consecutiveLosses + 1 else 0
+        val cooldown = AdaptiveCooldown(cfg.cooldownMinutes, cfg.maxCooldownMinutes)
+        val cooldownUntil = if (losses >= cfg.maxConsecutiveLosses) {
+            val mins = cooldown.durationMinutes(losses)
+            onLog(LogLevel.WARN, "RISK", "Cooldown active (${mins}m00s) after $losses consecutive losses", false)
+            now + mins * 60_000L
+        } else {
+            state.cooldownUntilMs
+        }
+
+        val symLoss = if (isLoss) (state.symbolLossStreaks[slot.symbol] ?: 0) + 1 else 0
+        val scopedKey = "${slot.symbol}:${slot.strategy.id}"
+        val symStratLoss = if (isLoss) (state.strategyLossStreaks[scopedKey] ?: 0) + 1 else 0
+
+        val fastStopOut = cfg.antiCrowdMode && isLoss &&
+            (now - slot.openTimeMs) < 2L * cfg.activeProfile.intervalMinutes * 60_000L
+        val symCooldowns = if (fastStopOut) {
+            onLog(LogLevel.WARN, "RISK", "Anti-Crowd: khóa ${slot.symbol} ${cfg.cooldownMinutes * 2}m sau SL nhanh (<2 nến)", false)
+            state.symbolCooldowns + (slot.symbol to now + cfg.cooldownMinutes * 2L * 60_000L)
+        } else state.symbolCooldowns
+
+        val stratCooldowns = when {
+            symStratLoss >= 3 -> {
+                onLog(LogLevel.WARN, "RISK", "Khóa ${slot.symbol}:${slot.strategy.shortCode} ${cfg.cooldownMinutes * 2}m sau $symStratLoss lệnh lỗ liên tiếp", false)
+                state.strategyCooldowns + (scopedKey to now + cfg.cooldownMinutes * 2L * 60_000L)
+            }
+            symStratLoss == 2 -> {
+                onLog(LogLevel.WARN, "RISK", "Khóa ${slot.symbol}:${slot.strategy.shortCode} ${cfg.cooldownMinutes}m sau 2 lệnh lỗ liên tiếp", false)
+                state.strategyCooldowns + (scopedKey to now + cfg.cooldownMinutes * 60_000L)
+            }
+            else -> state.strategyCooldowns
+        }
+
+        return state.copy(
+            consecutiveLosses = losses,
+            cooldownUntilMs = cooldownUntil,
+            symbolLossStreaks = state.symbolLossStreaks + (slot.symbol to symLoss),
+            strategyLossStreaks = state.strategyLossStreaks + (scopedKey to symStratLoss),
+            symbolCooldowns = symCooldowns,
+            strategyCooldowns = stratCooldowns
+        )
+    }
+
+    fun isCooldownBlocked(
+        state: EngineState,
+        symbol: String,
+        strategy: StrategyId,
+        now: Long,
+        regimeLabel: String,
+        onSignalAudit: (SignalAuditRecord) -> Unit,
+        onLog: (LogLevel, String, String, Boolean) -> Unit
+    ): Boolean {
+        if ((state.symbolCooldowns[symbol] ?: 0L) > now) {
+            onSignalAudit(SignalAuditRecord(now, symbol, null, strategy, regimeLabel, false, "symbol_cooldown"))
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol: cặp đang tạm khóa sau SL nhanh", false)
+            return true
+        }
+        val scopedKey = "$symbol:${strategy.id}"
+        if ((state.strategyCooldowns[scopedKey] ?: state.strategyCooldowns[strategy.id] ?: 0L) > now) {
+            onSignalAudit(SignalAuditRecord(now, symbol, null, strategy, regimeLabel, false, "strategy_cooldown"))
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol [${strategy.shortCode}]: cặp×chiến lược đang tạm khóa", false)
+            return true
+        }
+        return false
+    }
+
+    fun evaluateConviction(
+        side: PositionSide,
+        strategy: StrategyId,
+        regimeWeight: Double,
+        isQuietRegime: Boolean,
+        consensusCount: Int,
+        signalFrame: List<AnalyzedCandle>,
+        basePlan: ExitPlan,
+        btcTrend: List<TrendCandle>?,
+        flow: OrderflowSnapshot?,
+        cfg: BotConfig
+    ): Pair<ConvictionOutcome, ExitPlan> {
+        val outcome = ConvictionScorer.evaluate(
+            side = side,
+            strategy = strategy,
+            regimeWeight = regimeWeight,
+            isQuietRegime = isQuietRegime,
+            consensusCount = consensusCount,
+            signalFrame = signalFrame,
+            plan = basePlan,
+            btcTrend = btcTrend,
+            flow = flow,
+            cfg = cfg
+        )
+        return outcome to ConvictionScorer.applyAdjustedTp(basePlan, outcome)
+    }
+
+    internal data class ResolvedVoteWithGrid(
+        val vote: StrategyVoteResult?,
+        val regime: MarketRegime,
+        val adaptiveRegime: AdaptiveRegime?,
+        val skipReason: String?,
+        val detail: String?,
+        val gridBasePlan: ExitPlan?
+    )
+
+    fun resolveVoteWithGrid(
+        symbol: String,
+        strategies: List<TradingStrategy>,
+        found: Map<TradingStrategy, PositionSide?>,
+        signalFrame: List<AnalyzedCandle>,
+        trendFrame: List<TrendCandle>?,
+        cfg: BotConfig,
+        preAdaptiveLabel: String,
+        memoryWeightProvider: (StrategyId) -> Double
+    ): ResolvedVoteWithGrid {
+        if (!cfg.regimeRoutingEnabled) {
+            val reg = RegimeRouter.detectRegime(signalFrame.last(), trendFrame?.lastOrNull(), cfg, symbol = symbol)
+            val (v, skip) = resolveStrategyVote(found, cfg.requireConsensus, strategies.size)
+            return ResolvedVoteWithGrid(v, reg, null, skip, null, null)
+        }
+        val weighted = RegimeRouter.resolveWeightedVote(
+            found, signalFrame.last(), trendFrame?.lastOrNull(), cfg, symbol = symbol, signalFrame = signalFrame,
+            memoryWeightProvider = memoryWeightProvider
+        )
+        if (weighted.vote != null) {
+            return ResolvedVoteWithGrid(weighted.vote, weighted.regime, weighted.adaptiveRegime, weighted.skipReason, weighted.detail, null)
+        }
+        val gridSig = MicroGridRangeHelper.trySignal(symbol, signalFrame, weighted.adaptiveRegime, strategies, cfg)
+        if (gridSig != null) {
+            val gridVote = StrategyVoteResult(
+                side = gridSig.side,
+                agreeing = listOf(gridSig.owner),
+                consensusCount = 1,
+                hadConflict = false
+            )
+            return ResolvedVoteWithGrid(gridVote, weighted.regime, weighted.adaptiveRegime, null, gridSig.detail, gridSig.plan)
+        }
+        return ResolvedVoteWithGrid(null, weighted.regime, weighted.adaptiveRegime, weighted.skipReason, weighted.detail, null)
+    }
+}

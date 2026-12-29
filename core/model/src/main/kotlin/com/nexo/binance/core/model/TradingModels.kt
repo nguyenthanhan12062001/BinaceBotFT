@@ -216,7 +216,12 @@ data class BotConfig(
     val mode: BotMode = BotMode.PAPER,
     val symbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
     val signalInterval: String = "15m",
-    val activeStrategies: Set<StrategyId> = setOf(StrategyId.TREND, StrategyId.MOMENTUM),
+    val activeStrategies: Set<StrategyId> = setOf(
+        StrategyId.TREND,
+        StrategyId.MOMENTUM,
+        StrategyId.MEAN_REVERSION,
+        StrategyId.SQUEEZE
+    ),
     val leverage: Int = 3,
     val breakevenEnabled: Boolean = true,
     val breakevenR: Double = 1.25,
@@ -392,7 +397,9 @@ data class PositionSlot(
     val marginUsdt: BigDecimal = BigDecimal.ZERO,
     val riskMult: BigDecimal = BigDecimal.ONE,
     val stopPrice: BigDecimal? = null,
-    val targetPrice: BigDecimal? = null
+    val targetPrice: BigDecimal? = null,
+    val regime: String = "",
+    val invalidationThesisVi: String = ""
 ) {
     val unrealizedPnl: BigDecimal
         get() {
@@ -448,6 +455,8 @@ data class SymbolMarketSnapshot(
     val fundingRate: Double? = null,
     val spreadPct: Double? = null,
     val nextFundingTimeMs: Long? = null,
+    val adaptiveRegime: AdaptiveRegime? = null,
+    val convictionScore: Int? = null,
     val lastUpdatedMs: Long = 0L
 )
 

@@ -2,6 +2,7 @@ package com.nexo.binance
 
 import com.nexo.binance.core.data.runtime.AiScorecardTracker
 import com.nexo.binance.core.data.runtime.mergeScenarioPreset
+import com.nexo.binance.core.model.AiMarketBias
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.BotScenarioPreset
 import com.nexo.binance.core.model.PositionSide
@@ -103,7 +104,19 @@ class PresetAndScorecardTest {
             com.nexo.binance.core.model.AiEntryDecision(allow = true, riskScale = 1.8, confidence = 90, reasonVi = "boost")
         )
         val clamped = freshCache.readInstantDecision("BTCUSDT", PositionSide.LONG)
-        assertEquals(1.0, clamped!!.riskScale, 1e-9)
+        assertEquals(1.35, clamped!!.riskScale, 1e-9)
+
+        freshCache.updateBriefing(
+            com.nexo.binance.core.model.AiMarketBriefing(
+                expectedVolatility = "NORMAL",
+                preferredRegime = "TREND",
+                btcBias = AiMarketBias.BULLISH,
+                riskBudgetMultiplier = 0.50,
+                summaryVi = "thận trọng"
+            )
+        )
+        val scaledByBriefing = freshCache.readInstantDecision("BTCUSDT", PositionSide.LONG)
+        assertEquals(0.675, scaledByBriefing!!.riskScale, 1e-6)
     }
 
     @Test

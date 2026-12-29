@@ -97,7 +97,12 @@ class DashboardViewModel(
                     ufrWarning = snap.ufrWarning,
                     shadowStatsText = snap.shadowStatsText,
                     effectiveRiskPct = snap.effectiveRiskPct,
-                    missingSlSymbols = snap.missingSlSymbols
+                    missingSlSymbols = snap.missingSlSymbols,
+                    winRatePct = analytics.winRatePct,
+                    profitFactor = analytics.profitFactor,
+                    totalClosedTrades = trades.filter { it.mode == cfg.mode }.size,
+                    activeRegime = snap.marketSnapshots.firstOrNull()?.adaptiveRegime,
+                    topConvictionScore = snap.marketSnapshots.maxOfOrNull { it.convictionScore ?: 0 }?.takeIf { it > 0 }
                 )
             }.collect { _state.value = it }
         }

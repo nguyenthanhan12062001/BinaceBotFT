@@ -2,6 +2,14 @@ package com.nexo.binance.core.model
 
 import java.math.BigDecimal
 
+enum class AdaptiveRegime {
+    QUIET_RANGE,
+    SQUEEZE_COIL,
+    CLEAN_TREND,
+    CHOPPY_WHIPSAW,
+    VOLATILITY_SHOCK
+}
+
 enum class GridMode(val id: String, val labelVi: String) {
     NEUTRAL("neutral", "Trung lập (Neutral)"),
     LONG("long", "Lưới Long"),

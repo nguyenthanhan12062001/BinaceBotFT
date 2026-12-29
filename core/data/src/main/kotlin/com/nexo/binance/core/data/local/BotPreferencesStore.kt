@@ -31,10 +31,12 @@ class BotPreferencesStore(private val context: Context) {
         val rawSymbols = prefs[KEY_SYMBOLS] ?: "BTCUSDT,ETHUSDT"
         val symbols = rawSymbols.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
             .ifEmpty { listOf("BTCUSDT", "ETHUSDT") }
-        val rawStrats = prefs[KEY_STRATEGIES] ?: "trend,momentum"
+        val rawStrats = prefs[KEY_STRATEGIES] ?: "trend,momentum,mean_reversion,squeeze"
         val strategies = rawStrats.split(",").mapNotNull { id ->
             StrategyId.entries.firstOrNull { it.id == id.trim().lowercase() }
-        }.toSet().ifEmpty { setOf(StrategyId.TREND, StrategyId.MOMENTUM) }
+        }.toSet().ifEmpty {
+            setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION, StrategyId.SQUEEZE)
+        }
 
         val maxOpenRisk = prefs[KEY_MAX_OPEN_RISK]?.takeIf { it.isNotBlank() }?.let { runCatching { BigDecimal(it) }.getOrNull() }
             ?: BigDecimal("0.02")

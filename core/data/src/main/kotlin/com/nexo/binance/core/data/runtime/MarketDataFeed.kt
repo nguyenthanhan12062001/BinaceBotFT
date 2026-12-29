@@ -66,6 +66,9 @@ internal class MarketDataFeed(
     fun nextFundingTimeMs(symbol: String): Long? = nextFundingTimeBySymbol[symbol]
     fun lastPriceUpdatedMs(symbol: String): Long = livePriceUpdatedMsBySymbol[symbol] ?: 0L
     fun latestCandle(symbol: String): Candle? = latestCandleBySymbol[symbol]
+    fun trendSnapshotFor(symbol: String): List<TrendCandle> =
+        synchronized(candleLock) { trendRawBySymbol[symbol]?.toList().orEmpty() }
+            .let { Indicators.analyzeTrend(it) }
     fun telemetryFor(symbol: String): Pair<Double?, Double?> = fundingBySymbol[symbol] to spreadBySymbol[symbol]
     fun liveBestBidAsk(symbol: String): Pair<Double, Double>? = bestBidAskBySymbol[symbol]
     fun atrPctFor(symbol: String): Double? = lastAtrPctBySymbol[symbol]

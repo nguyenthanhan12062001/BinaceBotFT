@@ -71,7 +71,9 @@ class AtomicStateStore(private val context: Context) {
                     marginUsdt = BigDecimal(o.optString("margin", "0")),
                     riskMult = BigDecimal(o.optString("riskMult", "1")),
                     stopPrice = o.optString("stop").takeIf { it.isNotEmpty() }?.let { BigDecimal(it) },
-                    targetPrice = o.optString("target").takeIf { it.isNotEmpty() }?.let { BigDecimal(it) }
+                    targetPrice = o.optString("target").takeIf { it.isNotEmpty() }?.let { BigDecimal(it) },
+                    regime = o.optString("regime", ""),
+                    invalidationThesisVi = o.optString("invalidationThesis", "")
                 )
             }
 
@@ -181,6 +183,8 @@ class AtomicStateStore(private val context: Context) {
                         put("riskMult", s.riskMult.toPlainString())
                         s.stopPrice?.let { put("stop", it.toPlainString()) }
                         s.targetPrice?.let { put("target", it.toPlainString()) }
+                        put("regime", s.regime)
+                        if (s.invalidationThesisVi.isNotBlank()) put("invalidationThesis", s.invalidationThesisVi)
                         put("plan", JSONObject().apply {
                             put("sl", s.plan.slPct)
                             put("tp", s.plan.tpPct)

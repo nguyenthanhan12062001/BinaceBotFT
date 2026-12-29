@@ -11,6 +11,7 @@ import com.nexo.binance.core.model.Candle
 import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.EquityPoint
 import com.nexo.binance.core.model.PositionSide
+import com.nexo.binance.core.model.StrategyId
 import kotlinx.coroutines.ensureActive
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -38,6 +39,7 @@ object BacktestEngine {
 
     private data class SimTrade(
         val side: PositionSide,
+        val strategyId: StrategyId,
         val entry: Double,
         var stop: Double,
         val target: Double,
@@ -55,6 +57,7 @@ object BacktestEngine {
 
     private data class PendingLimitOrder(
         val side: PositionSide,
+        val strategyId: StrategyId,
         val limitPrice: Double,
         val slPct: Double,
         val tpPct: Double,
@@ -245,6 +248,8 @@ object BacktestEngine {
         val firstClose = primarySignal.first().candle.close
         var consecutiveLosses = 0
         var cooldownUntilIdx = -1
+        val symStratLossStreak = mutableMapOf<String, Int>()
+        val symStratCooldownUntil = mutableMapOf<String, Int>()
         var currentDay = -1L
         var tradesToday = 0
         var skippedCount = 0
@@ -285,7 +290,7 @@ object BacktestEngine {
                         pending.limitPrice * (1.0 + pending.tpPct * dir)
                     }
                     openPositions[sym] = SimTrade(
-                        side = pending.side, entry = pending.limitPrice, stop = stop, target = target,
+                        side = pending.side, strategyId = pending.strategyId, entry = pending.limitPrice, stop = stop, target = target,
                         slPct = pending.slPct, riskFraction = pending.riskFraction, notionalUsdt = pending.notionalUsdt,
                         breakevenMoved = false, partialTaken = false, sizeFraction = 1.0,
                         anchorPrice = pending.limitPrice, openTimeMs = bar.closeTimeMs, openBarMs = barTime
@@ -335,13 +340,19 @@ object BacktestEngine {
                     peak = max(peak, equity)
                     allPnls += i to pnl
                     openPositions.remove(sym)
+                    val scopedKey = "$sym:${t.strategyId.id}"
                     if (pnl < 0.0) {
                         consecutiveLosses++
                         if (consecutiveLosses >= config.botConfig.maxConsecutiveLosses) {
                             cooldownUntilIdx = i + cooldownBars
                         }
+                        val nextStreak = (symStratLossStreak[scopedKey] ?: 0) + 1
+                        symStratLossStreak[scopedKey] = nextStreak
+                        if (nextStreak == 2) symStratCooldownUntil[scopedKey] = i + cooldownBars
+                        else if (nextStreak >= 3) symStratCooldownUntil[scopedKey] = i + cooldownBars * 2
                     } else {
                         consecutiveLosses = 0
+                        symStratLossStreak[scopedKey] = 0
                     }
                     continue
                 }
@@ -397,13 +408,18 @@ object BacktestEngine {
                     val found = activeStrats.associateWith {
                         it.generateSignal(slice, trendSlice, profile, config.botConfig)
                     }
-                    val vote = if (useRegime) {
+                    val weighted = if (useRegime) {
                         RegimeRouter.resolveWeightedVote(
                             found, slice.last(), trendSlice?.lastOrNull(), config.botConfig,
-                            symbol = sym, state = regimeState
-                        ).vote
-                    } else {
-                        resolveStrategyVote(found, config.botConfig.requireConsensus, activeStrats.size).first
+                            symbol = sym, state = regimeState, signalFrame = slice
+                        )
+                    } else null
+                    val rawVote = if (useRegime) weighted?.vote else resolveStrategyVote(found, config.botConfig.requireConsensus, activeStrats.size).first
+                    val gridSig = if (rawVote == null && useRegime && config.mode == BacktestMode.PORTFOLIO) {
+                        MicroGridRangeHelper.trySignal(sym, slice, weighted?.adaptiveRegime, activeStrats, config.botConfig)
+                    } else null
+                    val vote = rawVote ?: gridSig?.let {
+                        StrategyVoteResult(it.side, listOf(it.owner), 1, false)
                     }
                     if (vote == null) {
                         if (found.values.any { it != null }) skippedCount++
@@ -411,6 +427,11 @@ object BacktestEngine {
                     }
                     val side = vote.side
                     val owner = vote.agreeing.first()
+                    val scopedKey = "$sym:${owner.id.id}"
+                    if ((symStratCooldownUntil[scopedKey] ?: -1) > i) {
+                        skippedCount++
+                        continue
+                    }
 
                     if (useSession) {
                         val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = barTime }
@@ -421,10 +442,11 @@ object BacktestEngine {
                         }
                     }
 
+                    val btcTrendList = trendSeriesBySym["BTCUSDT"]?.filter {
+                        it.candle.closeTimeMs <= sigList[symIdx].candle.closeTimeMs
+                    }?.takeLast(10)
                     if (useBtcMacro && !sym.equals("BTCUSDT", ignoreCase = true)) {
-                        val btcTrend = trendSeriesBySym["BTCUSDT"]?.lastOrNull {
-                            it.candle.closeTimeMs <= sigList[symIdx].candle.closeTimeMs
-                        }
+                        val btcTrend = btcTrendList?.lastOrNull()
                         val btcEma = btcTrend?.trendEma
                         val btcSlope = btcTrend?.slope
                         if (btcTrend != null && btcEma != null && btcTrend.candle.close > 0.0) {
@@ -451,23 +473,34 @@ object BacktestEngine {
                     val basePlan = if (slAtrOverride != null && rrOverride != null) {
                         SizingUtils.buildExitPlan(slice.last().atrPct, slAtrOverride, rrOverride, config.botConfig, slice.last().adx)
                     } else {
-                        owner.exitPlan(slice.last(), profile, config.botConfig)
+                        gridSig?.plan ?: owner.exitPlan(slice.last(), profile, config.botConfig)
                     } ?: continue
-                    val plan = ProfitGuards.applyRunnerPlan(basePlan, slice.last().adx, config.botConfig).let {
+                    val prePlan = ProfitGuards.applyRunnerPlan(basePlan, slice.last().adx, config.botConfig).let {
                         SizingUtils.applyAntiCrowdStopOffset(side, slice.last().candle.close, it, slice, config.botConfig)
                     }
-                    if (useCostR && !SizingUtils.worthTrading(plan, config.botConfig, owner.id)) {
+                    if (useCostR && !SizingUtils.worthTrading(prePlan, config.botConfig, owner.id, slice)) {
                         skippedCount++
                         continue
                     }
+                    val btRegime = weighted?.regime ?: MarketRegime.SIDEWAY
+                    val detectedAdaptive = weighted?.adaptiveRegime
+                    val regimeW = RegimeRouter.resolveVoteWeight(owner.id, btRegime, detectedAdaptive, config.botConfig)
+                    val isQuiet = detectedAdaptive == AdaptiveRegime.QUIET_RANGE || detectedAdaptive == AdaptiveRegime.SQUEEZE_COIL || btRegime == MarketRegime.SIDEWAY
+                    val conviction = ConvictionScorer.evaluate(
+                        side = side, strategy = owner.id, regimeWeight = regimeW,
+                        isQuietRegime = isQuiet, consensusCount = vote.consensusCount,
+                        signalFrame = slice, plan = prePlan, btcTrend = btcTrendList, flow = null, cfg = config.botConfig
+                    )
+                    if (!conviction.allowEntry) {
+                        skippedCount++
+                        continue
+                    }
+                    val plan = ConvictionScorer.applyAdjustedTp(prePlan, conviction)
                     if (config.botConfig.antiCrowdMode) {
-                        if (ProfitGuards.checkAntiCrowdStructureGuard(side, slice, plan, config.botConfig) != null) {
+                        if (ProfitGuards.checkAntiCrowdHardStructureGuard(slice, config.botConfig) != null) {
                             skippedCount++
                             continue
                         }
-                        val btcTrendList = trendSeriesBySym["BTCUSDT"]?.filter {
-                            it.candle.closeTimeMs <= sigList[symIdx].candle.closeTimeMs
-                        }?.takeLast(10)
                         if (ProfitGuards.checkRelativeStrengthGuard(sym, side, slice, btcTrendList, config.botConfig) != null) {
                             skippedCount++
                             continue
@@ -481,9 +514,6 @@ object BacktestEngine {
                     }
                     var symBeta = 1.0
                     if (config.botConfig.btcBetaMode) {
-                        val btcTrendList = trendSeriesBySym["BTCUSDT"]?.filter {
-                            it.candle.closeTimeMs <= sigList[symIdx].candle.closeTimeMs
-                        }?.takeLast(10)
                         if (!sym.equals("BTCUSDT", ignoreCase = true)) {
                             val btcSigList = signalSeriesBySym["BTCUSDT"]
                             val btcIdx = signalIndexBySymTime["BTCUSDT"]?.get(barTime)
@@ -510,7 +540,8 @@ object BacktestEngine {
                     val maxNotionalByMargin = effMarginCap * config.botConfig.leverage.coerceAtLeast(1)
                     val unitRisk = plan.slPct + lossCost
                     val betaMult = InstitutionalRisk.betaSizeMultiplier(symBeta, config.botConfig).toDouble()
-                    val riskNotional = ((equity * config.botConfig.riskPerTrade.toDouble()) / max(0.0005, unitRisk)) * betaMult
+                    val adaptiveSizeScale = detectedAdaptive?.let { AdaptiveRegimeDetector.sizeScaleFor(it, config.botConfig) } ?: 1.0
+                    val riskNotional = ((equity * config.botConfig.riskPerTrade.toDouble()) / max(0.0005, unitRisk)) * betaMult * conviction.riskScale * adaptiveSizeScale
                     val notional = min(maxNotionalByMargin, riskNotional)
                     val currentOpenRisk = openPositions.values.sumOf { it.notionalUsdt * it.riskFraction * it.sizeFraction }
                     if (currentOpenRisk + notional * unitRisk > equity * maxOpenRiskPct) {
@@ -523,6 +554,7 @@ object BacktestEngine {
                     if (useMakerPending) {
                         pendingLimits[sym] = PendingLimitOrder(
                             side = side,
+                            strategyId = owner.id,
                             limitPrice = entryPx,
                             slPct = plan.slPct,
                             tpPct = plan.tpPct,
@@ -541,7 +573,7 @@ object BacktestEngine {
                             slipPx * (1.0 + plan.tpPct * dir)
                         }
                         openPositions[sym] = SimTrade(
-                            side = side, entry = slipPx, stop = stop, target = target, slPct = plan.slPct,
+                            side = side, strategyId = owner.id, entry = slipPx, stop = stop, target = target, slPct = plan.slPct,
                             riskFraction = unitRisk, notionalUsdt = notional, breakevenMoved = false, partialTaken = false,
                             sizeFraction = 1.0, anchorPrice = slipPx, openTimeMs = slice.last().candle.closeTimeMs,
                             openBarMs = barTime

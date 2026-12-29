@@ -111,16 +111,29 @@ data class AiEntryDecision(
     val invalidationThesisVi: String = ""
 )
 
+data class AiMarketBriefing(
+    val expectedVolatility: String = "NORMAL",
+    val preferredRegime: String = "TREND",
+    val btcBias: AiMarketBias = AiMarketBias.NEUTRAL,
+    val riskBudgetMultiplier: Double = 1.0,
+    val summaryVi: String = "",
+    val updatedAtMs: Long = 0L
+)
+
 enum class AiWatchAction {
     HOLD,
     MOVE_BE,
     TIGHTEN_TRAIL,
+    TAKE_PARTIAL_NOW,
+    EXTEND_TP,
     CLOSE_EARLY;
 
     companion object {
         fun fromRaw(raw: String): AiWatchAction = when (raw.trim().uppercase()) {
             "MOVE_BE", "BREAKEVEN", "BE" -> MOVE_BE
             "TIGHTEN_TRAIL", "TIGHTEN", "TRAIL" -> TIGHTEN_TRAIL
+            "TAKE_PARTIAL_NOW", "TAKE_PARTIAL", "PARTIAL", "PARTIAL_TP" -> TAKE_PARTIAL_NOW
+            "EXTEND_TP", "RUNNER", "EXTEND" -> EXTEND_TP
             "CLOSE_EARLY", "CLOSE", "EXIT" -> CLOSE_EARLY
             else -> HOLD
         }
@@ -131,7 +144,9 @@ data class AiPositionWatchAdvice(
     val slotKey: String,
     val action: AiWatchAction = AiWatchAction.HOLD,
     val confidence: Int = 50,
-    val reasonVi: String = ""
+    val reasonVi: String = "",
+    val partialPct: Double? = null,
+    val thesisInvalidated: Boolean = false
 )
 
 data class AiRegimeProposal(
@@ -143,7 +158,11 @@ data class AiRegimeProposal(
     val verifiedPf: Double? = null,
     val verifiedTrades: Int = 0,
     val applied: Boolean = false,
-    val generatedAtMs: Long = 0L
+    val generatedAtMs: Long = 0L,
+    val strictEntryFilters: Boolean? = null,
+    val runnerModeEnabled: Boolean? = null,
+    val partialTpR: Double? = null,
+    val slAtrOverride: Double? = null
 )
 
 data class AiPostTradeAudit(

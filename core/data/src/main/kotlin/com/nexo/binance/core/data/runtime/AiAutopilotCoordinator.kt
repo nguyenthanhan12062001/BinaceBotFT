@@ -61,8 +61,8 @@ internal class AiAutopilotCoordinator(
         }
     }
 
-    fun strategyWeightFor(symbol: String, strategy: StrategyId): Double =
-        memory.weightFor(symbol, strategy)
+    fun strategyWeightFor(symbol: String, strategy: StrategyId, regime: String = ""): Double =
+        memory.weightFor(symbol, strategy, regime)
 
     suspend fun refreshMemoryWeights() {
         memory.refreshWeightsCache(recentTradesSnapshot())
@@ -177,23 +177,18 @@ internal class AiAutopilotCoordinator(
             return
         }
 
-        val unchanged = rawProposal.targetInterval == cfg.signalInterval &&
-            rawProposal.targetStrategies == cfg.activeStrategies &&
-            rawProposal.useMakerFee == (cfg.entryOrderType == EntryOrderType.LIMIT_MAKER)
-        if (unchanged) {
+        if (AiTunerHelper.isProposalUnchanged(cfg, rawProposal)) {
             onLog(LogLevel.INFO, "AI-TUNE", "AI khuyến nghị GIỮ NGUYÊN cấu hình [${rawProposal.regimeLabel}]: ${rawProposal.reasonVi}")
             onProposedOnly(rawProposal.copy(applied = true, reasonVi = "${rawProposal.reasonVi} (Giữ nguyên cấu hình hiện tại)"))
             return
         }
 
-        val candidateBotCfg = cfg.copy(
-            signalInterval = rawProposal.targetInterval,
-            activeStrategies = rawProposal.targetStrategies,
-            entryOrderType = if (rawProposal.useMakerFee) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET
-        )
+        val candidateBotCfg = AiTunerHelper.applyProposalToConfig(cfg, rawProposal)
+        val btDays = AiTunerHelper.lookbackDaysForInterval(rawProposal.targetInterval)
+        val minOosTrades = AiTunerHelper.minOosTradesForInterval(rawProposal.targetInterval)
         val btConfig = BacktestConfig(
             mode = BacktestMode.PORTFOLIO,
-            days = 3,
+            days = btDays,
             symbols = cfg.symbols,
             signalInterval = rawProposal.targetInterval,
             strategies = rawProposal.targetStrategies,
@@ -201,18 +196,11 @@ internal class AiAutopilotCoordinator(
             useMakerFee = rawProposal.useMakerFee,
             botConfig = candidateBotCfg
         )
+        val symbolsWithBtc = if (candidateBotCfg.btcMacroFilterEnabled && "BTCUSDT" !in cfg.symbols) {
+            cfg.symbols + "BTCUSDT"
+        } else cfg.symbols
         val candlesBySym = runCatching {
-            val endMs = (System.currentTimeMillis() / 60_000L) * 60_000L
-            val startMs = endMs - 3 * 86_400_000L
-            cfg.symbols.associateWith { sym ->
-                val cached = localStore.loadCachedCandles(sym, "1m", startMs)
-                if (cached.size >= 1500) cached
-                else {
-                    val fetched = restClient.fetchKlines(sym, "1m", limit = 1500, dropForming = true)
-                    localStore.cacheCandles(sym, "1m", fetched)
-                    fetched
-                }
-            }
+            AiTunerHelper.loadTunerCandles(symbolsWithBtc, rawProposal.targetInterval, btDays, restClient, localStore)
         }.getOrElse { err ->
             if (err is CancellationException) throw err
             emptyMap()
@@ -220,7 +208,7 @@ internal class AiAutopilotCoordinator(
 
         val btResult = runCatching { BacktestEngine.run(btConfig, candlesBySym) { _, _ -> } }.getOrNull()
         val oos = btResult?.lockedTestStats ?: btResult?.outOfSample
-        if (oos != null && oos.trades >= 100 && oos.profitFactor >= 1.15) {
+        if (oos != null && oos.trades >= minOosTrades && oos.profitFactor >= 1.15) {
             val verified = rawProposal.copy(
                 verifiedPf = oos.profitFactor,
                 verifiedTrades = oos.trades,
@@ -229,7 +217,7 @@ internal class AiAutopilotCoordinator(
             onLog(
                 LogLevel.INFO,
                 "AI-TUNE",
-                "ĐỀ XUẤT ĐẠT CHUẨN [${verified.regimeLabel}] (cần duyệt tay): ${verified.targetInterval} | ${verified.targetStrategies.joinToString { it.shortCode }} | OOS PF=${String.format(Locale.US, "%.2f", oos.profitFactor)} (${oos.trades} lệnh)"
+                "ĐỀ XUẤT ĐẠT CHUẨN [${verified.regimeLabel}] (cần duyệt tay): ${verified.targetInterval} | ${verified.targetStrategies.joinToString { it.shortCode }} | ${btDays}d OOS PF=${String.format(Locale.US, "%.2f", oos.profitFactor)} (${oos.trades}/${minOosTrades} lệnh)"
             )
             memory.recordRegimeOutcome(verified)
             onProposedOnly(verified)
@@ -242,7 +230,7 @@ internal class AiAutopilotCoordinator(
             onLog(
                 LogLevel.INFO,
                 "AI-TUNE",
-                "TỪ CHỐI đề xuất ${rejected.targetInterval} (cần ≥100 lệnh OOS, hiện ${oos?.trades ?: 0} lệnh, PF=${oos?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "-"}) — giữ cấu hình cũ"
+                "TỪ CHỐI đề xuất ${rejected.targetInterval} (${btDays}d, cần ≥$minOosTrades lệnh OOS, hiện ${oos?.trades ?: 0} lệnh, PF=${oos?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "-"}) — giữ cấu hình cũ"
             )
             memory.recordRegimeOutcome(rejected)
             onProposedOnly(rejected)
@@ -294,7 +282,8 @@ internal class AiAutopilotCoordinator(
         cachedRecentTrades = trades
         cachedTradesLoadedMs = System.currentTimeMillis()
         memory.learnFromClosedTrade(closed, trades, wasScaled)
-        val newW = memory.weightFor(closed.symbol, closed.strategy)
+        val newW = memory.weightFor(closed.symbol, closed.strategy, closed.regime)
+        val regTag = closed.regime.takeIf { it.isNotBlank() }?.let { " [$it]" } ?: ""
         val isWin = closed.netPnl > 0
         val tag = if (isWin) "AI-WIN" else "AI-MEM"
         val outcomeLabel = if (isWin) "lãi" else "lỗ"
@@ -302,7 +291,7 @@ internal class AiAutopilotCoordinator(
         onLog(
             LogLevel.INFO,
             tag,
-            "Học từ lệnh $outcomeLabel ${closed.symbol} ${closed.strategy.shortCode} (${String.format(Locale.US, "%+.2f", closed.netPnl)} USDT) • trọng số=${String.format(Locale.US, "%.2f", newW)}x"
+            "Học từ lệnh $outcomeLabel ${closed.symbol} ${closed.strategy.shortCode}$regTag (${String.format(Locale.US, "%+.2f", closed.netPnl)} USDT) • trọng số=${String.format(Locale.US, "%.2f", newW)}x"
         )
     }
 
@@ -388,7 +377,8 @@ internal class AiAutopilotCoordinator(
         onTunerProposalOnly: (AiRegimeProposal) -> Unit,
         onSmartPicks: suspend (List<SmartScanPick>) -> Unit,
         loadRecentTrades: suspend () -> List<ClosedTradeRecord>,
-        onAutoAudit: (AiPostTradeAudit) -> Unit
+        onAutoAudit: (AiPostTradeAudit) -> Unit,
+        biasCache: AiContextBiasCache? = null
     ) {
         // SmartScanner is pure quant — always runs independently of AI mode/quota.
         if (cfg.smartScannerEnabled) {
@@ -397,6 +387,11 @@ internal class AiAutopilotCoordinator(
         val aiActive = cfg.intelligenceMode == BotIntelligenceMode.AI_HYBRID &&
             (!cfg.autoFallbackToPureOnLimit || !gemini.quota.isBreakerTripped())
         if (!aiActive) return
+
+        if (biasCache != null) {
+            val ofMap = cfg.symbols.mapNotNull { sym -> marketFeed.orderflowFor(sym)?.let { sym to it } }.toMap()
+            AiBriefingHelper.refreshIfDue(gemini, biasCache, snaps, ofMap, newsGate, onLog)
+        }
 
         if (cfg.aiPositionWatcherEnabled && slots.isNotEmpty()) {
             watchPositionsIfDue(slots, analyzedMap, newsGate, applyWatchAdvice)

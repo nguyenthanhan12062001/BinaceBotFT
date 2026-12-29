@@ -240,6 +240,29 @@ object ProfitGuards {
     }
 
     /**
+     * Hard structural guard only: rejects EMA overstretch (>1.8 ATR) and dual-wick/Bart whipsaw,
+     * delegating 30-bar swing room & TP pull-in to probabilistic ConvictionScorer.
+     */
+    fun checkAntiCrowdHardStructureGuard(
+        signalFrame: List<AnalyzedCandle>,
+        cfg: BotConfig
+    ): String? {
+        if (!cfg.antiCrowdMode || signalFrame.size < 12) return null
+        val cur = signalFrame.last()
+        val close = cur.candle.close
+        if (close <= 0.0) return null
+        val fastEma = cur.fastEma
+        val atr = cur.atr
+        if (fastEma != null && atr != null && atr > 0.0) {
+            val stretch = kotlin.math.abs(close - fastEma) / atr
+            if (stretch > 1.8) {
+                return "giá giãn xa EMA (${fmt2(stretch)} ATR > 1.8) -> tránh đu đỉnh/đáy"
+            }
+        }
+        return checkWhipsawGuard(signalFrame, cfg)
+    }
+
+    /**
      * Detects two-sided liquidity whipsaw / Bart chop:
      * 1) >= 3 of the last 5 bars exhibit dual long wicks (>= 30% range each)
      * 2) Last 2 bars swept BOTH the prior 10-bar high and low and closed back inside.

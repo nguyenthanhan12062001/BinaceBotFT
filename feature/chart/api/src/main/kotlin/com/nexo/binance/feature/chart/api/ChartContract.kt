@@ -31,7 +31,9 @@ data class ChartUiState(
     val isAnalyzingAi: Boolean = false,
     val aiError: String? = null,
     val aiAnalysis: AiChartAnalysis? = null,
-    val aiNewsGate: AiNewsGateStatus? = null
+    val aiNewsGate: AiNewsGateStatus? = null,
+    val fundingRate: Double? = null,
+    val nextFundingTimeMs: Long? = null
 )
 
 sealed interface ChartUiEvent {
