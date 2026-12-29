@@ -197,10 +197,34 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
             }
             QuantCard(containerColor = BotColors.SurfaceTerminal) {
                 val feeTag = if (res.config.useMakerFee) "MAKER" else "TAKER"
+                val q = res.quantMetrics
+                val precisionTag = buildString {
+                    if (q.intraBar1mUsed) append(" | 1m Intra-bar")
+                    if (q.historicalFundingUsed) append(" | Hist Funding")
+                }
                 Text(
-                    "Mode: ${res.config.mode.name} | Fee: $feeTag | Period: ${res.config.days}d | Profile: ${res.config.signalInterval} | Symbols: ${res.config.symbols.size}",
+                    "Mode: ${res.config.mode.name} | Fee: $feeTag | Period: ${res.config.days}d | Profile: ${res.config.signalInterval} | Symbols: ${res.config.symbols.size}$precisionTag",
                     fontFamily = MonoFontFamily, fontSize = 10.sp, color = BotColors.TextSecondary
                 )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Quant: Sharpe ${String.format(Locale.US, "%.2f", q.sharpeRatio)} • Sortino ${String.format(Locale.US, "%.2f", q.sortinoRatio)} • Calmar ${String.format(Locale.US, "%.2f", q.calmarRatio)} | MC(500x) Med ${DecimalMath.formatPct(q.monteCarloMedianRetPct, true)} • P95 DD -${DecimalMath.formatPct(q.monteCarloP95DdPct)} • Ruin ${String.format(Locale.US, "%.1f%%", q.monteCarloRuinProbPct)}",
+                    fontFamily = MonoFontFamily, fontSize = 10.sp, color = BotColors.Cyan
+                )
+            }
+            if (res.walkForwardWindows.isNotEmpty()) {
+                QuantCard(containerColor = BotColors.SurfaceTerminal) {
+                    Text("Walk-Forward (${res.walkForwardWindows.size} cửa sổ cuốn chiếu)", style = MaterialTheme.typography.titleSmall, color = BotColors.Purple, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    res.walkForwardWindows.forEach { w ->
+                        val ws = w.stats
+                        Text(
+                            "W${w.windowIndex}: ${ws.trades} lệnh • Win ${DecimalMath.formatPct(ws.winRatePct)} • PF ${String.format(Locale.US, "%.2f", ws.profitFactor)} • Ret ${DecimalMath.formatPct(ws.totalReturnPct, true)} • DD -${DecimalMath.formatPct(ws.maxDrawdownPct)}",
+                            fontFamily = MonoFontFamily, fontSize = 10.sp,
+                            color = if (ws.totalReturnPct >= 0.0) BotColors.Profit else BotColors.Loss
+                        )
+                    }
+                }
             }
         }
         if (st.gridCandidates.isNotEmpty()) {

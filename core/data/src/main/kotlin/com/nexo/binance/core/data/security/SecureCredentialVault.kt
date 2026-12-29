@@ -90,6 +90,14 @@ class SecureCredentialVault(context: Context) {
         get() = getSecret(KEY_GEMINI_API)
         set(value) = saveSecret(KEY_GEMINI_API, value)
 
+    var fallbackApiKey: String
+        get() = getSecret(KEY_FALLBACK_AI_API)
+        set(value) = saveSecret(KEY_FALLBACK_AI_API, value)
+
+    var webhookToken: String
+        get() = getSecret(KEY_WEBHOOK_TOKEN)
+        set(value) = saveSecret(KEY_WEBHOOK_TOKEN, value)
+
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "botft_master_aes_key"
@@ -102,5 +110,7 @@ class SecureCredentialVault(context: Context) {
         const val KEY_TG_TOKEN = "telegram_bot_token"
         const val KEY_TG_CHAT = "telegram_chat_id"
         const val KEY_GEMINI_API = "gemini_api_key"
+        const val KEY_FALLBACK_AI_API = "fallback_ai_api_key"
+        const val KEY_WEBHOOK_TOKEN = "webhook_secret_token"
     }
 }

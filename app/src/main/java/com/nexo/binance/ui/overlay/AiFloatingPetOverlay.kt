@@ -1,14 +1,7 @@
 package com.nexo.binance.ui.overlay
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -17,16 +10,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,15 +19,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -61,10 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexo.binance.core.designsystem.theme.BotColors
 import com.nexo.binance.core.designsystem.theme.MonoFontFamily
-import com.nexo.binance.core.model.AiActiveThought
-import com.nexo.binance.core.model.AiOverlayMode
-import com.nexo.binance.core.model.LogEvent
+import com.nexo.binance.core.model.*
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -76,6 +52,23 @@ fun AiReasoningOverlay(
     thought: AiActiveThought,
     allLogs: List<LogEvent>,
     effectiveModeLabel: String,
+    quotaLabel: String = "",
+    telemetryPillText: String = "",
+    breakerTripped: Boolean = false,
+    bubbleFilter: AiBubbleFilter = AiBubbleFilter.TRADES_ALERTS,
+    showTelemetryPill: Boolean = true,
+    activeScreenName: String = "Dashboard",
+    approvals: List<AiPendingApproval> = emptyList(),
+    chatMessages: List<AiChatMessage> = emptyList(),
+    isChatSending: Boolean = false,
+    onSetIntelligenceMode: (BotIntelligenceMode) -> Unit = {},
+    onScanNewsNow: () -> Unit = {},
+    onWatchPositionsNow: () -> Unit = {},
+    onResetBreaker: () -> Unit = {},
+    onApproveCard: (String) -> Unit = {},
+    onDismissCard: (String) -> Unit = {},
+    onSendChat: (String) -> Unit = {},
+    onOpenControlCenter: () -> Unit = {},
     onSavePosition: (Float, Float) -> Unit,
     onHideOverlay: () -> Unit,
     onOpenFullLogs: () -> Unit,
@@ -88,7 +81,7 @@ fun AiReasoningOverlay(
     var unreadCount by remember { mutableIntStateOf(0) }
     var bubbleText by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(aiLogs.firstOrNull()?.id) {
+    LaunchedEffect(aiLogs.firstOrNull()?.id, bubbleFilter) {
         val newest = aiLogs.firstOrNull() ?: return@LaunchedEffect
         if (lastSeenId == 0L) {
             lastSeenId = newest.id
@@ -97,7 +90,12 @@ fun AiReasoningOverlay(
         if (newest.id != lastSeenId) {
             lastSeenId = newest.id
             unreadCount = (unreadCount + 1).coerceAtMost(99)
-            bubbleText = "[${newest.tag}] ${newest.message}"
+            val show = when (bubbleFilter) {
+                AiBubbleFilter.OFF -> false
+                AiBubbleFilter.ALL -> true
+                AiBubbleFilter.TRADES_ALERTS -> newest.tag in setOf("AI-ENTRY", "AI-WATCH", "AI-GUARD", "AI-NEWS") || newest.level != LogLevel.INFO
+            }
+            if (show) bubbleText = "[${newest.tag}] ${newest.message}"
         }
     }
 
@@ -113,30 +111,32 @@ fun AiReasoningOverlay(
         AiOverlayMode.COLLAPSIBLE_BAR -> {
             Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 AiCollapsibleBarOverlay(
-                    thought = thought,
-                    aiLogs = aiLogs,
-                    effectiveModeLabel = effectiveModeLabel,
-                    unreadCount = unreadCount,
+                    thought = thought, aiLogs = aiLogs, effectiveModeLabel = effectiveModeLabel,
+                    unreadCount = unreadCount + approvals.size, quotaLabel = quotaLabel, breakerTripped = breakerTripped,
+                    activeScreenName = activeScreenName, approvals = approvals, chatMessages = chatMessages, isChatSending = isChatSending,
                     onRead = { unreadCount = 0; bubbleText = null },
-                    onHideOverlay = onHideOverlay,
-                    onOpenFullLogs = onOpenFullLogs
+                    onSetIntelligenceMode = onSetIntelligenceMode, onScanNewsNow = onScanNewsNow,
+                    onWatchPositionsNow = onWatchPositionsNow, onResetBreaker = onResetBreaker,
+                    onApproveCard = onApproveCard, onDismissCard = onDismissCard, onSendChat = onSendChat,
+                    onOpenControlCenter = onOpenControlCenter, onHideOverlay = onHideOverlay, onOpenFullLogs = onOpenFullLogs
                 )
             }
         }
         AiOverlayMode.FLOATING_PET -> {
             FloatingPetCanvas(
-                savedPosX = savedPosX,
-                savedPosY = savedPosY,
-                thought = thought,
-                aiLogs = aiLogs,
-                effectiveModeLabel = effectiveModeLabel,
-                unreadCount = unreadCount,
-                bubbleText = bubbleText,
+                savedPosX = savedPosX, savedPosY = savedPosY, thought = thought, aiLogs = aiLogs,
+                effectiveModeLabel = effectiveModeLabel, quotaLabel = quotaLabel,
+                telemetryPillText = telemetryPillText, breakerTripped = breakerTripped,
+                showTelemetryPill = showTelemetryPill, activeScreenName = activeScreenName,
+                approvals = approvals, chatMessages = chatMessages, isChatSending = isChatSending,
+                unreadCount = unreadCount + approvals.size, bubbleText = bubbleText,
+                onDismissBubble = { bubbleText = null },
                 onRead = { unreadCount = 0; bubbleText = null },
-                onSavePosition = onSavePosition,
-                onHideOverlay = onHideOverlay,
-                onOpenFullLogs = onOpenFullLogs,
-                modifier = modifier
+                onSetIntelligenceMode = onSetIntelligenceMode, onScanNewsNow = onScanNewsNow,
+                onWatchPositionsNow = onWatchPositionsNow, onResetBreaker = onResetBreaker,
+                onApproveCard = onApproveCard, onDismissCard = onDismissCard, onSendChat = onSendChat,
+                onOpenControlCenter = onOpenControlCenter, onSavePosition = onSavePosition,
+                onHideOverlay = onHideOverlay, onOpenFullLogs = onOpenFullLogs, modifier = modifier
             )
         }
     }
@@ -144,44 +144,46 @@ fun AiReasoningOverlay(
 
 @Composable
 private fun FloatingPetCanvas(
-    savedPosX: Float,
-    savedPosY: Float,
-    thought: AiActiveThought,
-    aiLogs: List<LogEvent>,
-    effectiveModeLabel: String,
-    unreadCount: Int,
-    bubbleText: String?,
-    onRead: () -> Unit,
-    onSavePosition: (Float, Float) -> Unit,
-    onHideOverlay: () -> Unit,
-    onOpenFullLogs: () -> Unit,
-    modifier: Modifier = Modifier
+    savedPosX: Float, savedPosY: Float, thought: AiActiveThought, aiLogs: List<LogEvent>,
+    effectiveModeLabel: String, quotaLabel: String, telemetryPillText: String, breakerTripped: Boolean,
+    showTelemetryPill: Boolean, activeScreenName: String, approvals: List<AiPendingApproval>,
+    chatMessages: List<AiChatMessage>, isChatSending: Boolean, unreadCount: Int, bubbleText: String?,
+    onDismissBubble: () -> Unit, onRead: () -> Unit,
+    onSetIntelligenceMode: (BotIntelligenceMode) -> Unit, onScanNewsNow: () -> Unit,
+    onWatchPositionsNow: () -> Unit, onResetBreaker: () -> Unit,
+    onApproveCard: (String) -> Unit, onDismissCard: (String) -> Unit, onSendChat: (String) -> Unit,
+    onOpenControlCenter: () -> Unit, onSavePosition: (Float, Float) -> Unit,
+    onHideOverlay: () -> Unit, onOpenFullLogs: () -> Unit, modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
     var expanded by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
+    var lastTouchMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var idleFaded by remember { mutableStateOf(false) }
     var normX by remember(savedPosX) { mutableFloatStateOf(savedPosX.coerceIn(0f, 1f)) }
     var normY by remember(savedPosY) { mutableFloatStateOf(savedPosY.coerceIn(0f, 1f)) }
 
-    val animX by animateFloatAsState(
-        targetValue = normX,
-        animationSpec = if (isDragging) tween(0) else spring(dampingRatio = 0.78f, stiffness = 420f),
-        label = "pet_x"
-    )
-    val animY by animateFloatAsState(
-        targetValue = normY,
-        animationSpec = if (isDragging) tween(0) else spring(dampingRatio = 0.85f, stiffness = 420f),
-        label = "pet_y"
-    )
+    // Auto-Fade to 0.45f after 4.5s without interaction so charts stay unobstructed.
+    LaunchedEffect(lastTouchMs, expanded, isDragging, thought.isThinking, bubbleText) {
+        if (expanded || isDragging || thought.isThinking || bubbleText != null || approvals.isNotEmpty()) {
+            idleFaded = false
+        } else {
+            delay(4_500L)
+            idleFaded = true
+        }
+    }
+
+    val targetAlpha = if (idleFaded) 0.45f else 1f
+    val smoothAlpha by animateFloatAsState(targetAlpha, tween(320), label = "pet_alpha")
+    val animX by animateFloatAsState(normX, if (isDragging) tween(0) else spring(0.78f, 420f), label = "pet_x")
+    val animY by animateFloatAsState(normY, if (isDragging) tween(0) else spring(0.85f, 420f), label = "pet_y")
 
     val pulseTransition = rememberInfiniteTransition(label = "pet_pulse")
     val pulseScale by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (thought.isThinking) 1.12f else 1f,
-        animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Reverse),
-        label = "pet_scale"
+        initialValue = 1f, targetValue = if (thought.isThinking) 1.14f else 1f,
+        animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Reverse), label = "pet_scale"
     )
-    val accent = toneColor(thought.tone)
+    val accent = toneColor(if (breakerTripped) AiThoughtTone.ERROR else thought.tone)
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val padPx = with(density) { 10.dp.toPx() }
@@ -189,120 +191,114 @@ private fun FloatingPetCanvas(
         val petSizePx = with(density) { petSizeDp.toPx() }
         val maxXPx = (constraints.maxWidth - petSizePx - padPx * 2f).coerceAtLeast(1f)
         val maxYPx = (constraints.maxHeight - petSizePx - padPx * 2f).coerceAtLeast(1f)
-
         val petXPx = padPx + animX * maxXPx
         val petYPx = padPx + animY * maxYPx
-
         val dismissCenterX = constraints.maxWidth / 2f
         val dismissCenterY = constraints.maxHeight - with(density) { 54.dp.toPx() }
-        val petCenterX = petXPx + petSizePx / 2f
-        val petCenterY = petYPx + petSizePx / 2f
-        val overDismiss = isDragging && hypot(petCenterX - dismissCenterX, petCenterY - dismissCenterY) < with(density) { 68.dp.toPx() }
-
-        // Speech bubble pops next to the collapsed pet for ~3.6s on new AI events.
+        val overDismiss = isDragging && hypot(petXPx + petSizePx / 2f - dismissCenterX, petYPx + petSizePx / 2f - dismissCenterY) < with(density) { 68.dp.toPx() }
         val snappedRight = animX >= 0.5f
-        val showBubble = !expanded && !isDragging && bubbleText != null
+
+        // Mini Telemetry Pill next to Pet
+        if (!expanded && !isDragging && showTelemetryPill && telemetryPillText.isNotBlank() && bubbleText == null) {
+            Box(
+                modifier = Modifier
+                    .offset {
+                        val pillW = with(density) { 132.dp.toPx() }
+                        val px = if (snappedRight) (petXPx - pillW - with(density) { 6.dp.toPx() }).coerceAtLeast(padPx)
+                        else (petXPx + petSizePx + with(density) { 6.dp.toPx() }).coerceAtMost(constraints.maxWidth - pillW - padPx)
+                        IntOffset(px.roundToInt(), (petYPx + with(density) { 13.dp.toPx() }).roundToInt())
+                    }
+                    .alpha(smoothAlpha)
+                    .widthIn(max = 132.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(BotColors.SurfaceTerminal.copy(alpha = 0.80f))
+                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .clickable { lastTouchMs = System.currentTimeMillis(); expanded = true; onRead() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(telemetryPillText, fontSize = 9.sp, fontFamily = MonoFontFamily, color = BotColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        // Swipeable speech bubble
         AnimatedVisibility(
-            visible = showBubble,
+            visible = !expanded && !isDragging && bubbleText != null,
             enter = fadeIn() + scaleIn(initialScale = 0.88f),
             exit = fadeOut() + scaleOut(targetScale = 0.88f),
-            modifier = Modifier
-                .offset {
-                    val bubbleEstW = with(density) { 216.dp.toPx() }
-                    val bx = if (snappedRight) (petXPx - bubbleEstW - with(density) { 8.dp.toPx() }).coerceAtLeast(padPx)
-                    else (petXPx + petSizePx + with(density) { 8.dp.toPx() }).coerceAtMost(constraints.maxWidth - bubbleEstW - padPx)
-                    IntOffset(bx.roundToInt(), (petYPx + with(density) { 4.dp.toPx() }).roundToInt())
-                }
+            modifier = Modifier.offset {
+                val bubbleEstW = with(density) { 216.dp.toPx() }
+                val bx = if (snappedRight) (petXPx - bubbleEstW - with(density) { 8.dp.toPx() }).coerceAtLeast(padPx)
+                else (petXPx + petSizePx + with(density) { 8.dp.toPx() }).coerceAtMost(constraints.maxWidth - bubbleEstW - padPx)
+                IntOffset(bx.roundToInt(), (petYPx + with(density) { 4.dp.toPx() }).roundToInt())
+            }
         ) {
             Row(
                 modifier = Modifier
                     .widthIn(min = 120.dp, max = 216.dp)
                     .frostedGlassSurface(accent = accent, cornerRadius = 14)
-                    .clickable {
-                        expanded = true
-                        onRead()
+                    .pointerInput(bubbleText) {
+                        var totalDx = 0f
+                        detectHorizontalDragGestures(onDragEnd = { if (abs(totalDx) > 48f) onDismissBubble(); totalDx = 0f }) { _, dragAmount -> totalDx += dragAmount }
                     }
+                    .clickable { lastTouchMs = System.currentTimeMillis(); expanded = true; onRead() }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = bubbleText.orEmpty(),
-                    fontSize = 10.sp,
-                    color = BotColors.TextPrimary,
-                    fontFamily = MonoFontFamily,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 14.sp
-                )
+                Text(bubbleText.orEmpty(), fontSize = 10.sp, color = BotColors.TextPrimary, fontFamily = MonoFontFamily, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 14.sp)
             }
         }
 
-        // Expanded frosted-glass floating log panel anchored inside screen bounds.
+        // Expanded Control Hub Panel
         AnimatedVisibility(
             visible = expanded,
             enter = fadeIn() + scaleIn(initialScale = 0.92f),
             exit = fadeOut() + scaleOut(targetScale = 0.92f),
-            modifier = Modifier
-                .align(if (normY > 0.5f) Alignment.BottomCenter else Alignment.TopCenter)
-                .padding(horizontal = 12.dp, vertical = 14.dp)
+            modifier = Modifier.align(if (normY > 0.5f) Alignment.BottomCenter else Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 14.dp)
         ) {
             AiGlassLogPanel(
-                thought = thought,
-                aiLogs = aiLogs,
-                effectiveModeLabel = effectiveModeLabel,
-                maxListHeightDp = 240,
-                modifier = Modifier.widthIn(max = 360.dp),
-                onCollapse = { expanded = false },
-                onHideOverlay = {
-                    expanded = false
-                    onHideOverlay()
-                },
-                onOpenFullLogs = {
-                    expanded = false
-                    onOpenFullLogs()
-                }
+                thought = thought, aiLogs = aiLogs, effectiveModeLabel = effectiveModeLabel,
+                quotaLabel = quotaLabel, breakerTripped = breakerTripped, activeScreenName = activeScreenName,
+                approvals = approvals, chatMessages = chatMessages, isChatSending = isChatSending,
+                maxListHeightDp = 240, modifier = Modifier.widthIn(max = 370.dp),
+                onSetIntelligenceMode = onSetIntelligenceMode, onScanNewsNow = onScanNewsNow,
+                onWatchPositionsNow = onWatchPositionsNow, onResetBreaker = onResetBreaker,
+                onApproveCard = onApproveCard, onDismissCard = onDismissCard, onSendChat = onSendChat,
+                onOpenControlCenter = { expanded = false; onOpenControlCenter() },
+                onCollapse = { expanded = false; lastTouchMs = System.currentTimeMillis() },
+                onHideOverlay = { expanded = false; onHideOverlay() },
+                onOpenFullLogs = { expanded = false; onOpenFullLogs() }
             )
         }
 
-        // Messenger-style drag-to-hide target at bottom center.
+        // Drag-to-hide bottom target
         AnimatedVisibility(
-            visible = isDragging,
-            enter = fadeIn() + scaleIn(),
-            exit = fadeOut() + scaleOut(),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 26.dp)
+            visible = isDragging, enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut(),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp)
         ) {
             Box(
-                modifier = Modifier
-                    .size(if (overDismiss) 60.dp else 52.dp)
-                    .clip(CircleShape)
+                modifier = Modifier.size(if (overDismiss) 60.dp else 52.dp).clip(CircleShape)
                     .background(if (overDismiss) BotColors.Loss.copy(alpha = 0.85f) else BotColors.SurfaceElevated.copy(alpha = 0.82f))
                     .border(1.5.dp, if (overDismiss) Color.White else BotColors.Loss.copy(alpha = 0.7f), CircleShape),
                 contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Filled.Close, contentDescription = "Thả để ẩn AI Pet", tint = Color.White, modifier = Modifier.size(24.dp))
-            }
+            ) { Icon(Icons.Filled.Close, contentDescription = "Thả để ẩn AI Pet", tint = Color.White, modifier = Modifier.size(24.dp)) }
         }
 
-        // Floating draggable AI Pet orb (52dp meets >=48dp touch target).
+        // Floating Pet orb with breathing Status Ring & Auto-Fade
         if (!expanded) {
             Box(
                 modifier = Modifier
                     .offset { IntOffset(petXPx.roundToInt(), petYPx.roundToInt()) }
                     .size(petSizeDp)
+                    .alpha(smoothAlpha)
                     .pointerInput(maxXPx, maxYPx) {
                         detectDragGestures(
-                            onDragStart = { isDragging = true },
+                            onDragStart = { isDragging = true; lastTouchMs = System.currentTimeMillis() },
                             onDragCancel = { isDragging = false },
                             onDragEnd = {
-                                val endCenterX = padPx + normX * maxXPx + petSizePx / 2f
-                                val endCenterY = padPx + normY * maxYPx + petSizePx / 2f
-                                val shouldHide = hypot(endCenterX - dismissCenterX, endCenterY - dismissCenterY) < with(density) { 68.dp.toPx() }
+                                val shouldHide = hypot(padPx + normX * maxXPx + petSizePx / 2f - dismissCenterX, padPx + normY * maxYPx + petSizePx / 2f - dismissCenterY) < with(density) { 68.dp.toPx() }
                                 isDragging = false
-                                if (shouldHide) {
-                                    onHideOverlay()
-                                } else {
+                                lastTouchMs = System.currentTimeMillis()
+                                if (shouldHide) onHideOverlay() else {
                                     val snapped = if (normX >= 0.5f) 1f else 0f
                                     normX = snapped
                                     onSavePosition(snapped, normY)
@@ -315,63 +311,28 @@ private fun FloatingPetCanvas(
                             }
                         )
                     }
-                    .clickable {
-                        expanded = true
-                        onRead()
-                    }
+                    .clickable { lastTouchMs = System.currentTimeMillis(); expanded = true; onRead() }
                     .testTag("ai_pet_fab")
             ) {
-                if (thought.isThinking) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .scale(pulseScale)
-                            .alpha(0.35f)
-                            .clip(CircleShape)
-                            .background(accent)
-                    )
+                if (thought.isThinking || approvals.isNotEmpty()) {
+                    Box(Modifier.fillMaxSize().scale(pulseScale).alpha(0.35f).clip(CircleShape).background(accent))
                 }
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .shadow(12.dp, CircleShape, ambientColor = accent.copy(alpha = 0.4f))
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(
-                                    BotColors.SurfaceElevated.copy(alpha = 0.90f),
-                                    BotColors.SurfaceTerminal.copy(alpha = 0.80f)
-                                )
-                            )
-                        )
-                        .border(2.dp, accent.copy(alpha = 0.9f), CircleShape),
+                    modifier = Modifier.fillMaxSize().shadow(12.dp, CircleShape, ambientColor = accent.copy(alpha = 0.45f)).clip(CircleShape)
+                        .background(Brush.radialGradient(listOf(BotColors.SurfaceElevated.copy(alpha = 0.92f), BotColors.SurfaceTerminal.copy(alpha = 0.82f))))
+                        .border(2.5.dp, accent.copy(alpha = 0.92f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = "AI Pet — chạm để xem suy luận AI",
-                        tint = accent,
-                        modifier = Modifier.size(24.dp)
-                    )
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = "AI Pet — chạm để mở Control Hub", tint = accent, modifier = Modifier.size(24.dp))
                 }
                 if (unreadCount > 0) {
                     Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .clip(CircleShape)
-                            .background(BotColors.Loss)
-                            .border(1.dp, BotColors.Background, CircleShape)
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                        modifier = Modifier.align(Alignment.TopEnd).clip(CircleShape)
+                            .background(if (approvals.isNotEmpty()) BotColors.Warning else BotColors.Loss)
+                            .border(1.dp, BotColors.Background, CircleShape).padding(horizontal = 5.dp, vertical = 1.dp)
                     ) {
-                        Text(
-                            text = if (unreadCount > 9) "9+" else unreadCount.toString(),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
+                        Text(if (unreadCount > 9) "9+" else unreadCount.toString(), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
-                } else {
-                    Spacer(Modifier.width(0.dp))
                 }
             }
         }

@@ -250,6 +250,20 @@ class BinanceFuturesClient(
         }.onFailure { if (it is CancellationException) throw it }.getOrNull()
     }
 
+    override val supportsMakerLimitTp: Boolean get() = true
+
+    override suspend fun placeLimitTp(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        price: BigDecimal,
+        clientOrderId: String
+    ): String {
+        val params = HedgeModeParams.limitTpParams(symbol, side, qty, price, clientOrderId)
+        val raw = executeSigned("POST", "/fapi/v1/order", params, allowRateRetry = false)
+        return runCatching { JSONObject(raw).optString("status", "NEW") }.getOrDefault("NEW")
+    }
+
     override suspend fun limitMakerEntry(
         symbol: String,
         side: PositionSide,
@@ -294,6 +308,25 @@ class BinanceFuturesClient(
                 )
             }
         }
+        runCatching {
+            val closeSide = if (side == PositionSide.LONG) "SELL" else "BUY"
+            val openRaw = executeSigned("GET", "/fapi/v1/openOrders", mapOf("symbol" to symbol))
+            val openArr = JSONArray(openRaw)
+            for (i in 0 until openArr.length()) {
+                val o = openArr.getJSONObject(i)
+                val cid = o.optString("clientOrderId", "")
+                if (o.optString("type") == "LIMIT" && o.optString("positionSide") == side.id &&
+                    o.optString("side") == closeSide && cid.startsWith(PREFIX)
+                ) {
+                    out += ProtectionOrder(
+                        id = "LIMIT:${o.get("orderId")}",
+                        symbol = symbol, side = side, type = "LIMIT",
+                        triggerPrice = BigDecimal(o.getString("price")),
+                        clientAlgoId = cid, createdAtMs = o.optLong("time", 0L)
+                    )
+                }
+            }
+        }
         return out
     }
 
@@ -309,7 +342,11 @@ class BinanceFuturesClient(
     }
 
     override suspend fun cancelProtection(symbol: String, orderId: String) {
-        executeSigned("DELETE", "/fapi/v1/algoOrder", mapOf("symbol" to symbol, "algoId" to orderId))
+        if (orderId.startsWith("LIMIT:")) {
+            executeSigned("DELETE", "/fapi/v1/order", mapOf("symbol" to symbol, "orderId" to orderId.removePrefix("LIMIT:")))
+        } else {
+            executeSigned("DELETE", "/fapi/v1/algoOrder", mapOf("symbol" to symbol, "algoId" to orderId))
+        }
     }
 
     override suspend fun cancelOrder(symbol: String, clientOrderId: String) {

@@ -161,6 +161,7 @@ class AiRuntimeCoordinator(
     fun strategyWeightFor(symbol: String, strategy: StrategyId): Double = autopilot.strategyWeightFor(symbol, strategy)
     suspend fun refreshMemoryWeights() = autopilot.refreshMemoryWeights()
     suspend fun onTradeClosed(closed: ClosedTradeRecord) = autopilot.onTradeClosed(closed)
+    suspend fun pinMemory(id: Long, pinned: Boolean) = localStore.pinAiMemory(id, pinned)
     suspend fun deleteMemory(id: Long) = localStore.deleteAiMemory(id)
     suspend fun clearMemories() = localStore.clearAiMemories()
 

@@ -77,7 +77,10 @@ import com.nexo.binance.core.designsystem.theme.BotFTTheme
 import com.nexo.binance.core.model.AppLanguage
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.service.BotForegroundService
-import com.nexo.binance.ui.overlay.AiReasoningOverlay
+import com.nexo.binance.ui.overlay.AiControlCenterSheet
+import com.nexo.binance.ui.overlay.AiOverlayShellHost
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.runtime.LaunchedEffect
 import com.nexo.binance.feature.backtest.api.BacktestRoute
 import com.nexo.binance.feature.backtest.impl.BacktestScreen
 import com.nexo.binance.feature.backtest.impl.BacktestViewModel
@@ -174,12 +177,10 @@ private fun BotFTRootShell(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     var showMoreSheet by remember { mutableStateOf(false) }
-
+    var showAiCenter by remember { mutableStateOf(false) }
     val chartVm: ChartViewModel = viewModel(factory = runtimeFactory(runtime) { ChartViewModel(it) })
     val cfg by runtime.configFlow.collectAsStateWithLifecycle(initialValue = BotConfig())
-    val aiThought by runtime.ai.activeThought.collectAsStateWithLifecycle()
-    val snap by runtime.snapshot.collectAsStateWithLifecycle()
-    val allLogs by runtime.logsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    LaunchedEffect(currentRoute) { runtime.control.activeScreenName = currentRoute ?: "Dashboard" }
     val startDestination = if (startOnOnboarding) OnboardingRoute.ROUTE else DashboardRoute.ROUTE
 
     fun navigateTab(route: String) {
@@ -326,19 +327,19 @@ private fun BotFTRootShell(
                 }
             }
             if (showBottomBar && currentRoute != LogsRoute.ROUTE) {
-                AiReasoningOverlay(
-                    mode = cfg.aiOverlayMode,
-                    savedPosX = cfg.aiOverlayPosX,
-                    savedPosY = cfg.aiOverlayPosY,
-                    thought = aiThought,
-                    allLogs = allLogs,
-                    effectiveModeLabel = snap.aiEffectiveModeLabel,
-                    onSavePosition = { x, y -> runtime.setAiOverlayPosition(x, y) },
-                    onHideOverlay = { runtime.setAiOverlayMode(com.nexo.binance.core.model.AiOverlayMode.OFF) },
+                AiOverlayShellHost(
+                    runtime = runtime,
+                    cfg = cfg,
+                    currentRoute = currentRoute,
+                    onOpenControlCenter = { showAiCenter = true },
                     onOpenFullLogs = { navigateTab(LogsRoute.ROUTE) }
                 )
             }
         }
+    }
+
+    if (showAiCenter) {
+        AiControlCenterSheet(runtime = runtime, onDismiss = { showAiCenter = false })
     }
 
     if (showMoreSheet) {
@@ -364,6 +365,16 @@ private fun BotFTRootShell(
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
                 HorizontalDivider(color = BotColors.Border)
+                MoreMenuRow(
+                    icon = Icons.Filled.AutoAwesome,
+                    title = "AI Control Center",
+                    subtitle = "Scorecard, Rules, Multi-LLM, Grid, Funding Arb, Arena",
+                    accent = BotColors.Cyan,
+                    tag = "more_ai_center"
+                ) {
+                    showMoreSheet = false
+                    showAiCenter = true
+                }
                 MoreMenuRow(
                     icon = Icons.Filled.Science,
                     title = s.navBacktest,

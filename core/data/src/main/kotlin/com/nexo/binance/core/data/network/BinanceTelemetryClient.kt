@@ -149,6 +149,46 @@ class BinanceTelemetryClient(
         }.onFailure { if (it is CancellationException) throw it }.getOrNull()
     }
 
+    suspend fun fetchFundingHistory(symbol: String, startTimeMs: Long, endTimeMs: Long): List<Pair<Long, Double>> =
+        runCatching {
+            val raw = restClient.executePublic(
+                "/fapi/v1/fundingRate",
+                mapOf(
+                    "symbol" to symbol,
+                    "startTime" to startTimeMs.toString(),
+                    "endTime" to endTimeMs.toString(),
+                    "limit" to "1000"
+                )
+            )
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.getJSONObject(i)
+                val ts = obj.optLong("fundingTime", 0L)
+                val rate = obj.optString("fundingRate").toDoubleOrNull()
+                if (ts > 0L && rate != null) ts to rate else null
+            }
+        }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+
+    suspend fun fetchLiquidationPrices(): Map<String, java.math.BigDecimal> {
+        if (!restClient.hasCredentials()) return emptyMap()
+        return runCatching {
+            val raw = restClient.executeSigned("GET", "/fapi/v2/positionRisk", emptyMap())
+            val arr = JSONArray(raw)
+            val out = mutableMapOf<String, java.math.BigDecimal>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val amt = obj.optString("positionAmt").toDoubleOrNull() ?: 0.0
+                if (kotlin.math.abs(amt) <= 0.0) continue
+                val sym = obj.optString("symbol")
+                val liq = obj.optString("liquidationPrice").toBigDecimalOrNull()
+                if (sym.isNotBlank() && liq != null && liq > java.math.BigDecimal.ZERO) {
+                    out[sym] = liq
+                }
+            }
+            out
+        }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyMap())
+    }
+
     companion object {
         private val VALID_PERIODS = setOf("5m", "15m", "30m", "1h", "2h", "4h")
     }

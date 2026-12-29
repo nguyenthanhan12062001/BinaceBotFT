@@ -32,6 +32,22 @@ interface ExchangeClient {
         price: BigDecimal,
         clientOrderId: String
     ): String = throw ExchangeException.Rejected("LIMIT_MAKER not supported on this exchange")
+    val supportsMakerLimitTp: Boolean get() = false
+    suspend fun placeLimitTp(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        price: BigDecimal,
+        clientOrderId: String
+    ): String = throw ExchangeException.Rejected("LIMIT TP not supported on this exchange")
+    suspend fun partialTakeProfit(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        price: BigDecimal,
+        clientOrderId: String,
+        useMaker: Boolean
+    ) = market(symbol, side, qty, clientOrderId, close = true)
     suspend fun orderStatus(symbol: String, clientOrderId: String): String?
     suspend fun protections(symbol: String, side: PositionSide): List<ProtectionOrder>
     suspend fun protect(symbol: String, side: PositionSide, orderType: String, triggerPrice: BigDecimal, clientAlgoId: String)

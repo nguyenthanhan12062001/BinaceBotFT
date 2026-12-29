@@ -24,7 +24,8 @@ internal class ExchangeGuardrailsHelper(
     private val scope: CoroutineScope,
     private val prefs: BotPreferencesStore,
     private val onLog: (LogLevel, String, String, Boolean) -> Unit,
-    private val onUpdate: (ufrWarning: String?, makerFills: Int, makerAttempts: Int) -> Unit
+    private val onUpdate: (ufrWarning: String?, makerFills: Int, makerAttempts: Int) -> Unit,
+    private val onRealtimeEvent: () -> Unit = {}
 ) {
     private val userStream = BinanceUserDataStream(
         scope = scope,
@@ -56,10 +57,14 @@ internal class ExchangeGuardrailsHelper(
                                 false
                             )
                         }
+                        if (ev.status.uppercase(Locale.US) in setOf("FILLED", "PARTIALLY_FILLED", "CANCELED", "EXPIRED")) {
+                            onRealtimeEvent()
+                        }
                         onUpdate(lastUfrWarning, makerFills.get(), makerAttempts.get())
                     }
                     is UserDataStreamEvent.AccountUpdate -> {
                         onLog(LogLevel.INFO, "USER-WS", "Cập nhật tài khoản real-time (${ev.reason.ifBlank { "ORDER" }})", false)
+                        onRealtimeEvent()
                     }
                 }
             }

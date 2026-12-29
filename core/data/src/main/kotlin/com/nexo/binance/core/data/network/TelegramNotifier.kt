@@ -45,6 +45,11 @@ class TelegramNotifier(
         sendRaw("BotFT connection test OK ✅")
     }
 
+    suspend fun sendStatusReport(text: String) {
+        if (!isConfigured()) return
+        sendRaw(text)
+    }
+
     private suspend fun sendRaw(text: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val token = tokenProvider().trim()

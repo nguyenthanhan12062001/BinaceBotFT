@@ -1,21 +1,7 @@
 package com.nexo.binance.core.engine
 
 import com.nexo.binance.core.common.DecimalMath
-import com.nexo.binance.core.model.AiEntryDecision
-import com.nexo.binance.core.model.AiPositionWatchAdvice
-import com.nexo.binance.core.model.AiWatchAction
-import com.nexo.binance.core.model.AnalyzedCandle
-import com.nexo.binance.core.model.BotConfig
-import com.nexo.binance.core.model.ClosedTradeRecord
-import com.nexo.binance.core.model.EngineState
-import com.nexo.binance.core.model.ExchangeFilter
-import com.nexo.binance.core.model.LogLevel
-import com.nexo.binance.core.model.OrderflowSnapshot
-import com.nexo.binance.core.model.PositionSide
-import com.nexo.binance.core.model.PositionSlot
-import com.nexo.binance.core.model.SlotStatus
-import com.nexo.binance.core.model.StrategyId
-import com.nexo.binance.core.model.TrendCandle
+import com.nexo.binance.core.model.*
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.SimpleDateFormat
@@ -43,9 +29,16 @@ class TradingEngine(
     private val entryAdvisor: (suspend (String, PositionSide, StrategyId, List<AnalyzedCandle>, List<TrendCandle>?) -> AiEntryDecision)? = null,
     private val strategyWeightProvider: (String, StrategyId) -> Double = { _, _ -> 1.0 },
     private val orderflowProvider: (String) -> OrderflowSnapshot? = { null },
-    private val adxProvider: (String) -> Double? = { null }
+    private val adxProvider: (String) -> Double? = { null },
+    private val ufrWarningProvider: () -> Boolean = { false },
+    private val equityHistoryProvider: () -> List<Double> = { emptyList() },
+    private val correlationMatrixProvider: () -> Map<String, Map<String, Double>> = { emptyMap() },
+    private val chasingLimitProvider: () -> Boolean = { true },
+    private val twapSlicesProvider: () -> Int = { 1 },
+    private val scaledExitProvider: () -> Boolean = { false }
 ) {
     private var state: EngineState = initialState
+    private val scaledTierProgress = mutableMapOf<String, Int>()
     private val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
         timeZone = TimeZone.getTimeZone("UTC")
     }
@@ -173,7 +166,7 @@ class TradingEngine(
         }
 
         if (cfg.breakevenEnabled && !slot.plan.breakevenMoved &&
-            SizingUtils.reachedBreakeven(side, slot.entryPrice, currentMark, slot.plan)
+            SizingUtils.reachedBreakeven(side, slot.entryPrice, currentMark, slot.plan, cfg.breakevenR)
         ) {
             slot = slot.copy(plan = slot.plan.copy(breakevenMoved = true))
             filtersProvider()[symbol]?.let { filter ->
@@ -184,10 +177,17 @@ class TradingEngine(
             commit(state.copy(slots = state.slots + (key to slot)))
         }
 
-        if (cfg.partialTpEnabled && !slot.plan.partialTpTaken &&
-            SizingUtils.reachedPartialTp(side, slot.entryPrice, currentMark, slot.plan, cfg)
-        ) {
-            slot = tryPartialTp(key, slot, currentMark, cfg)
+        val scaledOn = scaledExitProvider()
+        if ((cfg.partialTpEnabled || scaledOn) && !slot.plan.partialTpTaken) {
+            filtersProvider()[symbol]?.let { f ->
+                slot = executePartialOrScaledExit(
+                    key = key, initial = slot, currentMark = currentMark, filter = f, cfg = cfg,
+                    exchange = exchange, scaledEnabled = scaledOn, scaledStepDone = scaledTierProgress[key] ?: 0,
+                    onStepAdvance = { scaledTierProgress[key] = it },
+                    onCommitSlot = { s -> commit(state.copy(slots = state.slots + (key to s))) },
+                    onLog = onLog
+                )
+            }
         }
 
         if (cfg.trailingStopEnabled && (slot.plan.breakevenMoved || slot.plan.partialTpTaken)) {
@@ -254,29 +254,6 @@ class TradingEngine(
         }
     }
 
-    private suspend fun tryPartialTp(key: String, initial: PositionSlot, currentMark: BigDecimal, cfg: BotConfig): PositionSlot {
-        val filter = filtersProvider()[initial.symbol] ?: return initial
-        var slot = initial
-        val partQty = ProfitGuards.partialTpQty(slot.qty, filter.stepSize, cfg)
-        val remaining = slot.qty - partQty
-        val minNotionalQty = DecimalMath.roundStep(filter.minNotional.divide(currentMark, 10, RoundingMode.UP), filter.stepSize, RoundingMode.UP)
-        val minAllowed = filter.minQty.max(minNotionalQty)
-        if (partQty >= minAllowed && remaining >= minAllowed) {
-            runCatching {
-                exchange.market(slot.symbol, slot.side, partQty, newEngineOrderId("PT"), close = true)
-                val updatedPlan = slot.plan.copy(partialTpTaken = true, breakevenMoved = true)
-                val (newStop, newTarget) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, updatedPlan, cfg)
-                slot = slot.copy(qty = remaining, plan = updatedPlan, stopPrice = newStop, targetPrice = newTarget)
-                commit(state.copy(slots = state.slots + (key to slot)))
-                onLog(LogLevel.INFO, "TRADE", "Partial TP ${ProfitGuards.partialTpPctLabel(cfg)} closed $key qty=${DecimalMath.formatQty(partQty)}", true)
-            }.onFailure { err -> onLog(LogLevel.WARN, "ENGINE", "Partial TP skipped $key: ${err.message}", false) }
-        } else {
-            slot = slot.copy(plan = slot.plan.copy(partialTpTaken = true))
-            commit(state.copy(slots = state.slots + (key to slot)))
-        }
-        return slot
-    }
-
     suspend fun closeSlot(key: String, reason: String) {
         val slot = state.slots[key] ?: return
         val closeCid = newEngineOrderId("CL")
@@ -304,10 +281,12 @@ class TradingEngine(
     }
 
     private suspend fun dropSlot(key: String) {
+        scaledTierProgress.remove(key)
         commit(state.copy(slots = state.slots - key))
     }
 
     private suspend fun finalizeSlot(key: String, slot: PositionSlot) {
+        scaledTierProgress.remove(key)
         val cfg = configProvider()
         for (o in exchange.protections(slot.symbol, slot.side)) {
             runCatching { exchange.cancelProtection(slot.symbol, o.id) }
@@ -405,7 +384,8 @@ class TradingEngine(
         }
 
         val (fundingRate, spreadPct) = telemetryProvider(symbol)
-        ProfitGuards.checkPreEntryGuards(symbol, side, fundingRate, spreadPct, orderflowProvider(symbol), signalFrame, btcTrendProvider(), nowMs(), cfg)?.let { reason ->
+        val flow = orderflowProvider(symbol)
+        ProfitGuards.checkPreEntryGuards(symbol, side, fundingRate, spreadPct, flow, signalFrame, btcTrendProvider(), nowMs(), cfg)?.let { reason ->
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
             return
         }
@@ -429,7 +409,20 @@ class TradingEngine(
 
         val riskMgr = PortfolioRiskManager(cfg.maxOpenRiskPct, cfg.maxPortfolioMarginPct, cfg.maxSameSidePositions, cfg.correlationPenalty)
         val sameSideCount = state.slots.keys.count { it.endsWith(":${side.id}") }
-        var mult = ProfitGuards.applyEvBoost(riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx), strategyWeightProvider(symbol, owner.id), cfg)
+        val openSymSides = state.slots.values.map { it.symbol to it.side }
+        val (corrScale, corrBlock) = InstitutionalRisk.correlationSizePenalty(symbol, side, openSymSides, correlationMatrixProvider())
+        if (corrScale <= 0.0) {
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: ${corrBlock ?: "correlation block"}", false)
+            return
+        }
+        val eqCurveMult = InstitutionalRisk.equityCurveMultiplier(equityHistoryProvider())
+        val liqMult = ProfitGuards.liquidationBoost(side, owner.id, flow, cfg)
+        var mult = ProfitGuards.applyEvBoost(
+            riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
+                .multiply(liqMult)
+                .multiply(BigDecimal.valueOf(corrScale * eqCurveMult)),
+            strategyWeightProvider(symbol, owner.id), cfg
+        )
         var qty = DecimalMath.roundStep(baseQty.multiply(mult), filter.stepSize, RoundingMode.DOWN)
         val floorQty = filter.minQty.max(DecimalMath.roundStep(filter.minNotional.divide(price, 10, RoundingMode.UP), filter.stepSize, RoundingMode.UP))
         qty = SizingUtils.clampQtyToHeadroom(qty, floorQty, price, plan.slPct, equity, currentRisk, currentMargin, filter, cfg) ?: run {
@@ -473,7 +466,11 @@ class TradingEngine(
             stopPrice = levels.first, targetPrice = levels.second
         )
         commit(state.copy(slots = state.slots + (key to openingSlot)))
-        val execOutcome = EntryExecutor.execute(exchange, symbol, side, sizing.qty, price, filter, cid, cfg, onLog)
+        val execOutcome = EntryExecutor.execute(
+            exchange, symbol, side, sizing.qty, price, filter, cid, cfg, onLog,
+            strategy = owner.id, ufrWarning = ufrWarningProvider(), spreadPct = spreadPct,
+            chasingEnabled = chasingLimitProvider(), twapSlices = twapSlicesProvider()
+        )
         if (execOutcome.dropSlot) {
             dropSlot(key)
             return

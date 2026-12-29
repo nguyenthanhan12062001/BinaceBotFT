@@ -127,4 +127,25 @@ class ProfitGuardsTest {
         assertEquals((0.4 / 1.8) * 100.0, a.feeDragPct, 0.1)
         assertEquals(0.3, a.expectancyR, 0.01)
     }
+
+    @Test
+    fun forceOrderCascadeBlocksExtremeSqueezeAndBoostsReversals() {
+        val cfg = BotConfig(orderflowFilterEnabled = true)
+        val squeezeShort = OrderflowSnapshot("BTCUSDT", liqShortUsd1m = 120_000.0)
+        assertNotNull(ProfitGuards.checkOrderflowGuard(PositionSide.SHORT, squeezeShort, cfg))
+
+        val flushLong = OrderflowSnapshot("ETHUSDT", liqLongUsd1m = 65_000.0)
+        assertEquals(0, BigDecimal("1.12").compareTo(ProfitGuards.liquidationBoost(PositionSide.LONG, StrategyId.LIQUIDITY_SWEEP, flushLong, cfg)))
+        assertEquals(0, BigDecimal.ONE.compareTo(ProfitGuards.liquidationBoost(PositionSide.LONG, StrategyId.TREND, flushLong, cfg)))
+    }
+
+    @Test
+    fun hedgeModeLimitTpParamsOmitsReduceOnly() {
+        val p = HedgeModeParams.limitTpParams("BTCUSDT", PositionSide.LONG, BigDecimal("0.01"), BigDecimal("100000"), "LT1")
+        assertEquals("LIMIT", p["type"])
+        assertEquals("SELL", p["side"])
+        assertEquals("LONG", p["positionSide"])
+        assertEquals("GTC", p["timeInForce"])
+        assertNull(p["reduceOnly"])
+    }
 }

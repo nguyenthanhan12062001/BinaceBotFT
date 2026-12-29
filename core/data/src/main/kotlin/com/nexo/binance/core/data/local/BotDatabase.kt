@@ -182,14 +182,17 @@ interface NewsDao {
 
 @Dao
 interface AiMemoryDao {
-    @Query("SELECT * FROM ai_memory ORDER BY confidence DESC, updatedAtMs DESC")
+    @Query("SELECT * FROM ai_memory ORDER BY CASE WHEN status = 'PINNED' THEN 0 ELSE 1 END, confidence DESC, updatedAtMs DESC")
     fun observeAll(): Flow<List<AiMemoryEntity>>
 
-    @Query("SELECT * FROM ai_memory ORDER BY confidence DESC, updatedAtMs DESC LIMIT :limit")
+    @Query("SELECT * FROM ai_memory ORDER BY CASE WHEN status = 'PINNED' THEN 0 ELSE 1 END, confidence DESC, updatedAtMs DESC LIMIT :limit")
     suspend fun loadTop(limit: Int): List<AiMemoryEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: AiMemoryEntity): Long
+
+    @Query("UPDATE ai_memory SET status = :status WHERE id = :id")
+    suspend fun updateStatus(id: Long, status: String)
 
     @Query("DELETE FROM ai_memory WHERE id = :id")
     suspend fun deleteById(id: Long)
@@ -197,7 +200,7 @@ interface AiMemoryDao {
     @Query("DELETE FROM ai_memory")
     suspend fun clearAll()
 
-    @Query("DELETE FROM ai_memory WHERE id NOT IN (SELECT id FROM ai_memory ORDER BY confidence DESC, updatedAtMs DESC LIMIT :keep)")
+    @Query("DELETE FROM ai_memory WHERE status != 'PINNED' AND id NOT IN (SELECT id FROM ai_memory WHERE status != 'PINNED' ORDER BY confidence DESC, updatedAtMs DESC LIMIT :keep)")
     suspend fun trimToTop(keep: Int)
 }
 
@@ -467,6 +470,9 @@ class LocalBotStore(private val db: BotDatabase) {
         )
         db.aiMemoryDao().trimToTop(maxKeep)
     }
+
+    suspend fun pinAiMemory(id: Long, pinned: Boolean) =
+        db.aiMemoryDao().updateStatus(id, if (pinned) "PINNED" else "ACTIVE")
 
     suspend fun deleteAiMemory(id: Long) = db.aiMemoryDao().deleteById(id)
 

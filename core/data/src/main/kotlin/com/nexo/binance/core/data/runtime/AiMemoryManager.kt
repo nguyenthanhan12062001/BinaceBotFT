@@ -120,6 +120,7 @@ class AiMemoryManager(
             val nextConf = (m.confidence + delta).coerceIn(15, 98)
             val wrAfter = if (nextUsed > 0) nextWins.toDouble() / nextUsed else 1.0
             val nextStatus = when {
+                m.status == "PINNED" -> "PINNED"
                 m.category != "MISTAKE" && nextUsed >= 5 && wrAfter < 0.35 -> "DEMOTED"
                 m.category == "MISTAKE" && nextUsed >= 6 && wrAfter >= 0.65 -> "DEMOTED"
                 nextUsed >= 4 && wrAfter >= 0.55 -> "VERIFIED"
@@ -287,7 +288,7 @@ class AiMemoryManager(
                 lessonVi = lessonVi,
                 confidence = (match.confidence + 5).coerceAtMost(96),
                 hitCount = match.hitCount + 1,
-                status = "ACTIVE",
+                status = if (match.status == "PINNED") "PINNED" else "ACTIVE",
                 metaJson = metaJson.ifBlank { match.metaJson },
                 updatedAtMs = now
             )

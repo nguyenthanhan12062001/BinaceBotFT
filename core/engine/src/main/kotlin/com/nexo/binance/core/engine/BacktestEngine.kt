@@ -36,29 +36,29 @@ object BacktestEngine {
         var partialTaken: Boolean,
         var sizeFraction: Double,
         var anchorPrice: Double,
-        val openIdx: Int
+        val openIdx: Int,
+        val openTimeMs: Long = 0L
     )
 
     suspend fun run(
         config: BacktestConfig,
         candlesBySymbol: Map<String, List<Candle>>,
+        fundingRatesBySymbol: Map<String, List<Pair<Long, Double>>> = emptyMap(),
         onProgress: (Float, String) -> Unit
     ): BacktestResult {
         val primaryBotCfg = config.botConfig.copy(
             signalInterval = config.signalInterval,
-            entryOrderType = if (config.useMakerFee) com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER
-            else com.nexo.binance.core.model.EntryOrderType.MARKET
+            entryOrderType = if (config.useMakerFee) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET
         )
         val altBotCfg = primaryBotCfg.copy(
-            entryOrderType = if (config.useMakerFee) com.nexo.binance.core.model.EntryOrderType.MARKET
-            else com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER
+            entryOrderType = if (config.useMakerFee) EntryOrderType.MARKET else EntryOrderType.LIMIT_MAKER
         )
 
-        val primary = runSingle(config.copy(botConfig = primaryBotCfg), candlesBySymbol) { p, msg ->
+        val primary = runSingle(config.copy(botConfig = primaryBotCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol) { p, msg ->
             onProgress(p * 0.8f, msg)
         }
         onProgress(0.84f, if (config.useMakerFee) "Comparing Taker fee…" else "Comparing Maker fee…")
-        val alt = runSingle(config.copy(botConfig = altBotCfg), candlesBySymbol) { _, _ -> }
+        val alt = runSingle(config.copy(botConfig = altBotCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol) { _, _ -> }
         onProgress(1.0f, "Backtest complete")
         return primary.copy(
             altFeeInSample = alt.inSample,
@@ -137,6 +137,7 @@ object BacktestEngine {
         candlesBySymbol: Map<String, List<Candle>>,
         slAtrOverride: Double? = null,
         rrOverride: Double? = null,
+        fundingRatesBySymbol: Map<String, List<Pair<Long, Double>>> = emptyMap(),
         onProgress: (Float, String) -> Unit
     ): BacktestResult {
         val profile = config.botConfig.activeProfile
@@ -212,20 +213,23 @@ object BacktestEngine {
                 val t = openPositions[sym] ?: continue
                 val dir = if (t.side == PositionSide.LONG) 1.0 else -1.0
 
-                val favReached = ((bar.close / t.entry) - 1.0) * dir >= t.slPct
+                val favPct = ((bar.close / t.entry) - 1.0) * dir
+                val favReached = favPct + 1e-12 >= t.slPct * config.botConfig.breakevenR.coerceAtLeast(0.5)
+                val partialR = if (config.botConfig.runnerModeEnabled) 1.5 else 1.0
+                val partialFrac = if (config.botConfig.runnerModeEnabled) 0.35 else 0.50
                 if (config.botConfig.breakevenEnabled && !t.breakevenMoved && favReached) {
                     t.stop = t.entry * (1.0 + rtCost * dir)
                     t.breakevenMoved = true
                 }
-                if (config.botConfig.partialTpEnabled && !t.partialTaken && favReached) {
-                    val exitPx = t.entry * (1.0 + t.slPct * dir)
+                if (config.botConfig.partialTpEnabled && !t.partialTaken && favPct + 1e-12 >= t.slPct * partialR) {
+                    val exitPx = t.entry * (1.0 + t.slPct * partialR * dir)
                     val netRet = ((exitPx / t.entry) - 1.0) * dir - rtCost
-                    val pnlPart = equity * config.botConfig.riskPerTrade.toDouble() / max(0.002, t.riskFraction) * netRet * 0.5
+                    val pnlPart = equity * config.botConfig.riskPerTrade.toDouble() / max(0.002, t.riskFraction) * netRet * partialFrac
                     equity = max(1.0, equity + pnlPart)
                     peak = max(peak, equity)
                     allPnls += i to pnlPart
                     t.partialTaken = true
-                    t.sizeFraction = 0.5
+                    t.sizeFraction = 1.0 - partialFrac
                     t.breakevenMoved = true
                     t.stop = t.entry * (1.0 + rtCost * dir)
                 }
@@ -233,24 +237,30 @@ object BacktestEngine {
                     t.anchorPrice = if (t.side == PositionSide.LONG) max(t.anchorPrice, bar.high) else min(t.anchorPrice, bar.low)
                     val atr = ac.atrPct
                     if (atr != null && atr > 0.0) {
-                        val trailDist = (atr * config.botConfig.trailingAtrMult).coerceIn(config.botConfig.minSlPct, config.botConfig.maxSlPct)
+                        val mult = if (config.botConfig.runnerModeEnabled && (ac.adx ?: 0.0) >= 28.0) config.botConfig.trailingAtrMult * 1.25 else config.botConfig.trailingAtrMult
+                        val trailDist = (atr * mult).coerceIn(config.botConfig.minSlPct, config.botConfig.maxSlPct)
                         val cand = t.anchorPrice * (1.0 - trailDist * dir)
                         t.stop = if (t.side == PositionSide.LONG) max(t.stop, cand) else min(t.stop, cand)
                     }
                 }
 
                 val timeStopHit = config.botConfig.timeStopBars > 0 &&
-                    (i - t.openIdx) >= config.botConfig.timeStopBars &&
-                    ((bar.close / t.entry) - 1.0) * dir < t.slPct * 0.5
-                val hit = if (timeStopHit) {
-                    "time_stop" to bar.close
-                } else {
-                    SizingUtils.resolveCandleExit(t.side, bar.open, bar.high, bar.low, t.stop, t.target)
-                }
+                    (i - t.openIdx) >= config.botConfig.timeStopBars && favPct < t.slPct * 0.5
+                val subBars1m = raw1mMap[sym]?.filter { it.openTimeMs >= bar.openTimeMs && it.closeTimeMs <= bar.closeTimeMs }.orEmpty()
+                val intraHit = if (subBars1m.size >= 2) {
+                    subBars1m.firstNotNullOfOrNull { mb -> SizingUtils.resolveCandleExit(t.side, mb.open, mb.high, mb.low, t.stop, t.target) }
+                } else null
+                val hit = if (timeStopHit) "time_stop" to bar.close else (intraHit ?: SizingUtils.resolveCandleExit(t.side, bar.open, bar.high, bar.low, t.stop, t.target))
                 if (hit != null) {
                     val exitPx = hit.second
                     val rawRet = ((exitPx / t.entry) - 1.0) * dir
-                    val netRet = rawRet - rtCost
+                    val histRates = fundingRatesBySymbol[sym].orEmpty()
+                    val fundingDrag = if (histRates.isNotEmpty()) {
+                        histRates.filter { (ts, _) -> ts in t.openTimeMs..bar.closeTimeMs }.sumOf { (_, r) -> r * dir }
+                    } else {
+                        ((bar.closeTimeMs - t.openTimeMs).coerceAtLeast(0L) / (8L * 3_600_000L)).toInt() * 0.0001
+                    }
+                    val netRet = rawRet - rtCost - fundingDrag
                     val pnl = equity * config.botConfig.riskPerTrade.toDouble() / max(0.002, t.riskFraction) * netRet * t.sizeFraction
                     equity = max(1.0, equity + pnl)
                     peak = max(peak, equity)
@@ -313,11 +323,12 @@ object BacktestEngine {
                         if (sameCount >= maxSameSide) continue
                     }
 
-                    val plan = if (slAtrOverride != null && rrOverride != null) {
-                        SizingUtils.buildExitPlan(slice.last().atrPct, slAtrOverride, rrOverride, config.botConfig)
+                    val basePlan = if (slAtrOverride != null && rrOverride != null) {
+                        SizingUtils.buildExitPlan(slice.last().atrPct, slAtrOverride, rrOverride, config.botConfig, slice.last().adx)
                     } else {
                         owner.exitPlan(slice.last(), profile, config.botConfig)
                     } ?: continue
+                    val plan = ProfitGuards.applyRunnerPlan(basePlan, slice.last().adx, config.botConfig)
                     if (!SizingUtils.worthTrading(plan, config.botConfig)) continue
 
                     val entryPx = slice.last().candle.close
@@ -325,17 +336,9 @@ object BacktestEngine {
                     val stop = entryPx * (1.0 - plan.slPct * dir)
                     val target = entryPx * (1.0 + plan.tpPct * dir)
                     openPositions[sym] = SimTrade(
-                        side = side,
-                        entry = entryPx,
-                        stop = stop,
-                        target = target,
-                        slPct = plan.slPct,
-                        riskFraction = plan.slPct + rtCost,
-                        breakevenMoved = false,
-                        partialTaken = false,
-                        sizeFraction = 1.0,
-                        anchorPrice = entryPx,
-                        openIdx = i
+                        side = side, entry = entryPx, stop = stop, target = target, slPct = plan.slPct,
+                        riskFraction = plan.slPct + rtCost, breakevenMoved = false, partialTaken = false,
+                        sizeFraction = 1.0, anchorPrice = entryPx, openIdx = i, openTimeMs = slice.last().candle.closeTimeMs
                     )
                     tradesToday++
                 }
@@ -352,6 +355,10 @@ object BacktestEngine {
         val cutIdx = startIdx + ((n - startIdx) * 0.7).toInt()
         val inStats = computeStats(allPnls.filter { it.first < cutIdx }.map { it.second }, config.startBalance)
         val outStats = computeStats(allPnls.filter { it.first >= cutIdx }.map { it.second }, config.startBalance)
+        val wfWindows = QuantLab.computeWalkForwardWindows(allPnls, startIdx, n - 1, config.startBalance, windowCount = 3, ::computeStats)
+        val used1m = profile.intervalMinutes > 1 && raw1mMap.values.any { it.size > n }
+        val usedHistFund = fundingRatesBySymbol.values.any { it.isNotEmpty() }
+        val qMetrics = QuantLab.computeQuantMetrics(allPnls.map { it.second }, config.startBalance, config.days, used1m, usedHistFund)
 
         return BacktestResult(
             config = config,
@@ -359,7 +366,9 @@ object BacktestEngine {
             outOfSample = outStats,
             equityCurve = equityCurve,
             buyAndHoldCurve = buyAndHoldCurve,
-            cachedCandleCount = totalCandles
+            cachedCandleCount = totalCandles,
+            walkForwardWindows = wfWindows,
+            quantMetrics = qMetrics
         )
     }
 

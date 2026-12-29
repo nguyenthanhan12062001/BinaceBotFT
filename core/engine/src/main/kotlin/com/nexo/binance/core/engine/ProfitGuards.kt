@@ -7,6 +7,7 @@ import com.nexo.binance.core.model.ExitPlan
 import com.nexo.binance.core.model.OrderflowSnapshot
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.PositionSlot
+import com.nexo.binance.core.model.StrategyId
 import com.nexo.binance.core.model.TrendCandle
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -29,6 +30,12 @@ object ProfitGuards {
         cfg: BotConfig
     ): String? {
         if (!cfg.orderflowFilterEnabled || flow == null) return null
+        if (side == PositionSide.SHORT && flow.liqShortUsd1m >= 100_000.0) {
+            return "forceOrder short squeeze cascade (${fmt1(flow.liqShortUsd1m / 1000.0)}k$/1m)"
+        }
+        if (side == PositionSide.LONG && flow.liqLongUsd1m >= 150_000.0 && (flow.takerBuySellRatio ?: 1.0) < 0.85) {
+            return "forceOrder long cascade đang xả (${fmt1(flow.liqLongUsd1m / 1000.0)}k$/1m)"
+        }
         val f7d = flow.fundingAvg7d ?: return null
         val oiChg = flow.oiChangePct ?: return null
         val taker = flow.takerBuySellRatio ?: return null
@@ -40,6 +47,15 @@ object ProfitGuards {
                 "orderflow SHORT squeeze risk (f7d=${pct4(f7d)}, OI=+${fmt1(oiChg)}%, taker=${fmt2(taker)})"
             else -> null
         }
+    }
+
+    fun liquidationBoost(side: PositionSide, strategy: StrategyId, flow: OrderflowSnapshot?, cfg: BotConfig): BigDecimal {
+        if (!cfg.orderflowFilterEnabled || flow == null) return BigDecimal.ONE
+        val isReversal = strategy in setOf(StrategyId.LIQUIDITY_SWEEP, StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION)
+        if (!isReversal) return BigDecimal.ONE
+        val flushOk = (side == PositionSide.LONG && flow.liqLongUsd1m >= 50_000.0) ||
+            (side == PositionSide.SHORT && flow.liqShortUsd1m >= 50_000.0)
+        return if (flushOk) BigDecimal("1.12") else BigDecimal.ONE
     }
 
     fun checkFundingWindowGuard(

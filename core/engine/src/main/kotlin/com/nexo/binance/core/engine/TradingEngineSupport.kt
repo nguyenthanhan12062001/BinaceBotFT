@@ -153,7 +153,10 @@ internal suspend fun verifyAndProtectSlot(
     val stop = slot.stopPrice?.let { cur ->
         if (slot.side == PositionSide.LONG) cur.max(baseStop) else cur.min(baseStop)
     } ?: baseStop
-    val want = setOf("STOP_MARKET" to stop, "TAKE_PROFIT_MARKET" to target)
+    val markCrossedTp = slot.markPrice > BigDecimal.ZERO &&
+        if (slot.side == PositionSide.LONG) slot.markPrice >= target else slot.markPrice <= target
+    val tpKind = if (cfg.makerTpEnabled && exchange.supportsMakerLimitTp && !markCrossedTp) "LIMIT" else "TAKE_PROFIT_MARKET"
+    val want = setOf("STOP_MARKET" to stop, tpKind to target)
     val have = exchange.protections(slot.symbol, slot.side)
     val haveSet = have.map { it.type to it.triggerPrice }.toSet()
     if (have.size == 2 && haveSet == want) return
@@ -161,7 +164,11 @@ internal suspend fun verifyAndProtectSlot(
     try {
         // Install & verify replacement orders BEFORE canceling currently active ones.
         for ((kind, trigger) in want - haveSet) {
-            exchange.protect(slot.symbol, slot.side, kind, trigger, newEngineOrderId(kind.take(2)))
+            if (kind == "LIMIT") {
+                exchange.placeLimitTp(slot.symbol, slot.side, slot.qty, trigger, newEngineOrderId("LT"))
+            } else {
+                exchange.protect(slot.symbol, slot.side, kind, trigger, newEngineOrderId(kind.take(2)))
+            }
         }
         val current = exchange.protections(slot.symbol, slot.side)
         val currentSet = current.map { it.type to it.triggerPrice }.toSet()
@@ -176,7 +183,7 @@ internal suspend fun verifyAndProtectSlot(
         onLog(
             LogLevel.INFO,
             "RISK",
-            "SL/TP algo verified $key (SL=${DecimalMath.formatQty(stop)} TP=${DecimalMath.formatQty(target)})",
+            "SL/TP verified $key (SL=${DecimalMath.formatQty(stop)} | $tpKind=${DecimalMath.formatQty(target)})",
             false
         )
     } catch (exc: Exception) {
@@ -184,7 +191,8 @@ internal suspend fun verifyAndProtectSlot(
         if (!stillOpen) return
         onHalt("SL/TP error $key: ${exc.message}")
         val remainingTypes = exchange.protections(slot.symbol, slot.side).map { it.type }.toSet()
-        if (!remainingTypes.containsAll(setOf("STOP_MARKET", "TAKE_PROFIT_MARKET"))) {
+        val hasTp = "TAKE_PROFIT_MARKET" in remainingTypes || "LIMIT" in remainingTypes
+        if ("STOP_MARKET" !in remainingTypes || !hasTp) {
             onEmergencyClose(key, "emergency")
         }
     }
@@ -348,4 +356,70 @@ internal fun resolveStrategyVote(
         return null to "consensus ${winners.size}/$totalStrategies < 2"
     }
     return StrategyVoteResult(winSide, winners, winners.size, hadConflict = false) to null
+}
+
+internal suspend fun executePartialOrScaledExit(
+    key: String,
+    initial: PositionSlot,
+    currentMark: BigDecimal,
+    filter: ExchangeFilter,
+    cfg: BotConfig,
+    exchange: ExchangeClient,
+    scaledEnabled: Boolean,
+    scaledStepDone: Int,
+    onStepAdvance: (Int) -> Unit,
+    onCommitSlot: suspend (PositionSlot) -> Unit,
+    onLog: (LogLevel, String, String, Boolean) -> Unit
+): PositionSlot {
+    var slot = initial
+    val minNotionalQty = DecimalMath.roundStep(filter.minNotional.divide(currentMark, 10, RoundingMode.UP), filter.stepSize, RoundingMode.UP)
+    val minAllowed = filter.minQty.max(minNotionalQty)
+
+    if (scaledEnabled && scaledStepDone < 2 && slot.plan.slPct > 0.0 && slot.entryPrice > BigDecimal.ZERO) {
+        val dir = if (slot.side == PositionSide.LONG) 1.0 else -1.0
+        val favR = ((currentMark.toDouble() / slot.entryPrice.toDouble() - 1.0) * dir) / slot.plan.slPct
+        val targetR = if (scaledStepDone == 0) 1.0 else 2.0
+        if (favR < targetR) return slot
+        val frac = if (scaledStepDone == 0) 0.30 else 0.43
+        val partQty = DecimalMath.roundStep(slot.qty.multiply(BigDecimal.valueOf(frac)), filter.stepSize, RoundingMode.DOWN)
+        val remaining = slot.qty - partQty
+        if (partQty >= minAllowed && remaining >= minAllowed) {
+            runCatching {
+                exchange.partialTakeProfit(slot.symbol, slot.side, partQty, currentMark, newEngineOrderId("ST"), cfg.makerTpEnabled)
+                val nextStep = scaledStepDone + 1
+                onStepAdvance(nextStep)
+                val updatedPlan = slot.plan.copy(breakevenMoved = true, partialTpTaken = nextStep >= 2)
+                val (newStop, newTarget) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, updatedPlan, cfg)
+                slot = slot.copy(qty = remaining, plan = updatedPlan, stopPrice = newStop, targetPrice = newTarget)
+                onCommitSlot(slot)
+                onLog(LogLevel.INFO, "TRADE", "Scaled Exit T$nextStep (@${targetR}R) closed $key qty=${DecimalMath.formatQty(partQty)}", true)
+            }.onFailure { err -> onLog(LogLevel.WARN, "ENGINE", "Scaled Exit skipped $key: ${err.message}", false) }
+            return slot
+        } else if (scaledStepDone >= 1) {
+            onStepAdvance(2)
+            slot = slot.copy(plan = slot.plan.copy(partialTpTaken = true, breakevenMoved = true))
+            onCommitSlot(slot)
+            return slot
+        }
+    }
+
+    if (!cfg.partialTpEnabled || slot.plan.partialTpTaken || !SizingUtils.reachedPartialTp(slot.side, slot.entryPrice, currentMark, slot.plan, cfg)) {
+        return slot
+    }
+    val partQty = ProfitGuards.partialTpQty(slot.qty, filter.stepSize, cfg)
+    val remaining = slot.qty - partQty
+    if (partQty >= minAllowed && remaining >= minAllowed) {
+        runCatching {
+            exchange.partialTakeProfit(slot.symbol, slot.side, partQty, currentMark, newEngineOrderId("PT"), cfg.makerTpEnabled)
+            val updatedPlan = slot.plan.copy(partialTpTaken = true, breakevenMoved = true)
+            val (newStop, newTarget) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, updatedPlan, cfg)
+            slot = slot.copy(qty = remaining, plan = updatedPlan, stopPrice = newStop, targetPrice = newTarget)
+            onCommitSlot(slot)
+            onLog(LogLevel.INFO, "TRADE", "Partial TP ${ProfitGuards.partialTpPctLabel(cfg)} closed $key qty=${DecimalMath.formatQty(partQty)}", true)
+        }.onFailure { err -> onLog(LogLevel.WARN, "ENGINE", "Partial TP skipped $key: ${err.message}", false) }
+    } else {
+        slot = slot.copy(plan = slot.plan.copy(partialTpTaken = true))
+        onCommitSlot(slot)
+    }
+    return slot
 }

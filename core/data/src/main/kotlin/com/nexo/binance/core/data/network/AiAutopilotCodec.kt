@@ -217,8 +217,11 @@ Return STRICT JSON only:
         memoryContext: String = ""
     ): String {
         val sample = trades.take(20).joinToString("\n") { t ->
-            "- ${t.symbol} ${t.side.id} [${t.strategy.displayLabel}] tf=${t.signalInterval.ifBlank { cfg.signalInterval }} fee=${t.feeTier} net=${fmt(t.netPnl)} feeCost=${fmt(t.feeUsdt)} reason=${t.exitReason}"
+            val exc = if (t.mfePct > 0.0 || t.maePct > 0.0) " mfe=+${fmt(t.mfePct)}% mae=-${fmt(t.maePct)}%" else ""
+            "- ${t.symbol} ${t.side.id} [${t.strategy.displayLabel}] tf=${t.signalInterval.ifBlank { cfg.signalInterval }} fee=${t.feeTier} net=${fmt(t.netPnl)} feeCost=${fmt(t.feeUsdt)}$exc reason=${t.exitReason}"
         }
+        val stats = com.nexo.binance.core.engine.AnalyticsCalculator.compute(trades, cfg.paperBalance.toDouble())
+        val diagLine = "DIAGNOSTICS: Win=${fmt(stats.winRatePct)}% PF=${fmt(stats.profitFactor)} AvgMFE=+${fmt(stats.avgMfePct)}% AvgMAE=-${fmt(stats.avgMaePct)}% FeeDrag=${fmt(stats.feeDragPct)}% Expectancy=${String.format(java.util.Locale.US, "%+.2fR", stats.expectancyR)}"
         val memBlock = if (memoryContext.isNotBlank()) "\n$memoryContext\n" else ""
 
         val lossStreak = trades.take(3).count { it.netPnl < 0 } >= 2
@@ -231,12 +234,13 @@ Return STRICT JSON only:
 
         return """
 ${skillBlock}You are BotFT Post-Trade Coach & Dual Learner. Audit BOTH:
-1) Loss causes (fee drag, chasing, disposition effect, fighting trend/liquidation).
+1) Loss causes (fee drag, chasing, premature exits vs AvgMFE, tight SL stopped by AvgMAE, fighting trend/liquidation).
 2) Strong winning edges (what generated clean profitable R trades so we can repeat them!).
 Allowed suggestedInterval: null | "1m" | "5m" | "15m".
 Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION", "VOLATILITY_SPIKE".
 
-CURRENT CONFIG: tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, entryOrder=${cfg.entryOrderType.name}
+CURRENT CONFIG: tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, entryOrder=${cfg.entryOrderType.name}, makerTp=${cfg.makerTpEnabled}, runner=${cfg.runnerModeEnabled}
+$diagLine
 RECENT CLOSED TRADES (${trades.size} total, showing up to 20):
 $sample
 $memBlock

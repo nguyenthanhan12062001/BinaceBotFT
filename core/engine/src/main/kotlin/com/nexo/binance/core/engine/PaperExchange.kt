@@ -122,7 +122,7 @@ class PaperExchange(
                         if (side == PositionSide.LONG) candle.low <= trigger.toDouble()
                         else candle.high >= trigger.toDouble()
                     } else false
-                    val tpTrig = if (o.type == "TAKE_PROFIT_MARKET") {
+                    val tpTrig = if (o.type == "TAKE_PROFIT_MARKET" || o.type == "LIMIT") {
                         if (side == PositionSide.LONG) candle.high >= trigger.toDouble()
                         else candle.low <= trigger.toDouble()
                     } else false
@@ -137,7 +137,7 @@ class PaperExchange(
                         (o.type != "STOP_MARKET" && diff >= BigDecimal.ZERO)
                     if (hit) {
                         triggeredPrice = curPrice
-                        isTpTrigger = o.type == "TAKE_PROFIT_MARKET"
+                        isTpTrigger = o.type == "TAKE_PROFIT_MARKET" || o.type == "LIMIT"
                         break
                     }
                 }
@@ -229,6 +229,37 @@ class PaperExchange(
             clientAlgoId = clientAlgoId,
             createdAtMs = nowMs()
         )
+    }
+
+    override val supportsMakerLimitTp: Boolean get() = true
+
+    override suspend fun placeLimitTp(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        price: BigDecimal,
+        clientOrderId: String
+    ): String {
+        protectionsMap["LIMIT:$clientOrderId"] = ProtectionOrder(
+            id = "LIMIT:$clientOrderId", symbol = symbol, side = side,
+            type = "LIMIT", triggerPrice = price, clientAlgoId = clientOrderId, createdAtMs = nowMs()
+        )
+        ordersByCid[clientOrderId] = "NEW"
+        return "NEW"
+    }
+
+    override suspend fun partialTakeProfit(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        price: BigDecimal,
+        clientOrderId: String,
+        useMaker: Boolean
+    ) {
+        val key = "$symbol:${side.id}"
+        if (key !in positionsMap) throw ExchangeException.Rejected("Paper position missing for $key")
+        applyFill(key, qty, price, close = true, cid = clientOrderId, isMakerExit = useMaker && makerTpEnabled())
+        ordersByCid[clientOrderId] = "FILLED"
     }
 
     override suspend fun cancelProtection(symbol: String, orderId: String) {

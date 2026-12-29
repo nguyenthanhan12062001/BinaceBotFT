@@ -7,13 +7,9 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.nexo.binance.core.model.AiOverlayMode
-import com.nexo.binance.core.model.AppLanguage
-import com.nexo.binance.core.model.BotConfig
-import com.nexo.binance.core.model.BotIntelligenceMode
-import com.nexo.binance.core.model.BotMode
-import com.nexo.binance.core.model.EntryOrderType
-import com.nexo.binance.core.model.StrategyId
+import com.nexo.binance.core.model.*
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -35,13 +31,13 @@ class BotPreferencesStore(private val context: Context) {
         val rawSymbols = prefs[KEY_SYMBOLS] ?: "BTCUSDT,ETHUSDT"
         val symbols = rawSymbols.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
             .ifEmpty { listOf("BTCUSDT", "ETHUSDT") }
-        val rawStrats = prefs[KEY_STRATEGIES] ?: "trend,momentum"
+        val rawStrats = prefs[KEY_STRATEGIES] ?: "trend,momentum,squeeze,mean_reversion,vwap_reversion,liquidity_sweep"
         val strategies = rawStrats.split(",").mapNotNull { id ->
             StrategyId.entries.firstOrNull { it.id == id.trim().lowercase() }
-        }.toSet().ifEmpty { setOf(StrategyId.TREND, StrategyId.MOMENTUM) }
+        }.toSet().ifEmpty { setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE, StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP) }
 
         val maxOpenRisk = prefs[KEY_MAX_OPEN_RISK]?.takeIf { it.isNotBlank() }?.let { runCatching { BigDecimal(it) }.getOrNull() }
-            ?: BigDecimal("0.015")
+            ?: BigDecimal("0.02")
         val maxMargin = prefs[KEY_MAX_MARGIN]?.takeIf { it.isNotBlank() }?.let { runCatching { BigDecimal(it) }.getOrNull() }
             ?: BigDecimal("0.25")
         val perSlotMargin = prefs[KEY_MAX_MARGIN_FRACTION]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: maxMargin
@@ -53,12 +49,13 @@ class BotPreferencesStore(private val context: Context) {
             activeStrategies = strategies,
             leverage = prefs[KEY_LEVERAGE] ?: 3,
             breakevenEnabled = prefs[KEY_BREAKEVEN] ?: true,
+            breakevenR = prefs[KEY_BREAKEVEN_R]?.toDoubleOrNull()?.coerceIn(0.6, 2.5) ?: 1.25,
             paperWickSimulation = prefs[KEY_PAPER_WICK] ?: true,
             maxOpenRiskPct = if (prefs[KEY_MAX_OPEN_RISK_UNSET] == true) null else maxOpenRisk,
             maxPortfolioMarginPct = if (prefs[KEY_MAX_MARGIN_UNSET] == true) null else maxMargin,
             maxSameSidePositions = (prefs[KEY_MAX_SAME_SIDE] ?: 2).coerceIn(1, 5),
             correlationPenalty = prefs[KEY_CORR_PENALTY]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.6"),
-            riskPerTrade = prefs[KEY_RISK_PER_TRADE]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.003"),
+            riskPerTrade = prefs[KEY_RISK_PER_TRADE]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.005"),
             maxDailyLossPct = prefs[KEY_DAILY_LOSS]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.01"),
             maxDrawdownPct = prefs[KEY_MAX_DD]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.06"),
             maxConsecutiveLosses = prefs[KEY_MAX_LOSSES] ?: 3,
@@ -101,10 +98,72 @@ class BotPreferencesStore(private val context: Context) {
             makerTpEnabled = prefs[KEY_MAKER_TP] ?: true,
             orderflowFilterEnabled = prefs[KEY_ORDERFLOW_FILTER] ?: true,
             rsFundingGuardEnabled = prefs[KEY_RS_FUNDING_GUARD] ?: true,
-            runnerModeEnabled = prefs[KEY_RUNNER_MODE] ?: false,
+            runnerModeEnabled = prefs[KEY_RUNNER_MODE] ?: true,
             freeRollRiskEnabled = prefs[KEY_FREE_ROLL_RISK] ?: false,
             liveConfirmed = prefs[KEY_LIVE_CONFIRMED] ?: false
         )
+    }
+
+    val aiOverlayPrefsFlow: Flow<AiOverlayPreferences> = context.botPrefsDataStore.data.map { p ->
+        AiOverlayPreferences(
+            bubbleFilter = AiBubbleFilter.fromId(p[KEY_BUBBLE_FILTER] ?: AiBubbleFilter.TRADES_ALERTS.id),
+            showTelemetryPill = p[KEY_TELEMETRY_PILL] ?: true,
+            persona = AiPersona.fromId(p[KEY_AI_PERSONA] ?: AiPersona.BALANCED.id),
+            coPilotMode = p[KEY_COPILOT_MODE] ?: false,
+            asyncBiasEnabled = p[KEY_ASYNC_BIAS] ?: true,
+            fallbackProvider = AiFallbackProvider.fromId(p[KEY_FALLBACK_PROVIDER] ?: AiFallbackProvider.NONE.id),
+            fallbackModel = p[KEY_FALLBACK_MODEL].orEmpty(),
+            webhookEnabled = p[KEY_WEBHOOK_ENABLED] ?: false,
+            webhookPort = p[KEY_WEBHOOK_PORT] ?: 8788,
+            chasingLimitEnabled = p[KEY_CHASING_LIMIT] ?: true,
+            scaledExitEnabled = p[KEY_SCALED_EXIT] ?: false,
+            twapSlices = (p[KEY_TWAP_SLICES] ?: 1).coerceIn(1, 6),
+            equityCurveTradingEnabled = p[KEY_EQUITY_CURVE_TRADING] ?: true,
+            realCorrelationEnabled = p[KEY_REAL_CORRELATION] ?: true,
+            liqGuardEnabled = p[KEY_LIQ_GUARD] ?: true
+        )
+    }
+
+    val customRulesFlow: Flow<List<AiCustomRule>> = context.botPrefsDataStore.data.map { p ->
+        val raw = p[KEY_CUSTOM_RULES].orEmpty()
+        if (raw.isBlank()) return@map emptyList()
+        runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val txt = o.optString("text").trim()
+                if (txt.isBlank()) null
+                else AiCustomRule(id = o.optString("id", "r$i"), textVi = txt, enabled = o.optBoolean("enabled", true))
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveAiOverlayPrefs(v: AiOverlayPreferences) {
+        context.botPrefsDataStore.edit { p ->
+            p[KEY_BUBBLE_FILTER] = v.bubbleFilter.id
+            p[KEY_TELEMETRY_PILL] = v.showTelemetryPill
+            p[KEY_AI_PERSONA] = v.persona.id
+            p[KEY_COPILOT_MODE] = v.coPilotMode
+            p[KEY_ASYNC_BIAS] = v.asyncBiasEnabled
+            p[KEY_FALLBACK_PROVIDER] = v.fallbackProvider.id
+            p[KEY_FALLBACK_MODEL] = v.fallbackModel
+            p[KEY_WEBHOOK_ENABLED] = v.webhookEnabled
+            p[KEY_WEBHOOK_PORT] = v.webhookPort.coerceIn(1024, 65535)
+            p[KEY_CHASING_LIMIT] = v.chasingLimitEnabled
+            p[KEY_SCALED_EXIT] = v.scaledExitEnabled
+            p[KEY_TWAP_SLICES] = v.twapSlices.coerceIn(1, 6)
+            p[KEY_EQUITY_CURVE_TRADING] = v.equityCurveTradingEnabled
+            p[KEY_REAL_CORRELATION] = v.realCorrelationEnabled
+            p[KEY_LIQ_GUARD] = v.liqGuardEnabled
+        }
+    }
+
+    suspend fun saveCustomRules(rules: List<AiCustomRule>) {
+        val arr = JSONArray()
+        rules.forEach { r ->
+            arr.put(JSONObject().put("id", r.id).put("text", r.textVi).put("enabled", r.enabled))
+        }
+        context.botPrefsDataStore.edit { it[KEY_CUSTOM_RULES] = arr.toString() }
     }
 
     suspend fun getConfig(): BotConfig = configFlow.first()
@@ -253,6 +312,23 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_RS_FUNDING_GUARD = booleanPreferencesKey("rs_funding_guard_enabled")
         private val KEY_RUNNER_MODE = booleanPreferencesKey("runner_mode_enabled")
         private val KEY_FREE_ROLL_RISK = booleanPreferencesKey("free_roll_risk_enabled")
+        private val KEY_BREAKEVEN_R = stringPreferencesKey("breakeven_r")
+        private val KEY_BUBBLE_FILTER = stringPreferencesKey("ai_bubble_filter")
+        private val KEY_TELEMETRY_PILL = booleanPreferencesKey("ai_telemetry_pill")
+        private val KEY_AI_PERSONA = stringPreferencesKey("ai_persona")
+        private val KEY_COPILOT_MODE = booleanPreferencesKey("ai_copilot_mode")
+        private val KEY_ASYNC_BIAS = booleanPreferencesKey("ai_async_bias")
+        private val KEY_FALLBACK_PROVIDER = stringPreferencesKey("ai_fallback_provider")
+        private val KEY_FALLBACK_MODEL = stringPreferencesKey("ai_fallback_model")
+        private val KEY_CUSTOM_RULES = stringPreferencesKey("ai_custom_rules_json")
+        private val KEY_WEBHOOK_ENABLED = booleanPreferencesKey("webhook_enabled")
+        private val KEY_WEBHOOK_PORT = intPreferencesKey("webhook_port")
+        private val KEY_CHASING_LIMIT = booleanPreferencesKey("chasing_limit_enabled")
+        private val KEY_SCALED_EXIT = booleanPreferencesKey("scaled_exit_enabled")
+        private val KEY_TWAP_SLICES = intPreferencesKey("twap_slices")
+        private val KEY_EQUITY_CURVE_TRADING = booleanPreferencesKey("equity_curve_trading")
+        private val KEY_REAL_CORRELATION = booleanPreferencesKey("real_correlation_enabled")
+        private val KEY_LIQ_GUARD = booleanPreferencesKey("liq_guard_enabled")
         private val KEY_LIVE_CONFIRMED = booleanPreferencesKey("live_confirmed")
     }
 }

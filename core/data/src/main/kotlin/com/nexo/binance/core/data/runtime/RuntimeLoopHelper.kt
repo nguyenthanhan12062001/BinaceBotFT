@@ -53,13 +53,28 @@ internal object RuntimeLoopHelper {
         liveCfg: BotConfig,
         ai: AiRuntimeCoordinator,
         marketFeed: MarketDataFeed,
-        newsGate: AiNewsGateStatus?
+        newsGate: AiNewsGateStatus?,
+        control: AiControlFacade? = null
     ): AiEntryDecision {
         val (fund, sp) = marketFeed.telemetryFor(sym)
         val flow = marketFeed.orderflowFor(sym)
+        val markPx = sigFrame.lastOrNull()?.candle?.close ?: 0.0
+        val aiAllowed = isAiAllowed(liveCfg, ai.breakerStatus().tripped)
+        if (aiAllowed && control != null && control.overlayPrefs.value.asyncBiasEnabled && liveCfg.activeProfile.intervalMinutes < 15) {
+            control.biasCache.readInstantDecision(sym, side)?.let { cached ->
+                control.scorecard.recordEvaluated(cached.allow)
+                if (!cached.allow) control.scorecard.recordBlocked(sym, side, strat, markPx)
+                return cached
+            }
+        }
         return when {
-            isAiAllowed(liveCfg, ai.breakerStatus().tripped) ->
-                ai.evaluatePreEntry(sym, side, strat, sigFrame, trFrame, newsGate, fund, sp, flow)
+            aiAllowed -> {
+                val dec = ai.evaluatePreEntry(sym, side, strat, sigFrame, trFrame, newsGate, fund, sp, flow)
+                control?.biasCache?.updateFromEntryDecision(sym, side, dec)
+                control?.scorecard?.recordEvaluated(dec.allow)
+                if (!dec.allow) control?.scorecard?.recordBlocked(sym, side, strat, markPx)
+                dec
+            }
             liveCfg.shadowAiEnabled -> {
                 ai.evaluateShadowEntryAsync(sym, side, strat, sigFrame, trFrame, newsGate, fund, sp, flow)
                 AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "BOT THUẦN (Shadow AI)")
@@ -162,4 +177,34 @@ internal object RuntimeLoopHelper {
             false
         )
     }
+
+    suspend fun updateQuantTelemetry(
+        liveCfg: BotConfig,
+        st: com.nexo.binance.core.model.EngineState,
+        equity: Double,
+        snaps: List<SymbolMarketSnapshot>,
+        analyzedMap: Map<String, List<AnalyzedCandle>>,
+        marketFeed: MarketDataFeed,
+        restClient: BinanceFuturesClient,
+        control: AiControlFacade,
+        prevEquityHistory: List<Double>
+    ): Pair<List<Double>, Map<String, Map<String, Double>>> {
+        control.scorecard.evaluateAgainstPrices(snaps.associate { it.symbol to it.price })
+        control.approvals.pruneExpired()
+        val nextEq = (prevEquityHistory + equity).takeLast(30)
+        val corr = com.nexo.binance.core.engine.InstitutionalRisk.computeCorrelationMatrix(
+            analyzedMap.mapValues { (_, list) -> list.map { it.candle } }
+        )
+        val ofMap = liveCfg.symbols.mapNotNull { sym -> marketFeed.orderflowFor(sym)?.let { sym to it } }.toMap()
+        control.refreshFundingArb(snaps, ofMap)
+        if (liveCfg.mode != com.nexo.binance.core.model.BotMode.PAPER && st.slots.isNotEmpty() && control.overlayPrefs.value.liqGuardEnabled) {
+            val liqPrices = BinanceTelemetryClient(restClient).fetchLiquidationPrices()
+            val alerts = st.slots.values.mapNotNull {
+                com.nexo.binance.core.engine.InstitutionalRisk.evaluateLiquidationGuard(it.symbol, it.side, it.markPrice, liqPrices[it.symbol])
+            }
+            control.updateLiquidationAlerts(alerts)
+        }
+        return nextEq to corr
+    }
 }
+

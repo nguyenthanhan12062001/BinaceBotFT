@@ -8,52 +8,14 @@ import com.nexo.binance.core.data.network.CryptoNewsAggregator
 import com.nexo.binance.core.data.network.GeminiRestClient
 import com.nexo.binance.core.data.network.TelegramNotifier
 import com.nexo.binance.core.data.security.SecureCredentialVault
-import com.nexo.binance.core.engine.AnalyticsCalculator
-import com.nexo.binance.core.engine.BacktestEngine
-import com.nexo.binance.core.engine.ExchangeClient
-import com.nexo.binance.core.engine.PaperExchange
-import com.nexo.binance.core.engine.SizingUtils
-import com.nexo.binance.core.engine.TradingEngine
-import com.nexo.binance.core.model.AiNewsGateStatus
-import com.nexo.binance.core.model.AiPostTradeAudit
-import com.nexo.binance.core.model.AppLanguage
-import com.nexo.binance.core.model.BacktestConfig
-import com.nexo.binance.core.model.BacktestGridCandidate
-import com.nexo.binance.core.model.BacktestResult
-import com.nexo.binance.core.model.BotConfig
-import com.nexo.binance.core.model.BotIntelligenceMode
-import com.nexo.binance.core.model.BotMode
-import com.nexo.binance.core.model.BotRuntimeStatus
-import com.nexo.binance.core.model.BotScenarioPreset
-import com.nexo.binance.core.model.ClosedTradeRecord
-import com.nexo.binance.core.model.EngineState
-import com.nexo.binance.core.model.EquityPoint
-import com.nexo.binance.core.model.ExchangeFilter
-import com.nexo.binance.core.model.LogEvent
-import com.nexo.binance.core.model.LogLevel
-import com.nexo.binance.core.model.StrategyId
-import com.nexo.binance.core.model.TradeAnalytics
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineExceptionHandler
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
+import com.nexo.binance.core.data.network.BinanceTelemetryClient
+import com.nexo.binance.core.engine.*
+import com.nexo.binance.core.model.*
+import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import java.math.BigDecimal
 
 /**
@@ -72,16 +34,12 @@ class BotRuntimeManager(
     private val exceptionHandler: CoroutineExceptionHandler = CoroutineExceptionHandler { _, err ->
         val friendly = formatNetworkError(err)
         _snapshot.value = _snapshot.value.copy(
-            isServiceRunning = false,
-            pauseNewEntries = false,
-            lastSyncError = friendly,
+            isServiceRunning = false, pauseNewEntries = false, lastSyncError = friendly,
             status = computeRuntimeStatus(engine?.currentState() ?: _snapshot.value.engineState, false, false)
         )
         runCatching {
             CoroutineScope(Dispatchers.IO).launch {
-                localStore.appendLog(
-                    LogEvent(timestampMs = System.currentTimeMillis(), level = LogLevel.CRITICAL, tag = "NET", message = friendly, isTradeEvent = false)
-                )
+                localStore.appendLog(LogEvent(timestampMs = System.currentTimeMillis(), level = LogLevel.CRITICAL, tag = "NET", message = friendly, isTradeEvent = false))
             }
         }
     }
@@ -101,29 +59,36 @@ class BotRuntimeManager(
     val configState: StateFlow<BotConfig> = _configState.asStateFlow()
 
     private val marketFeed = MarketDataFeed(scope) { lvl, tag, msg, isTrade -> logEvent(lvl, tag, msg, isTrade) }
+    private val maintenance = RuntimeMaintenanceHelper(scope, telegram, ::logEvent)
     private val guardrails = ExchangeGuardrailsHelper(
         scope = scope, prefs = prefs, onLog = ::logEvent,
         onUpdate = { ufr, fills, att ->
             _snapshot.value = _snapshot.value.copy(ufrWarning = ufr, makerFills = fills, makerAttempts = att)
-        }
+        },
+        onRealtimeEvent = { maintenance.wakeGuard() }
     )
     val ai = AiRuntimeCoordinator(scope, geminiClient, newsAggregator, localStore, ::handleAiNewsGate) { lvl, tag, msg ->
         logEvent(lvl, tag, msg)
     }
+    val control = AiControlFacade(scope, prefs, vault, ::logEvent)
     val aiMemoriesFlow = localStore.observeAiMemories()
+    private var recentEquityValues: List<Double> = emptyList()
+    private var correlationMatrix: Map<String, Map<String, Double>> = emptyMap()
     private var loopJob: Job? = null
     private val networkWakeChannel = Channel<Unit>(Channel.CONFLATED)
     private var engine: TradingEngine? = null
+    private var activeClient: BinanceFuturesClient? = null
     private var filters: Map<String, ExchangeFilter> = emptyMap()
 
     init {
-        scope.launch {
-            marketFeed.connected.collect { ok -> _snapshot.value = _snapshot.value.copy(wsConnected = ok) }
-        }
+        ai.gemini.personaRulesProvider = { control.buildPersonaRulesPrompt() }
+        ai.gemini.fallbackJsonProvider = { s, p, m -> control.runFallbackJson(s, p, m) }
+        scope.launch { marketFeed.connected.collect { ok -> _snapshot.value = _snapshot.value.copy(wsConnected = ok) } }
         scope.launch {
             prefs.configFlow.collect { cfg ->
                 _configState.value = cfg
                 ai.gemini.preferredModel = cfg.geminiModel
+                control.activeGeminiModel = cfg.geminiModel
                 if (!_snapshot.value.isServiceRunning) {
                     val loaded = stateStore.load(cfg.mode, cfg.paperBalance)
                     _snapshot.value = _snapshot.value.copy(
@@ -138,19 +103,10 @@ class BotRuntimeManager(
         scope.launch { refreshMarketReadOnly() }
     }
 
-    fun observeEquityForCurrentMode(): Flow<List<EquityPoint>> =
-        combine(
-            configState,
-            localStore.observeEquity(BotMode.PAPER),
-            localStore.observeEquity(BotMode.TESTNET),
-            localStore.observeEquity(BotMode.LIVE)
-        ) { cfg, p, t, l ->
-            when (cfg.mode) {
-                BotMode.PAPER -> p
-                BotMode.TESTNET -> t
-                BotMode.LIVE -> l
-            }
-        }.stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
+    fun observeEquityForCurrentMode(): Flow<List<EquityPoint>> = combine(
+        configState, localStore.observeEquity(BotMode.PAPER), localStore.observeEquity(BotMode.TESTNET), localStore.observeEquity(BotMode.LIVE)
+    ) { cfg, p, t, l -> when (cfg.mode) { BotMode.PAPER -> p; BotMode.TESTNET -> t; BotMode.LIVE -> l } }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun logEvent(level: LogLevel, tag: String, message: String, isTradeEvent: Boolean = false) {
         val event = LogEvent(timestampMs = System.currentTimeMillis(), level = level, tag = tag, message = message, isTradeEvent = isTradeEvent)
@@ -219,20 +175,7 @@ class BotRuntimeManager(
                 filters = restClient.fetchExchangeFilters(cfg.symbols)
                 val initialState = stateStore.load(cfg.mode, cfg.paperBalance)
 
-                val exchange: ExchangeClient = if (cfg.mode == BotMode.PAPER) {
-                    PaperExchange(
-                        priceProvider = { sym -> marketFeed.liveMarkPrice(sym)?.let { BigDecimal.valueOf(it) } ?: restClient.price(sym) },
-                        latestCandleProvider = { sym -> marketFeed.latestCandle(sym) },
-                        initialStore = initialState.paperState,
-                        feeRate = SizingUtils.effectiveFeeRate(cfg),
-                        slippageRate = cfg.slippageRate,
-                        simulateWicks = { _configState.value.paperWickSimulation },
-                        makerFeeRate = cfg.makerFeeRate,
-                        makerTpEnabled = { _configState.value.makerTpEnabled }
-                    )
-                } else {
-                    restClient
-                }
+                val exchange = RuntimeMaintenanceHelper.buildExchangeClient(cfg, initialState.paperState, restClient, marketFeed) { _configState.value }
                 exchange.setup()
 
                 ai.refreshMemoryWeights()
@@ -242,19 +185,27 @@ class BotRuntimeManager(
                     configProvider = { _configState.value },
                     initialState = initialState,
                     onStateChanged = { s -> stateStore.save(s) },
-                    onTradeClosed = { rec -> localStore.saveTrade(rec); ai.onTradeClosed(rec) },
+                    onTradeClosed = { rec -> localStore.saveTrade(rec); ai.onTradeClosed(rec); control.recordClosedTradeForArena(rec) },
                     onLog = { lvl, tag, msg, isTrade -> logEvent(lvl, tag, msg, isTrade) },
                     telemetryProvider = { sym -> marketFeed.telemetryFor(sym) },
                     atrPctProvider = { sym -> marketFeed.atrPctFor(sym) },
                     btcTrendProvider = { _snapshot.value.trendBySymbol["BTCUSDT"] },
                     entryAdvisor = { sym, side, strat, sigFrame, trFrame ->
-                        RuntimeLoopHelper.routeEntryAdvisor(sym, side, strat, sigFrame, trFrame, _configState.value, ai, marketFeed, _snapshot.value.aiNewsGate)
+                        RuntimeLoopHelper.routeEntryAdvisor(sym, side, strat, sigFrame, trFrame, _configState.value, ai, marketFeed, _snapshot.value.aiNewsGate, control)
                     },
                     strategyWeightProvider = { sym, strat -> ai.strategyWeightFor(sym, strat) },
                     orderflowProvider = { sym -> marketFeed.orderflowFor(sym) },
-                    adxProvider = { sym -> _snapshot.value.analyzedBySymbol[sym]?.lastOrNull()?.adx }
+                    adxProvider = { sym -> _snapshot.value.analyzedBySymbol[sym]?.lastOrNull()?.adx },
+                    ufrWarningProvider = { !_snapshot.value.ufrWarning.isNullOrBlank() },
+                    equityHistoryProvider = { if (control.overlayPrefs.value.equityCurveTradingEnabled) recentEquityValues else emptyList() },
+                    correlationMatrixProvider = { if (control.overlayPrefs.value.realCorrelationEnabled) correlationMatrix else emptyMap() },
+                    chasingLimitProvider = { control.overlayPrefs.value.chasingLimitEnabled },
+                    twapSlicesProvider = { control.overlayPrefs.value.twapSlices },
+                    scaledExitProvider = { control.overlayPrefs.value.scaledExitEnabled }
                 )
                 engine = eng
+                activeClient = restClient
+                maintenance.markStarted()
                 guardrails.start(restClient, cfg)
                 marketFeed.resetBuffers()
                 val (initAnalyzed, initTrend, initSnaps) = marketFeed.loadMarketSnapshots(restClient, cfg, forceRest = true)
@@ -264,6 +215,7 @@ class BotRuntimeManager(
                     _snapshot.value, eng.currentState(), sync.latencyMs, sync.offsetMs,
                     filters.size, initAnalyzed, initTrend, initSnaps
                 ).copy(serviceStartedAtMs = System.currentTimeMillis(), fgsTimeoutWarned = false)
+                maintenance.startPositionGuardLoop(eng, engineMutex) { st -> _snapshot.value = _snapshot.value.copy(engineState = st) }
                 logEvent(LogLevel.INFO, "BOOT", RuntimeLoopHelper.formatBootMessage(cfg))
                 runLoop(eng, exchange, restClient)
             } catch (ce: CancellationException) {
@@ -273,6 +225,8 @@ class BotRuntimeManager(
                 _snapshot.value = _snapshot.value.copy(lastSyncError = friendly)
                 logEvent(LogLevel.CRITICAL, "BOOT", "Khởi động thất bại: $friendly")
             } finally {
+                maintenance.stopGuard()
+                activeClient = null
                 marketFeed.disconnect()
                 _snapshot.value = _snapshot.value.copy(
                     isServiceRunning = false, pauseNewEntries = false, aiAutoPaused = false, wsConnected = false,
@@ -289,11 +243,8 @@ class BotRuntimeManager(
             try {
                 val liveCfg = _configState.value
                 marketFeed.ensureWebSocketFor(liveCfg)
-                val equity = engineMutex.withLock {
-                    val eq = eng.account()
-                    eng.manage()
-                    eq
-                }
+                maintenance.refreshFiltersIfDue(restClient, liveCfg) { filters = it }
+                val equity = engineMutex.withLock { eng.account() }
                 marketFeed.refreshTelemetryIfDue(restClient, liveCfg, force = false)
                 guardrails.checkUfrIfDue(restClient, liveCfg)
                 val brNow = ai.breakerStatus()
@@ -304,23 +255,31 @@ class BotRuntimeManager(
                 val (analyzedMap, trendMap, snaps) = marketFeed.loadMarketSnapshots(restClient, liveCfg, forceRest = wsSilent)
                 val displayAnalyzed = marketFeed.buildChartDisplayMap(analyzedMap, liveCfg.symbols)
                 ai.recordSkipHints(snaps)
-
-                val snapNow = _snapshot.value
-                if (RuntimeLoopHelper.shouldWarnFgsTimeout(snapNow.fgsTimeoutWarned, snapNow.serviceStartedAtMs)) {
-                    _snapshot.value = snapNow.copy(fgsTimeoutWarned = true)
-                    logEvent(LogLevel.WARN, "SYS", "Bot đã chạy 5h30m — sắp chạm giới hạn dataSync 6h/24h của Android 15+, hãy lưu ý khởi động lại khi cần", true)
-                }
+                snaps.forEach { maintenance.recordSkip(it.skipHint) }
+                maintenance.markLoopAlive()
                 RuntimeLoopHelper.processClosedCandles(liveCfg, analyzedMap, trendMap, snaps, marketFeed, _snapshot.value.pauseNewEntries, ::logEvent) { sym, sig, tr ->
                     engineMutex.withLock { eng.onCandle(sym, sig, tr, _snapshot.value.pauseNewEntries) }
                 }
                 val st = eng.currentState()
+                val (nextEqHist, nextCorr) = RuntimeLoopHelper.updateQuantTelemetry(
+                    liveCfg, st, equity.toDouble(), snaps, analyzedMap, marketFeed, restClient, control, recentEquityValues
+                )
+                recentEquityValues = nextEqHist
+                correlationMatrix = nextCorr
                 ai.runAutopilotCycle(
                     cfg = liveCfg, slots = st.slots, consecutiveLosses = st.consecutiveLosses,
                     analyzedMap = analyzedMap, snaps = snaps, newsGate = _snapshot.value.aiNewsGate,
                     restClient = restClient, localStore = localStore, marketFeed = marketFeed,
-                    applyWatchAdvice = { adv -> engineMutex.withLock { eng.applyAiWatchAdvice(adv) } },
+                    applyWatchAdvice = { adv ->
+                        if (control.overlayPrefs.value.coPilotMode && adv.action != AiWatchAction.HOLD) {
+                            control.approvals.enqueue(AiPendingApproval("w_${adv.slotKey}", AiApprovalSource.WATCH, "AI Đề xuất vị thế", adv.slotKey, adv.action.name, adv.reasonVi, adv.confidence, System.currentTimeMillis(), watchAdvice = adv))
+                            false
+                        } else engineMutex.withLock { eng.applyAiWatchAdvice(adv) }
+                    },
                     onVerifiedTunerApply = { prop, nextCfg ->
-                        prefs.saveConfig(nextCfg)
+                        if (control.overlayPrefs.value.coPilotMode) {
+                            control.approvals.enqueue(AiPendingApproval("t_${prop.regimeLabel}", AiApprovalSource.TUNER, "Đổi cấu hình ${prop.regimeLabel}", prop.targetInterval, prop.targetStrategies.joinToString { it.shortCode }, prop.reasonVi, 78, System.currentTimeMillis(), regimeProposal = prop))
+                        } else prefs.saveConfig(nextCfg)
                         _snapshot.value = _snapshot.value.copy(aiRegimeProposal = prop)
                     },
                     onTunerProposalOnly = { prop -> _snapshot.value = _snapshot.value.copy(aiRegimeProposal = prop) },
@@ -348,12 +307,18 @@ class BotRuntimeManager(
                     aiDailyQuotaText = ai.dailyQuotaText(),
                     shadowStatsText = ai.shadowStatsText()
                 )
+                maintenance.sendReportsIfDue(_snapshot.value.status.name, equity.toDouble(), st.slots.size, _snapshot.value.wsConnected) {
+                    computeAnalytics(localStore.observeTrades().first().filter { it.mode == liveCfg.mode }, liveCfg.paperBalance.toDouble())
+                }
                 delay((liveCfg.loopSeconds * 1000.0).toLong().coerceAtLeast(3_000L))
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Exception) {
                 if (!scope.isActive || loopJob?.isActive != true || err.cause is CancellationException) break
                 val msg = formatNetworkError(err)
+                if (maintenance.isPrecisionOrNotionalError(err.message)) {
+                    maintenance.refreshFiltersIfDue(restClient, _configState.value, force = true) { filters = it }
+                }
                 logEvent(LogLevel.WARN, "LOOP", "Loop error; retry in 8s: $msg")
                 _snapshot.value = _snapshot.value.copy(lastSyncError = msg)
                 do { /* drain stale wakes */ } while (networkWakeChannel.tryReceive().isSuccess)
@@ -363,19 +328,31 @@ class BotRuntimeManager(
     }
 
     fun stopBot() {
+        maintenance.stopGuard()
+        control.stop()
         guardrails.stop()
         marketFeed.disconnect()
         loopJob?.cancel()
         loopJob = null
+        activeClient = null
         logEvent(LogLevel.INFO, "BOOT", "BotFT stopped by operator")
         val st = engine?.currentState() ?: _snapshot.value.engineState
         _snapshot.value = _snapshot.value.copy(
-            isServiceRunning = false,
-            pauseNewEntries = false,
-            aiAutoPaused = false,
-            wsConnected = false,
+            isServiceRunning = false, pauseNewEntries = false, aiAutoPaused = false, wsConnected = false,
             status = computeRuntimeStatus(st, false, false)
         )
+    }
+
+    fun triggerNewsScanNow() { scope.launch { ai.refreshNewsGate(_snapshot.value.marketSnapshots, forceNewsRefresh = true, isAuto = false) } }
+    fun triggerPositionWatchNow() {
+        val eng = engine ?: return
+        scope.launch { ai.watchPositionsIfDue(eng.currentState().slots, _snapshot.value.analyzedBySymbol, _snapshot.value.aiNewsGate) { adv -> engineMutex.withLock { eng.applyAiWatchAdvice(adv) } } }
+    }
+    fun approvePendingCard(id: String) {
+        val card = control.approvals.pop(id) ?: return
+        scope.launch {
+            RuntimeMaintenanceHelper.resolveApprovalCard(card, engine, engineMutex, prefs, { if (!_snapshot.value.pauseNewEntries) togglePauseNewEntries() }, ::logEvent)
+        }
     }
 
     fun resetAiBreaker() {
@@ -387,14 +364,18 @@ class BotRuntimeManager(
         prefs.saveConfig(prefs.getConfig().copy(intelligenceMode = mode))
         logEvent(LogLevel.INFO, "AI-GUARD", "Chuyển chế độ vận hành sang ${mode.labelVi}")
     }
-    fun setAiOverlayMode(mode: com.nexo.binance.core.model.AiOverlayMode) { scope.launch { prefs.saveAiOverlayMode(mode) } }
+    fun setAiOverlayMode(mode: AiOverlayMode) { scope.launch { prefs.saveAiOverlayMode(mode) } }
     fun setAiOverlayPosition(x: Float, y: Float) { scope.launch { prefs.saveAiOverlayPosition(x, y) } }
 
     fun onNetworkAvailable() {
         networkWakeChannel.trySend(Unit)
         scope.launch {
-            if (_snapshot.value.isServiceRunning) {
+            val eng = engine; val client = activeClient
+            if (_snapshot.value.isServiceRunning && eng != null && client != null) {
                 marketFeed.triggerReconnectNow()
+                maintenance.reconcileAfterNetworkRecovery(client, marketFeed, eng, engineMutex, _configState.value) { lat, off ->
+                    _snapshot.value = _snapshot.value.copy(latencyMs = lat, timeOffsetMs = off, timeSynced = true)
+                }
             } else if (_snapshot.value.lastSyncError != null) {
                 refreshMarketReadOnly()
             }
@@ -459,11 +440,12 @@ class BotRuntimeManager(
     suspend fun testBinanceApi(): Result<String> = buildClient(prefs.getConfig()).testConnection()
 
     suspend fun runBacktest(btConfig: BacktestConfig, onProgress: (Float, String) -> Unit): BacktestResult =
-        BacktestEngine.run(btConfig, loadCandlesForBacktest(localStore, btConfig, onProgress), onProgress)
+        runBacktestWithFunding(localStore, buildClient(prefs.getConfig()), btConfig, onProgress)
     suspend fun runBacktestGridSearch(btConfig: BacktestConfig, onProgress: (Float, String) -> Unit): List<BacktestGridCandidate> =
-        BacktestEngine.runGridSearch(btConfig, loadCandlesForBacktest(localStore, btConfig, onProgress), onProgress)
+        runGridSearchWithCache(localStore, btConfig, onProgress)
     private fun handleAiNewsGate(status: AiNewsGateStatus) {
         val snap = _snapshot.value
+        control.biasCache.updateFromNewsGate(status, _configState.value.symbols)
         _snapshot.value = applyNewsGateTransition(snap, _configState.value, engine?.currentState() ?: snap.engineState, status) { l, t, m -> logEvent(l, t, m) }
     }
     suspend fun applyBacktestPreset(
@@ -471,7 +453,7 @@ class BotRuntimeManager(
         strictFilters: Boolean? = null, trendPullback: Boolean? = null, slAtrOverride: Double? = null, rrOverride: Double? = null
     ) {
         prefs.saveConfig(mergeBacktestPreset(prefs.getConfig(), symbols, interval, strategies, useMakerFee, strictFilters, trendPullback, slAtrOverride, rrOverride))
-        logEvent(LogLevel.INFO, "BT", "Applied config [$interval | ${if (useMakerFee) "MAKER" else "TAKER"} | SL=${slAtrOverride ?: "prof"} RR=${rrOverride ?: "prof"}]")
+        logEvent(LogLevel.INFO, "BT", "Applied config [$interval | ${if (useMakerFee) "MAKER" else "TAKER"}]")
     }
     suspend fun auditTradesWithAi(trades: List<ClosedTradeRecord>): Result<AiPostTradeAudit> =
         ai.auditTradesManual(trades, prefs.getConfig()).onSuccess { audit ->
@@ -479,12 +461,13 @@ class BotRuntimeManager(
         }
     suspend fun applyPostTradeAuditAdvice(audit: AiPostTradeAudit) {
         prefs.saveConfig(mergePostTradeAuditConfig(prefs.getConfig(), audit))
-        logEvent(LogLevel.INFO, "AI", "Applied Post-Trade Coach config [${audit.suggestedInterval ?: "same"} | Maker=${audit.suggestedMaker ?: "same"}]")
+        logEvent(LogLevel.INFO, "AI", "Applied Post-Trade Coach config [${audit.suggestedInterval ?: "same"}]")
     }
     suspend fun applyScenarioPreset(preset: BotScenarioPreset) {
         prefs.saveConfig(mergeScenarioPreset(prefs.getConfig(), preset))
         logEvent(LogLevel.INFO, "CFG", "Applied scenario preset: ${preset.name}")
     }
+    suspend fun pinAiMemory(id: Long, pinned: Boolean) = ai.pinMemory(id, pinned)
     suspend fun deleteAiMemory(id: Long) = ai.deleteMemory(id)
     suspend fun clearAiMemories() = ai.clearMemories()
     suspend fun getCachedCandleSummary(symbols: List<String>): Int = symbols.sumOf { localStore.cachedCandleCount(it, "1m") }

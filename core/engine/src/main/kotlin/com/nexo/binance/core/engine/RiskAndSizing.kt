@@ -125,10 +125,16 @@ object SizingUtils {
         return (cost / plan.slPct) <= effectiveMaxCostR(config)
     }
 
-    fun reachedBreakeven(side: PositionSide, entry: BigDecimal, price: BigDecimal, plan: ExitPlan): Boolean {
+    fun reachedBreakeven(
+        side: PositionSide,
+        entry: BigDecimal,
+        price: BigDecimal,
+        plan: ExitPlan,
+        breakevenR: Double = 1.25
+    ): Boolean {
         if (entry <= BigDecimal.ZERO) return false
         val dir = if (side == PositionSide.LONG) 1.0 else -1.0
-        return (price.toDouble() / entry.toDouble() - 1.0) * dir >= plan.slPct
+        return (price.toDouble() / entry.toDouble() - 1.0) * dir + 1e-12 >= plan.slPct * breakevenR.coerceAtLeast(0.5)
     }
 
     fun reachedPartialTp(
@@ -337,6 +343,23 @@ object HedgeModeParams {
         "side" to if (side == PositionSide.LONG) "BUY" else "SELL",
         "type" to "LIMIT",
         "timeInForce" to "GTX",
+        "price" to DecimalMath.formatQty(price),
+        "quantity" to DecimalMath.formatQty(qty),
+        "positionSide" to side.id,
+        "newClientOrderId" to clientOrderId
+    )
+
+    fun limitTpParams(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        price: BigDecimal,
+        clientOrderId: String
+    ): Map<String, String> = mapOf(
+        "symbol" to symbol,
+        "side" to if (side == PositionSide.LONG) "SELL" else "BUY",
+        "type" to "LIMIT",
+        "timeInForce" to "GTC",
         "price" to DecimalMath.formatQty(price),
         "quantity" to DecimalMath.formatQty(qty),
         "positionSide" to side.id,

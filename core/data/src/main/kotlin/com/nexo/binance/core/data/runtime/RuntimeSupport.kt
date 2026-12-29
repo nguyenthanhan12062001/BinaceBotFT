@@ -438,3 +438,37 @@ internal suspend fun resetPaperOffline(
     return fresh
 }
 
+internal suspend fun runBacktestWithFunding(
+    localStore: LocalBotStore,
+    client: BinanceFuturesClient,
+    btConfig: BacktestConfig,
+    onProgress: (Float, String) -> Unit
+): com.nexo.binance.core.model.BacktestResult {
+    val candles = loadCandlesForBacktest(localStore, btConfig, onProgress)
+    val endMs = System.currentTimeMillis()
+    val startMs = endMs - btConfig.days * 86_400_000L
+    val tel = com.nexo.binance.core.data.network.BinanceTelemetryClient(client)
+    val fundingMap = btConfig.symbols.associateWith { sym -> tel.fetchFundingHistory(sym, startMs, endMs) }
+    return com.nexo.binance.core.engine.BacktestEngine.run(btConfig, candles, fundingMap, onProgress)
+}
+
+internal suspend fun runGridSearchWithCache(
+    localStore: LocalBotStore,
+    btConfig: BacktestConfig,
+    onProgress: (Float, String) -> Unit
+): List<com.nexo.binance.core.model.BacktestGridCandidate> =
+    com.nexo.binance.core.engine.BacktestEngine.runGridSearch(btConfig, loadCandlesForBacktest(localStore, btConfig, onProgress), onProgress)
+
+internal fun buildPersonaRulesInstruction(
+    persona: com.nexo.binance.core.model.AiPersona,
+    customRules: List<com.nexo.binance.core.model.AiCustomRule>
+): String {
+    val enabled = customRules.filter { it.enabled && it.textVi.isNotBlank() }
+    return buildString {
+        append("[AI_PERSONA] ${persona.labelVi}: ${persona.instructionVi}")
+        if (enabled.isNotEmpty()) {
+            append("\n[USER_CUSTOM_RULES]")
+            enabled.forEachIndexed { idx, r -> append("\n${idx + 1}. ${r.textVi}") }
+        }
+    }
+}

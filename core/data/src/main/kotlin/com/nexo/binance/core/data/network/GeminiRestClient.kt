@@ -56,14 +56,11 @@ class GeminiRestClient(
 ) {
     val quota = AiQuotaManager()
 
-    @Volatile
-    var preferredModel: String = ""
-
-    @Volatile
-    private var autoDiscoveredModel: String? = null
-
-    @Volatile
-    private var cachedLiveModels: List<GeminiModelOption> = emptyList()
+    @Volatile var preferredModel: String = ""
+    @Volatile var personaRulesProvider: () -> String = { "" }
+    @Volatile var fallbackJsonProvider: (suspend (String, String, Int) -> Result<Pair<String, String>>)? = null
+    @Volatile private var autoDiscoveredModel: String? = null
+    @Volatile private var cachedLiveModels: List<GeminiModelOption> = emptyList()
 
     fun isConfigured(): Boolean = resolveKey().isNotBlank()
 
@@ -288,6 +285,12 @@ class GeminiRestClient(
     ): Result<JSONObject> =
         generateJsonWithModel(prompt, maxTokens, fastProbe = false, track = track, priority = priority).map { it.second }
 
+    private suspend fun tryFallbackJson(sysInst: String, prompt: String, maxTokens: Int): Result<Pair<String, JSONObject>>? {
+        val fb = fallbackJsonProvider ?: return null
+        val res = fb(sysInst, prompt, maxTokens)
+        return res.mapCatching { (tag, text) -> tag to extractJsonObject(text) }
+    }
+
     private suspend fun generateJsonWithModel(
         prompt: String,
         maxTokens: Int,
@@ -296,58 +299,54 @@ class GeminiRestClient(
         priority: AiQuotaPriority = AiQuotaPriority.CRITICAL_OR_MANUAL,
         dedupKey: String? = null
     ): Result<Pair<String, JSONObject>> {
+        val sysInst = personaRulesProvider().trim()
         val key = resolveKey()
         if (key.isBlank()) {
+            tryFallbackJson(sysInst, prompt, maxTokens)?.takeIf { it.isSuccess }?.let { return it }
             return Result.failure(IllegalStateException("Chưa có Gemini API Key. Nhập key miễn phí trong Cài đặt → API & Bảo mật."))
         }
         if (!quota.tryAcquire(priority, dedupKey)) {
+            tryFallbackJson(sysInst, prompt, maxTokens)?.takeIf { it.isSuccess }?.let { return it }
             val br = quota.breakerStatus()
-            val msg = if (br.tripped) {
-                "AI tạm ngắt (${br.reason}) — tự động chạy BOT THUẦN"
-            } else {
-                "AI Quota Guard: tạm hoãn (${quota.statusSummary()})."
-            }
+            val msg = if (br.tripped) "AI tạm ngắt (${br.reason}) — tự động chạy BOT THUẦN" else "AI Quota Guard: tạm hoãn (${quota.statusSummary()})."
             return Result.failure(IllegalStateException(msg))
         }
-        val activeClient = if (fastProbe) {
-            client.newBuilder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
-        } else {
-            client
-        }
+        val activeClient = if (fastProbe) client.newBuilder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build() else client
         val candidates = quota.candidateOrder(track, preferredModel, autoDiscoveredModel, DEFAULT_FALLBACK_MODELS)
 
         var lastFailure: Throwable? = null
         var transientRetries = 0
         for (modelId in candidates) {
-            val res = callGeminiModel(activeClient, modelId, key, prompt, maxTokens)
+            val res = callGeminiModel(activeClient, modelId, key, sysInst, prompt, maxTokens)
             if (res.isSuccess) {
                 quota.recordSuccess()
                 return Result.success(modelId to res.getOrThrow())
             }
             lastFailure = res.exceptionOrNull()
             if (isModelNotFoundError(lastFailure)) continue
-            if (isTransientModelError(lastFailure) && transientRetries < 2) {
-                transientRetries++
-                continue
-            }
+            if (isTransientModelError(lastFailure) && transientRetries < 2) { transientRetries++; continue }
             if (lastFailure?.message?.contains("429") != true && lastFailure?.message?.contains("401") != true && lastFailure?.message?.contains("403") != true) {
                 quota.recordNetworkFailure()
             }
+            tryFallbackJson(sysInst, prompt, maxTokens)?.takeIf { it.isSuccess }?.let { return it }
             return Result.failure(friendlyFailure(lastFailure!!))
         }
 
-        // All static/cached candidates 404'd: dynamically query GET /v1beta/models for this key.
         val liveModels = listSupportedModels().getOrNull().orEmpty()
         for (opt in liveModels) {
             if (opt.id in candidates) continue
-            val res = callGeminiModel(activeClient, opt.id, key, prompt, maxTokens)
+            val res = callGeminiModel(activeClient, opt.id, key, sysInst, prompt, maxTokens)
             if (res.isSuccess) {
                 autoDiscoveredModel = opt.id
                 return Result.success(opt.id to res.getOrThrow())
             }
             lastFailure = res.exceptionOrNull()
-            if (!isModelNotFoundError(lastFailure)) return Result.failure(friendlyFailure(lastFailure!!))
+            if (!isModelNotFoundError(lastFailure)) {
+                tryFallbackJson(sysInst, prompt, maxTokens)?.takeIf { it.isSuccess }?.let { return it }
+                return Result.failure(friendlyFailure(lastFailure!!))
+            }
         }
+        tryFallbackJson(sysInst, prompt, maxTokens)?.takeIf { it.isSuccess }?.let { return it }
         return Result.failure(lastFailure?.let(::friendlyFailure) ?: IllegalStateException("Không tìm thấy model Gemini khả dụng cho API Key này."))
     }
 
@@ -391,11 +390,15 @@ class GeminiRestClient(
         http: OkHttpClient,
         model: String,
         apiKey: String,
+        systemInst: String,
         prompt: String,
         maxTokens: Int
     ): Result<JSONObject> = runCatching {
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
         val payload = JSONObject().apply {
+            if (systemInst.isNotBlank()) {
+                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInst))))
+            }
             put("contents", JSONArray().put(JSONObject().apply {
                 put("role", "user")
                 put("parts", JSONArray().put(JSONObject().put("text", prompt)))
