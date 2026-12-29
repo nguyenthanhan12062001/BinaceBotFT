@@ -47,6 +47,8 @@ internal class MarketDataFeed(
     private val trendRawBySymbol = mutableMapOf<String, MutableList<Candle>>()
     private val liveMarkPrices = mutableMapOf<String, Double>()
     private val fundingBySymbol = mutableMapOf<String, Double>()
+    private val nextFundingTimeBySymbol = mutableMapOf<String, Long>()
+    private val livePriceUpdatedMsBySymbol = mutableMapOf<String, Long>()
     private val spreadBySymbol = mutableMapOf<String, Double>()
     private val spreadUpdatedMsBySymbol = mutableMapOf<String, Long>()
     private val bestBidAskBySymbol = mutableMapOf<String, Pair<Double, Double>>()
@@ -57,7 +59,12 @@ internal class MarketDataFeed(
     private var lastOrderflowFetchMs: Long = 0L
     private var lastStaleFallbackLogMs: Long = 0L
 
+    @Volatile var onClosedCandle: ((symbol: String, interval: String, candle: Candle) -> Unit)? = null
+    @Volatile var onLivePriceTick: ((symbol: String, price: Double, updatedMs: Long) -> Unit)? = null
+
     fun liveMarkPrice(symbol: String): Double? = liveMarkPrices[symbol]
+    fun nextFundingTimeMs(symbol: String): Long? = nextFundingTimeBySymbol[symbol]
+    fun lastPriceUpdatedMs(symbol: String): Long = livePriceUpdatedMsBySymbol[symbol] ?: 0L
     fun latestCandle(symbol: String): Candle? = latestCandleBySymbol[symbol]
     fun telemetryFor(symbol: String): Pair<Double?, Double?> = fundingBySymbol[symbol] to spreadBySymbol[symbol]
     fun liveBestBidAsk(symbol: String): Pair<Double, Double>? = bestBidAskBySymbol[symbol]
@@ -77,8 +84,7 @@ internal class MarketDataFeed(
         lastCandleBySymbol[symbol] = openTimeMs
     }
 
-    fun isWsSilent(nowMs: Long): Boolean =
-        !wsClient.connected.value || (wsClient.lastMessageMs > 0L && nowMs - wsClient.lastMessageMs > 30_000L)
+    fun isWsSilent(nowMs: Long): Boolean = wsClient.isMarketStreamSilent(nowMs, 30_000L)
 
     fun resetBuffers() {
         synchronized(candleLock) {
@@ -112,43 +118,61 @@ internal class MarketDataFeed(
 
     private fun startWebSocketFor(cfg: BotConfig, key: String) {
         val profile = cfg.activeProfile
+        // P0-7: Clear buffered candles strictly when interval/symbol/mode key changes so candles never mix.
+        synchronized(candleLock) {
+            lastCandleBySymbol.clear()
+            formingCandleBySymbol.clear()
+            signalRawBySymbol.clear()
+            trendRawBySymbol.clear()
+            latestCandleBySymbol.clear()
+        }
         activeWsKey = key
         wsCollectorJob?.cancel()
         // Subscribe BEFORE connect so initial stream frames are never dropped.
         wsCollectorJob = scope.launch {
             wsClient.events.collect { event ->
+                val now = System.currentTimeMillis()
                 when (event) {
                     is BinanceStreamEvent.MarkPriceUpdate -> {
                         liveMarkPrices[event.symbol] = event.markPrice
+                        livePriceUpdatedMsBySymbol[event.symbol] = now
                         event.fundingRate?.let { fundingBySymbol[event.symbol] = it }
+                        event.nextFundingTimeMs?.let { nextFundingTimeBySymbol[event.symbol] = it }
+                        onLivePriceTick?.invoke(event.symbol, event.markPrice, now)
+                    }
+                    is BinanceStreamEvent.AggTradeUpdate -> {
+                        livePriceUpdatedMsBySymbol[event.symbol] = now
+                        onLivePriceTick?.invoke(event.symbol, event.price, now)
                     }
                     is BinanceStreamEvent.BookTickerUpdate -> {
                         bestBidAskBySymbol[event.symbol] = event.bestBid to event.bestAsk
                         val mid = (event.bestBid + event.bestAsk) / 2.0
                         if (mid > 0.0) {
                             spreadBySymbol[event.symbol] = (event.bestAsk - event.bestBid) / mid
-                            spreadUpdatedMsBySymbol[event.symbol] = System.currentTimeMillis()
+                            spreadUpdatedMsBySymbol[event.symbol] = now
                         }
                     }
                     is BinanceStreamEvent.LiquidationEvent -> {
                         synchronized(liqEventsBySymbol) {
                             val q = liqEventsBySymbol.getOrPut(event.symbol) { ArrayDeque() }
                             q.addLast(Triple(event.timestampMs, event.side, event.notionalUsd))
-                            val cutoff = System.currentTimeMillis() - 5 * 60_000L
+                            val cutoff = now - 5 * 60_000L
                             while (q.isNotEmpty() && q.first().first < cutoff) q.removeFirst()
                         }
                     }
                     is BinanceStreamEvent.KlineUpdate -> {
+                        var closedNotify = false
                         synchronized(candleLock) {
                             if (event.interval == profile.signalInterval) {
                                 if (event.isClosed) {
                                     val list = signalRawBySymbol.getOrPut(event.symbol) { mutableListOf() }
-                                    upsertClosedCandle(list, event.candle, maxSize = 200)
+                                    upsertClosedCandle(list, event.candle, maxSize = 240)
                                     latestCandleBySymbol[event.symbol] = event.candle
                                     val curForm = formingCandleBySymbol[event.symbol]
                                     if (curForm != null && curForm.openTimeMs <= event.candle.openTimeMs) {
                                         formingCandleBySymbol.remove(event.symbol)
                                     }
+                                    closedNotify = true
                                 } else {
                                     formingCandleBySymbol[event.symbol] = event.candle
                                     latestCandleBySymbol[event.symbol] = event.candle
@@ -158,11 +182,14 @@ internal class MarketDataFeed(
                                 upsertClosedCandle(list, event.candle, maxSize = 140)
                             }
                         }
+                        if (closedNotify) {
+                            onClosedCandle?.invoke(event.symbol, event.interval, event.candle)
+                        }
                     }
                 }
             }
         }
-        wsClient.connect(cfg.mode, cfg.symbols, profile.signalInterval, profile.trendInterval)
+        wsClient.connect(cfg.mode, cfg.symbols, profile.signalInterval, profile.trendInterval, cfg.useDemoTestnetEndpoint)
     }
 
     fun buildChartDisplayMap(
@@ -212,7 +239,9 @@ internal class MarketDataFeed(
         if (!force && now - lastTelemetryFetchMs < 30_000L) return
         lastTelemetryFetchMs = now
         for (sym in cfg.symbols) {
-            client.fetchFundingRate(sym)?.let { fundingBySymbol[sym] = it }
+            val (rate, nextTs) = client.fetchFundingInfo(sym)
+            rate?.let { fundingBySymbol[sym] = it }
+            nextTs?.let { nextFundingTimeBySymbol[sym] = it }
             val wsSpreadFresh = (now - (spreadUpdatedMsBySymbol[sym] ?: 0L)) < 15_000L
             if (!wsSpreadFresh || force) {
                 client.fetchBookSpread(sym)?.let { spreadBySymbol[sym] = it }
@@ -240,6 +269,8 @@ internal class MarketDataFeed(
             "5m" -> 5 * 60_000L
             "30m" -> 30 * 60_000L
             "1h" -> 60 * 60_000L
+            "4h" -> 4 * 60 * 60_000L
+            "1d" -> 24 * 60 * 60_000L
             else -> 30 * 60_000L
         }
         val now = System.currentTimeMillis() + client.currentOffsetMs()
@@ -331,7 +362,9 @@ internal class MarketDataFeed(
                 consensusCount = consensus,
                 skipHint = buildSkipHint(last, funding, spread, consensus, cfg),
                 fundingRate = funding,
-                spreadPct = spread
+                spreadPct = spread,
+                nextFundingTimeMs = nextFundingTimeBySymbol[sym],
+                lastUpdatedMs = livePriceUpdatedMsBySymbol[sym] ?: now
             )
         }
         return Triple(analyzedMap, trendMap, snaps)

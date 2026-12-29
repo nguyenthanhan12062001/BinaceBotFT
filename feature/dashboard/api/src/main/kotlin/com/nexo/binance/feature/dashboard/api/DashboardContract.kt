@@ -66,7 +66,10 @@ data class DashboardUiState(
     val makerFills: Int = 0,
     val makerAttempts: Int = 0,
     val ufrWarning: String? = null,
-    val shadowStatsText: String = ""
+    val shadowStatsText: String = "",
+    val effectiveRiskPct: Double = 0.0,
+    val missingSlSymbols: List<String> = emptyList(),
+    val showClearHaltDialog: Boolean = false
 )
 
 sealed interface DashboardUiEvent {
@@ -80,6 +83,9 @@ sealed interface DashboardUiEvent {
     data class UpdateBatteryStatus(val unrestricted: Boolean) : DashboardUiEvent
     data class SetIntelligenceMode(val mode: BotIntelligenceMode) : DashboardUiEvent
     data object ResetAiBreaker : DashboardUiEvent
+    data object RequestClearHalt : DashboardUiEvent
+    data object DismissClearHalt : DashboardUiEvent
+    data object ConfirmClearHalt : DashboardUiEvent
 }
 
 sealed interface DashboardEffect {

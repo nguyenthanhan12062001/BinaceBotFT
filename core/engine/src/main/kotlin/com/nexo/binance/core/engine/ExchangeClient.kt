@@ -9,17 +9,26 @@ sealed class ExchangeException(message: String, cause: Throwable? = null) : Runt
     class Rejected(message: String, val code: Int? = null, cause: Throwable? = null) : ExchangeException(message, cause)
 
     /** Network timeout or ambiguous failure (never auto-retry market entry). */
-    class Ambiguous(message: String, cause: Throwable? = null) : ExchangeException(message, cause)
+    class Ambiguous(message: String, val code: Int? = null, cause: Throwable? = null) : ExchangeException(message, cause)
 }
+
+data class OrderStatusInfo(
+    val status: String,
+    val executedQty: BigDecimal = BigDecimal.ZERO,
+    val avgPrice: BigDecimal = BigDecimal.ZERO
+)
 
 data class TradeFillSummary(
     val netPnl: BigDecimal,
     val totalFee: BigDecimal,
-    val exitPrice: BigDecimal
+    val exitPrice: BigDecimal,
+    val fundingFee: BigDecimal = BigDecimal.ZERO
 )
 
 interface ExchangeClient {
     suspend fun setup()
+    val isHedgeMode: Boolean get() = true
+    suspend fun refreshPositionMode(): Boolean = isHedgeMode
     suspend fun price(symbol: String): BigDecimal
     suspend fun equityBalance(): BigDecimal
     suspend fun positions(): Map<Pair<String, PositionSide>, Pair<BigDecimal, BigDecimal>>
@@ -49,8 +58,18 @@ interface ExchangeClient {
         useMaker: Boolean
     ) = market(symbol, side, qty, clientOrderId, close = true)
     suspend fun orderStatus(symbol: String, clientOrderId: String): String?
+    suspend fun orderStatusInfo(symbol: String, clientOrderId: String): OrderStatusInfo? =
+        orderStatus(symbol, clientOrderId)?.let { OrderStatusInfo(status = it) }
     suspend fun protections(symbol: String, side: PositionSide): List<ProtectionOrder>
     suspend fun protect(symbol: String, side: PositionSide, orderType: String, triggerPrice: BigDecimal, clientAlgoId: String)
+    suspend fun protectWithQty(
+        symbol: String,
+        side: PositionSide,
+        orderType: String,
+        triggerPrice: BigDecimal,
+        qty: BigDecimal,
+        clientAlgoId: String
+    ) = protect(symbol, side, orderType, triggerPrice, clientAlgoId)
     suspend fun cancelProtection(symbol: String, orderId: String)
     suspend fun cancelOrder(symbol: String, clientOrderId: String)
     suspend fun tradeResult(symbol: String, side: PositionSide, clientOrderId: String, sinceMs: Long): TradeFillSummary?

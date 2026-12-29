@@ -216,20 +216,20 @@ internal class AiAutopilotCoordinator(
         }
 
         val btResult = runCatching { BacktestEngine.run(btConfig, candlesBySym) { _, _ -> } }.getOrNull()
-        val oos = btResult?.outOfSample
-        if (oos != null && oos.trades >= 3 && oos.profitFactor >= 1.10) {
+        val oos = btResult?.lockedTestStats ?: btResult?.outOfSample
+        if (oos != null && oos.trades >= 100 && oos.profitFactor >= 1.15) {
             val verified = rawProposal.copy(
                 verifiedPf = oos.profitFactor,
                 verifiedTrades = oos.trades,
-                applied = true
+                applied = false
             )
             onLog(
                 LogLevel.INFO,
                 "AI-TUNE",
-                "ÁP DỤNG [${verified.regimeLabel}]: ${verified.targetInterval} | ${verified.targetStrategies.joinToString { it.shortCode }} | OOS PF=${String.format(Locale.US, "%.2f", oos.profitFactor)} (${oos.trades} lệnh)"
+                "ĐỀ XUẤT ĐẠT CHUẨN [${verified.regimeLabel}] (cần duyệt tay): ${verified.targetInterval} | ${verified.targetStrategies.joinToString { it.shortCode }} | OOS PF=${String.format(Locale.US, "%.2f", oos.profitFactor)} (${oos.trades} lệnh)"
             )
             memory.recordRegimeOutcome(verified)
-            onVerifiedApply(verified, candidateBotCfg)
+            onProposedOnly(verified)
         } else {
             val rejected = rawProposal.copy(
                 verifiedPf = oos?.profitFactor,
@@ -239,7 +239,7 @@ internal class AiAutopilotCoordinator(
             onLog(
                 LogLevel.INFO,
                 "AI-TUNE",
-                "TỪ CHỐI đề xuất ${rejected.targetInterval} (OOS PF=${oos?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "-"}, ${oos?.trades ?: 0} lệnh) — giữ cấu hình cũ"
+                "TỪ CHỐI đề xuất ${rejected.targetInterval} (cần ≥100 lệnh OOS, hiện ${oos?.trades ?: 0} lệnh, PF=${oos?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "-"}) — giữ cấu hình cũ"
             )
             memory.recordRegimeOutcome(rejected)
             onProposedOnly(rejected)

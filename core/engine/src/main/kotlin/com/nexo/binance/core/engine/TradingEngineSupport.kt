@@ -19,8 +19,24 @@ import java.util.TimeZone
 import java.util.UUID
 import kotlin.math.abs
 
+import com.nexo.binance.core.model.StrategyId
+
 internal fun newEngineOrderId(tag: String): String =
     "FVB7-$tag-${UUID.randomUUID().toString().replace("-", "").take(16)}"
+
+/**
+ * Monotonic stop-loss invariant (P0-2): stop can ONLY move in the favorable direction
+ * (never loosen): max for LONG, min for SHORT.
+ */
+internal fun tightenStopPrice(
+    side: PositionSide,
+    currentStop: BigDecimal?,
+    candidateStop: BigDecimal?
+): BigDecimal? {
+    if (candidateStop == null) return currentStop
+    if (currentStop == null) return candidateStop
+    return if (side == PositionSide.LONG) currentStop.max(candidateStop) else currentStop.min(candidateStop)
+}
 
 internal fun syncSlotPosition(
     slot: PositionSlot,
@@ -32,17 +48,18 @@ internal fun syncSlotPosition(
     val qty = pos.first
     val entry = pos.second
     val notional = qty * entry
-    val cost = DecimalMath.TWO * (cfg.feeRate + cfg.slippageRate)
+    val cost = SizingUtils.lossRoundTripCost(cfg)
     val risk = notional * (BigDecimal.valueOf(slot.plan.slPct) + cost)
-    val margin = notional.divide(BigDecimal.valueOf(cfg.leverage.toLong()), 8, RoundingMode.HALF_UP)
+    val margin = notional.divide(BigDecimal.valueOf(cfg.leverage.coerceAtLeast(1).toLong()), 8, RoundingMode.HALF_UP)
     val levels = filter?.let { SizingUtils.protectionLevels(slot.side, entry, it.tickSize, slot.plan, cfg) }
+    val safeStop = tightenStopPrice(slot.side, slot.stopPrice, levels?.first)
     return slot.copy(
         qty = qty,
         entryPrice = entry,
         markPrice = markPrice,
         riskUsdt = risk,
         marginUsdt = margin,
-        stopPrice = levels?.first ?: slot.stopPrice,
+        stopPrice = safeStop,
         targetPrice = levels?.second ?: slot.targetPrice
     )
 }
@@ -103,6 +120,8 @@ internal fun shouldTimeStopSlot(
     cfg: BotConfig,
     nowMs: Long
 ): Boolean {
+    // P0-9: Never auto time-stop adopted manual/external positions.
+    if (slot.strategy == StrategyId.EXTERNAL) return false
     if (cfg.timeStopBars <= 0 || slot.entryPrice <= BigDecimal.ZERO) return false
     val maxOpenMs = cfg.timeStopBars.toLong() * cfg.activeProfile.intervalMinutes * 60_000L
     if (nowMs - slot.openTimeMs < maxOpenMs) return false
@@ -136,7 +155,8 @@ internal fun buildClosedTradeRecord(
     tpPct = slot.plan.tpPct,
     feeTier = if (cfg.entryOrderType == EntryOrderType.LIMIT_MAKER) "MAKER" else "TAKER",
     mfePct = slot.plan.mfePct,
-    maePct = slot.plan.maePct
+    maePct = slot.plan.maePct,
+    fundingUsdt = res.fundingFee.toDouble()
 )
 
 internal suspend fun verifyAndProtectSlot(
@@ -150,50 +170,96 @@ internal suspend fun verifyAndProtectSlot(
     onEmergencyClose: suspend (String, String) -> Unit
 ) {
     val (baseStop, target) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, slot.plan, cfg)
-    val stop = slot.stopPrice?.let { cur ->
-        if (slot.side == PositionSide.LONG) cur.max(baseStop) else cur.min(baseStop)
-    } ?: baseStop
+    val stop = tightenStopPrice(slot.side, slot.stopPrice, baseStop) ?: baseStop
     val markCrossedTp = slot.markPrice > BigDecimal.ZERO &&
         if (slot.side == PositionSide.LONG) slot.markPrice >= target else slot.markPrice <= target
     val tpKind = if (cfg.makerTpEnabled && exchange.supportsMakerLimitTp && !markCrossedTp) "LIMIT" else "TAKE_PROFIT_MARKET"
     val want = setOf("STOP_MARKET" to stop, tpKind to target)
+
+    fun matchesOrder(o: com.nexo.binance.core.model.ProtectionOrder, kind: String, trigger: BigDecimal): Boolean {
+        if (o.type != kind || o.triggerPrice.compareTo(trigger) != 0) return false
+        // 3.6: After partial TP, verify quantity matches when exchange reports qty.
+        if (o.qty > BigDecimal.ZERO && slot.qty > BigDecimal.ZERO && o.qty.compareTo(slot.qty) != 0) return false
+        return true
+    }
+
     val have = exchange.protections(slot.symbol, slot.side)
-    val haveSet = have.map { it.type to it.triggerPrice }.toSet()
-    if (have.size == 2 && haveSet == want) return
+    val allWantMatched = want.all { (kind, trigger) -> have.any { matchesOrder(it, kind, trigger) } }
+    if (have.size == want.size && allWantMatched) return
+
+    suspend fun placeSingle(kind: String, trigger: BigDecimal) {
+        if (kind == "LIMIT") {
+            exchange.placeLimitTp(slot.symbol, slot.side, slot.qty, trigger, newEngineOrderId("LT"))
+        } else {
+            exchange.protectWithQty(slot.symbol, slot.side, kind, trigger, slot.qty, newEngineOrderId(kind.take(2)))
+        }
+    }
 
     try {
         // Install & verify replacement orders BEFORE canceling currently active ones.
-        for ((kind, trigger) in want - haveSet) {
-            if (kind == "LIMIT") {
-                exchange.placeLimitTp(slot.symbol, slot.side, slot.qty, trigger, newEngineOrderId("LT"))
-            } else {
-                exchange.protect(slot.symbol, slot.side, kind, trigger, newEngineOrderId(kind.take(2)))
+        val missing = want.filter { (kind, trigger) -> have.none { matchesOrder(it, kind, trigger) } }
+        for ((kind, trigger) in missing) {
+            try {
+                placeSingle(kind, trigger)
+            } catch (exc: ExchangeException.Rejected) {
+                if (exc.code == -4130) {
+                    // P0-10 fallback: cancel existing same-type order, place new one, rollback old if fail.
+                    val oldSame = have.filter { it.type == kind }
+                    for (old in oldSame) runCatching { exchange.cancelProtection(slot.symbol, old.id) }
+                    try {
+                        placeSingle(kind, trigger)
+                    } catch (inner: Exception) {
+                        val rollback = oldSame.firstOrNull()
+                        if (rollback != null) {
+                            runCatching { placeSingle(kind, rollback.triggerPrice) }
+                        }
+                        throw inner
+                    }
+                } else if (exc.code == -2021) {
+                    // Price already crossed new stop/tp trigger: close gracefully if SL crossed, else keep existing.
+                    val alreadyHasSameType = have.any { it.type == kind }
+                    if (kind == "STOP_MARKET" && !alreadyHasSameType) {
+                        onLog(LogLevel.CRITICAL, "RISK", "Stop -2021 would immediately trigger for $key; closing position", true)
+                        onEmergencyClose(key, "stop_crossed_2021")
+                        return
+                    }
+                    onLog(LogLevel.WARN, "RISK", "Bỏ qua cập nhật $kind cho $key (-2021 giá đã vượt mốc ${DecimalMath.formatQty(trigger)})", false)
+                    return
+                } else {
+                    throw exc
+                }
             }
         }
         val current = exchange.protections(slot.symbol, slot.side)
-        val currentSet = current.map { it.type to it.triggerPrice }.toSet()
-        if (!currentSet.containsAll(want)) {
+        val verifiedAll = want.all { (kind, trigger) -> current.any { matchesOrder(it, kind, trigger) } }
+        if (!verifiedAll) {
             throw IllegalStateException("could not verify newly placed SL/TP orders")
         }
         for (o in current) {
-            if ((o.type to o.triggerPrice) !in want) {
+            val isWanted = want.any { (kind, trigger) -> matchesOrder(o, kind, trigger) }
+            if (!isWanted) {
                 exchange.cancelProtection(slot.symbol, o.id)
             }
         }
         onLog(
             LogLevel.INFO,
             "RISK",
-            "SL/TP verified $key (SL=${DecimalMath.formatQty(stop)} | $tpKind=${DecimalMath.formatQty(target)})",
+            "SL/TP verified $key (SL=${DecimalMath.formatQty(stop)} | $tpKind=${DecimalMath.formatQty(target)} | qty=${DecimalMath.formatQty(slot.qty)})",
             false
         )
     } catch (exc: Exception) {
         val stillOpen = (slot.symbol to slot.side) in exchange.positions()
         if (!stillOpen) return
-        onHalt("SL/TP error $key: ${exc.message}")
-        val remainingTypes = exchange.protections(slot.symbol, slot.side).map { it.type }.toSet()
+        val remaining = exchange.protections(slot.symbol, slot.side)
+        val remainingTypes = remaining.map { it.type }.toSet()
         val hasTp = "TAKE_PROFIT_MARKET" in remainingTypes || "LIMIT" in remainingTypes
-        if ("STOP_MARKET" !in remainingTypes || !hasTp) {
-            onEmergencyClose(key, "emergency")
+        val hasSl = "STOP_MARKET" in remainingTypes
+        // P0-5: Only halt immediately if position lacks protection; otherwise warn and retry next cycle.
+        if (!hasSl) {
+            onHalt("SL/TP missing on exchange $key: ${exc.message}")
+            if (!hasTp) onEmergencyClose(key, "emergency")
+        } else {
+            onLog(LogLevel.WARN, "RISK", "SL/TP update warning for $key (existing SL still active): ${exc.message}", false)
         }
     }
 }
@@ -226,14 +292,15 @@ internal suspend fun evaluateTrailingStopUpdate(
         config = cfg,
         adx = adx
     )
-    val tightened = trailed != null && (slot.stopPrice == null || trailed.compareTo(slot.stopPrice) != 0)
+    val safeTrailed = tightenStopPrice(slot.side, slot.stopPrice, trailed)
+    val tightened = safeTrailed != null && (slot.stopPrice == null || safeTrailed.compareTo(slot.stopPrice) != 0)
     if (!tightened && nextAnchor == prevAnchor) return null
     if (tightened) {
-        onLog(LogLevel.INFO, "RISK", "Trailing stop tightened $key -> ${DecimalMath.formatQty(trailed)}", false)
+        onLog(LogLevel.INFO, "RISK", "Trailing stop tightened $key -> ${DecimalMath.formatQty(safeTrailed)}", false)
     }
     return slot.copy(
         plan = slot.plan.copy(trailingAnchorPrice = nextAnchor),
-        stopPrice = if (tightened) trailed else slot.stopPrice
+        stopPrice = if (tightened) safeTrailed else slot.stopPrice
     )
 }
 
@@ -256,9 +323,7 @@ internal fun computeAiSlotUpdate(
             if (!inProfit || slot.plan.breakevenMoved) return null
             val updatedPlan = slot.plan.copy(breakevenMoved = true)
             val (newStop, newTarget) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, updatedPlan, cfg)
-            val safeStop = slot.stopPrice?.let { cur ->
-                if (slot.side == PositionSide.LONG) cur.max(newStop) else cur.min(newStop)
-            } ?: newStop
+            val safeStop = tightenStopPrice(slot.side, slot.stopPrice, newStop)
             slot.copy(plan = updatedPlan, stopPrice = safeStop, targetPrice = newTarget)
         }
         AiWatchAction.TIGHTEN_TRAIL -> {
@@ -390,7 +455,8 @@ internal suspend fun executePartialOrScaledExit(
                 onStepAdvance(nextStep)
                 val updatedPlan = slot.plan.copy(breakevenMoved = true, partialTpTaken = nextStep >= 2)
                 val (newStop, newTarget) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, updatedPlan, cfg)
-                slot = slot.copy(qty = remaining, plan = updatedPlan, stopPrice = newStop, targetPrice = newTarget)
+                val safeStop = tightenStopPrice(slot.side, slot.stopPrice, newStop)
+                slot = slot.copy(qty = remaining, plan = updatedPlan, stopPrice = safeStop, targetPrice = newTarget)
                 onCommitSlot(slot)
                 onLog(LogLevel.INFO, "TRADE", "Scaled Exit T$nextStep (@${targetR}R) closed $key qty=${DecimalMath.formatQty(partQty)}", true)
             }.onFailure { err -> onLog(LogLevel.WARN, "ENGINE", "Scaled Exit skipped $key: ${err.message}", false) }
@@ -413,7 +479,8 @@ internal suspend fun executePartialOrScaledExit(
             exchange.partialTakeProfit(slot.symbol, slot.side, partQty, currentMark, newEngineOrderId("PT"), cfg.makerTpEnabled)
             val updatedPlan = slot.plan.copy(partialTpTaken = true, breakevenMoved = true)
             val (newStop, newTarget) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, updatedPlan, cfg)
-            slot = slot.copy(qty = remaining, plan = updatedPlan, stopPrice = newStop, targetPrice = newTarget)
+            val safeStop = tightenStopPrice(slot.side, slot.stopPrice, newStop)
+            slot = slot.copy(qty = remaining, plan = updatedPlan, stopPrice = safeStop, targetPrice = newTarget)
             onCommitSlot(slot)
             onLog(LogLevel.INFO, "TRADE", "Partial TP ${ProfitGuards.partialTpPctLabel(cfg)} closed $key qty=${DecimalMath.formatQty(partQty)}", true)
         }.onFailure { err -> onLog(LogLevel.WARN, "ENGINE", "Partial TP skipped $key: ${err.message}", false) }

@@ -46,43 +46,65 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 @Composable
-internal fun CrosshairTooltipCard(
+internal fun CrosshairHeaderStrip(
     activeCandle: AnalyzedCandle,
     timeFmt: SimpleDateFormat,
-    alignLeft: Boolean,
+    countdownText: String? = null,
     modifier: Modifier = Modifier
 ) {
     val c = activeCandle.candle
     val deltaPct = if (c.open > 0.0) ((c.close - c.open) / c.open) * 100.0 else 0.0
     val bull = c.close >= c.open
-    Box(
+    val deltaColor = if (bull) BotColors.Profit else BotColors.Loss
+    Column(
         modifier = modifier
-            .padding(
-                start = if (alignLeft) 48.dp else 8.dp,
-                end = 8.dp,
-                top = 8.dp
-            )
-            .clip(RoundedCornerShape(10.dp))
-            .background(BotColors.Surface.copy(alpha = 0.94f))
-            .border(1.dp, BotColors.BorderStrong, RoundedCornerShape(10.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text("Time: ${timeFmt.format(Date(c.openTimeMs))}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.TextSecondary)
-            Text("O: ${DecimalMath.formatPrice(c.open)}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.TextPrimary)
-            Text("H: ${DecimalMath.formatPrice(c.high)}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.TextPrimary)
-            Text("L: ${DecimalMath.formatPrice(c.low)}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.TextPrimary)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
-                "C: ${DecimalMath.formatPrice(c.close)} (${DecimalMath.formatPct(deltaPct, true)})",
-                fontSize = 10.sp,
+                "${timeFmt.format(Date(c.openTimeMs))}  O:${DecimalMath.formatPrice(c.open)}  H:${DecimalMath.formatPrice(c.high)}  L:${DecimalMath.formatPrice(c.low)}",
+                fontSize = 11.sp,
                 fontFamily = MonoFontFamily,
-                fontWeight = FontWeight.SemiBold,
-                color = if (bull) BotColors.Profit else BotColors.Loss
+                color = BotColors.TextSecondary,
+                maxLines = 1
             )
-            Spacer(Modifier.height(2.dp))
-            Text("RSI(14): ${activeCandle.rsi?.let { "%.1f".format(it) } ?: "-"}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.Accent)
-            Text("ADX(14): ${activeCandle.adx?.let { "%.1f".format(it) } ?: "-"}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.Purple)
-            Text("Vol: ${formatCompactVolume(c.volume)}", fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.TextSecondary)
+            if (!countdownText.isNullOrBlank()) {
+                Text(
+                    countdownText,
+                    fontSize = 11.sp,
+                    fontFamily = MonoFontFamily,
+                    color = BotColors.Warning,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "C:${DecimalMath.formatPrice(c.close)} (${DecimalMath.formatPct(deltaPct, true)})",
+                fontSize = 12.sp,
+                fontFamily = MonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                color = deltaColor,
+                maxLines = 1
+            )
+            Text(
+                "Vol:${formatCompactVolume(c.volume)}  RSI:${activeCandle.rsi?.let { "%.1f".format(it) } ?: "-"}  ADX:${activeCandle.adx?.let { "%.1f".format(it) } ?: "-"}",
+                fontSize = 11.sp,
+                fontFamily = MonoFontFamily,
+                color = BotColors.TextSecondary,
+                maxLines = 1
+            )
         }
     }
 }

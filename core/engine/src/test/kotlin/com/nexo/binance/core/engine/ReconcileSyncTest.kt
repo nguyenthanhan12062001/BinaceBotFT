@@ -277,12 +277,20 @@ class ReconcileSyncTest {
         val signal = mr.generateSignal(base + prevWick + curBounce, null, profile, cfg)
         assertEquals(PositionSide.LONG, signal)
 
-        val outcome = RegimeRouter.resolveWeightedVote(
+        val trendOutcome = RegimeRouter.resolveWeightedVote(
             found = mapOf(TrendStrategy() to PositionSide.LONG),
             last = curBounce.copy(adx = 16.0),
             trend = null,
             cfg = cfg
         )
-        assertEquals(PositionSide.LONG, outcome.vote?.side)
+        assertNull(trendOutcome.vote)
+
+        val mrOutcome = RegimeRouter.resolveWeightedVote(
+            found = mapOf(MeanReversionStrategy() to PositionSide.LONG),
+            last = curBounce.copy(adx = 16.0),
+            trend = null,
+            cfg = cfg
+        )
+        assertEquals(PositionSide.LONG, mrOutcome.vote?.side)
     }
 }

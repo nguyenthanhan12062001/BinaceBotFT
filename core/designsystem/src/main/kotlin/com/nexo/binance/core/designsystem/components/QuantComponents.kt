@@ -91,7 +91,7 @@ fun StatusPill(
         }
         Text(
             text = label,
-            fontSize = 10.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = MonoFontFamily,
             color = color

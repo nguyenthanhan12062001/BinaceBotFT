@@ -114,6 +114,20 @@ fun SettingsScreen(
             }
         }
 
+        val configWarnings = st.config.validateConstraints()
+        if (configWarnings.isNotEmpty()) {
+            QuantCard(
+                borderColor = BotColors.Warning,
+                containerColor = BotColors.WarningSoft
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    configWarnings.forEach { warning ->
+                        Text("• $warning", fontSize = 12.sp, color = BotColors.Warning)
+                    }
+                }
+            }
+        }
+
         SettingsTabSelector(
             selected = st.selectedTab,
             items = tabs,

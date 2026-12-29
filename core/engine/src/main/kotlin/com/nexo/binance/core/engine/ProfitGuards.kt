@@ -62,17 +62,48 @@ object ProfitGuards {
         side: PositionSide,
         fundingRate: Double?,
         nowMs: Long,
-        cfg: BotConfig
+        cfg: BotConfig,
+        nextFundingTimeMs: Long? = null
     ): String? {
         if (!cfg.rsFundingGuardEnabled || fundingRate == null) return null
-        val mod = ((nowMs % FUNDING_PERIOD_MS) + FUNDING_PERIOD_MS) % FUNDING_PERIOD_MS
-        val msUntil = FUNDING_PERIOD_MS - mod
+        val msUntil = if (nextFundingTimeMs != null && nextFundingTimeMs > nowMs) {
+            nextFundingTimeMs - nowMs
+        } else {
+            val mod = ((nowMs % FUNDING_PERIOD_MS) + FUNDING_PERIOD_MS) % FUNDING_PERIOD_MS
+            FUNDING_PERIOD_MS - mod
+        }
         if (msUntil !in 1L..FUNDING_WINDOW_MS) return null
         val adverse = (side == PositionSide.LONG && fundingRate > ADVERSE_WINDOW_FUNDING) ||
             (side == PositionSide.SHORT && fundingRate < -ADVERSE_WINDOW_FUNDING)
         if (!adverse) return null
         val minsLeft = (msUntil / 60_000L).coerceAtLeast(1L)
         return "funding window ${minsLeft}m trước giờ chốt (${pct4(fundingRate)})"
+    }
+
+    /** Optional fixed macro event blackout windows (e.g. "2026-12-16 18:30-19:30,13:00-14:00") in UTC (3.6). */
+    fun checkMacroEventBlackout(nowMs: Long, cfg: BotConfig): String? {
+        val raw = cfg.macroBlackoutWindowsUtc.trim()
+        if (raw.isEmpty()) return null
+        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply { timeInMillis = nowMs }
+        val curMins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        for (token in raw.split(",", ";")) {
+            val range = token.trim().substringAfterLast(" ")
+            val parts = range.split("-")
+            if (parts.size != 2) continue
+            val s = parseHhMm(parts[0]) ?: continue
+            val e = parseHhMm(parts[1]) ?: continue
+            val inWindow = if (s <= e) curMins in s..e else (curMins >= s || curMins <= e)
+            if (inWindow) return "khung giờ khóa sự kiện vĩ mô ($range UTC)"
+        }
+        return null
+    }
+
+    private fun parseHhMm(s: String): Int? {
+        val p = s.trim().split(":")
+        if (p.size != 2) return null
+        val h = p[0].toIntOrNull() ?: return null
+        val m = p[1].toIntOrNull() ?: return null
+        return if (h in 0..23 && m in 0..59) h * 60 + m else null
     }
 
     fun checkRelativeStrengthGuard(
@@ -109,11 +140,13 @@ object ProfitGuards {
         signalFrame: List<AnalyzedCandle>,
         btcTrend: List<TrendCandle>?,
         nowMs: Long,
-        cfg: BotConfig
+        cfg: BotConfig,
+        nextFundingTimeMs: Long? = null
     ): String? =
-        checkTelemetryGuard(side, fundingRate, spreadPct, cfg)
+        checkMacroEventBlackout(nowMs, cfg)
+            ?: checkTelemetryGuard(side, fundingRate, spreadPct, cfg)
             ?: checkOrderflowGuard(side, flow, cfg)
-            ?: checkFundingWindowGuard(side, fundingRate, nowMs, cfg)
+            ?: checkFundingWindowGuard(side, fundingRate, nowMs, cfg, nextFundingTimeMs)
             ?: checkRelativeStrengthGuard(symbol, side, signalFrame, btcTrend, cfg)
 
     /**

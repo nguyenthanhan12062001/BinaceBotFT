@@ -148,7 +148,7 @@ class CommercialQuantTest {
         )
         val board = arena.leaderboard()
         assertEquals(3, board.size)
-        assertEquals(BotScenarioPreset.GROWTH_RUNNER.id, board.first().id)
+        assertTrue(board.all { it.trades == 1 && kotlin.math.abs(it.netPnlUsdt - 10.0) < 0.01 })
 
         // Verify BacktestEngine detects 1m intra-bar + historical funding
         val baseMs = 1_700_000_000_000L
@@ -181,11 +181,15 @@ class CommercialQuantTest {
             atr = 0.25, atrPct = 0.0025, plusDi = 18.0, minusDi = 16.0, adx = 15.0,
             bbMid = 100.0, bbUpper = 100.8, bbLower = 99.2
         )
-        val swOutcome = RegimeRouter.resolveWeightedVote(
+        val swTrendOutcome = RegimeRouter.resolveWeightedVote(
             mapOf(TrendStrategy() to PositionSide.LONG), sidewayBar, null, BotConfig(signalInterval = "5m")
         )
-        assertEquals(MarketRegime.SIDEWAY, swOutcome.regime)
-        assertEquals(PositionSide.LONG, swOutcome.vote?.side)
+        assertEquals(MarketRegime.SIDEWAY, swTrendOutcome.regime)
+        assertNull(swTrendOutcome.vote)
+        val swMrOutcome = RegimeRouter.resolveWeightedVote(
+            mapOf(MeanReversionStrategy() to PositionSide.LONG), sidewayBar, null, BotConfig(signalInterval = "5m")
+        )
+        assertEquals(PositionSide.LONG, swMrOutcome.vote?.side)
 
         // 2) Early partial TP at 0.85R when runnerModeEnabled = false
         val scalpCfg = BotConfig(runnerModeEnabled = false, partialTpR = 0.85, breakevenR = 0.85)

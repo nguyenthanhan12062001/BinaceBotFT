@@ -57,7 +57,11 @@ data class LiveRuntimeSnapshot(
     val makerFills: Int = 0,
     val makerAttempts: Int = 0,
     val ufrWarning: String? = null,
-    val shadowStatsText: String = ""
+    val shadowStatsText: String = "",
+    val livePrices: Map<String, Double> = emptyMap(),
+    val livePricesUpdatedMs: Map<String, Long> = emptyMap(),
+    val effectiveRiskPct: Double = 0.0,
+    val missingSlSymbols: List<String> = emptyList()
 )
 
 internal fun buildLiveLoopSnapshot(
@@ -178,8 +182,23 @@ internal suspend fun resetBaselineOffline(
     stateStore: AtomicStateStore
 ): EngineState {
     val loaded = stateStore.load(cfg.mode, cfg.paperBalance)
-    val eq = loaded.paperState.realizedBalance
-    return loaded.copy(dayStartEquity = eq, peakEquity = eq, tradesToday = 0).also { stateStore.save(it) }
+    return if (cfg.mode == BotMode.PAPER) {
+        val eq = loaded.paperState.realizedBalance
+        loaded.copy(
+            dayStartEquity = eq,
+            weekStartEquity = eq,
+            peakEquity = eq,
+            equityBaselineInitialized = true,
+            tradesToday = 0
+        ).also { stateStore.save(it) }
+    } else {
+        // P0-11: Never overwrite Testnet/Live baseline with default paperBalance (2000).
+        // Marking uninitialized lets the first real exchange equity read set the true baseline.
+        loaded.copy(
+            equityBaselineInitialized = false,
+            tradesToday = 0
+        ).also { stateStore.save(it) }
+    }
 }
 
 internal suspend fun resetPaperOffline(

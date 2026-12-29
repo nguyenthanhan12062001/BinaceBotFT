@@ -30,6 +30,12 @@ internal data class WeightedVoteOutcome(
  */
 object RegimeRouter {
 
+    private var lastRegime: MarketRegime = MarketRegime.WAIT
+
+    /**
+     * Explicit regime detection with hysteresis to avoid flipping between TRENDING/SIDEWAY
+     * on borderline ADX ticks (3.3).
+     */
     fun detectRegime(
         last: AnalyzedCandle?,
         trend: TrendCandle?,
@@ -39,7 +45,10 @@ object RegimeRouter {
         val profile = cfg.activeProfile
         val scale = profile.atrScale
         val highVolFloor = cfg.maxAtrPctBase * scale * if (cfg.dangerMarketMode) 1.35 else 1.0
-        if (atr >= highVolFloor) return MarketRegime.HIGH_VOL
+        if (atr >= highVolFloor) {
+            lastRegime = MarketRegime.HIGH_VOL
+            return MarketRegime.HIGH_VOL
+        }
 
         val adx = last.adx ?: 0.0
         val clearTrendSlope = trend?.slope?.let { s ->
@@ -47,40 +56,39 @@ object RegimeRouter {
             close > 0.0 && abs(s) / close >= 0.00002
         } ?: false
 
-        return when {
-            adx >= maxOf(22.0, profile.minAdx) || (adx >= 19.0 && clearTrendSlope) -> MarketRegime.TRENDING
+        val next = when {
+            lastRegime == MarketRegime.TRENDING && adx >= maxOf(18.0, profile.minAdx - 2.0) -> MarketRegime.TRENDING
+            lastRegime == MarketRegime.SIDEWAY && adx <= 23.0 -> MarketRegime.SIDEWAY
+            adx >= maxOf(22.0, profile.minAdx) || (adx >= 20.0 && clearTrendSlope) -> MarketRegime.TRENDING
             adx < 20.0 -> MarketRegime.SIDEWAY
-            else -> MarketRegime.TRENDING
+            else -> MarketRegime.SIDEWAY
         }
+        lastRegime = next
+        return next
     }
 
-    fun strategyWeightForRegime(strategy: StrategyId, regime: MarketRegime): Double = when (regime) {
+    /** Explicit allow-matrix: strategies outside allowed list get weight 0.0 in that regime (3.3). */
+    fun strategyWeightForRegime(strategy: StrategyId, regime: MarketRegime, dangerMode: Boolean = false): Double = when (regime) {
         MarketRegime.TRENDING -> when (strategy) {
-            StrategyId.TREND -> 1.40
-            StrategyId.MOMENTUM -> 1.30
-            StrategyId.SQUEEZE -> 1.20
-            StrategyId.LIQUIDITY_SWEEP -> 0.85
-            StrategyId.VOLATILITY_SPIKE -> 0.70
-            StrategyId.VWAP_REVERSION -> 0.65
-            StrategyId.MEAN_REVERSION -> 0.58
+            StrategyId.TREND -> 1.35
+            StrategyId.MOMENTUM -> 1.25
+            StrategyId.SQUEEZE -> 1.05
+            else -> 0.0
         }
         MarketRegime.SIDEWAY -> when (strategy) {
-            StrategyId.MEAN_REVERSION -> 1.40
-            StrategyId.VWAP_REVERSION -> 1.35
-            StrategyId.LIQUIDITY_SWEEP -> 1.25
-            StrategyId.SQUEEZE -> 0.90
-            StrategyId.VOLATILITY_SPIKE -> 0.65
-            StrategyId.TREND -> 0.55
-            StrategyId.MOMENTUM -> 0.55
+            StrategyId.MEAN_REVERSION -> 1.35
+            StrategyId.VWAP_REVERSION -> 1.25
+            StrategyId.LIQUIDITY_SWEEP -> 1.15
+            else -> 0.0
         }
-        MarketRegime.HIGH_VOL -> when (strategy) {
-            StrategyId.VOLATILITY_SPIKE -> 1.45
-            StrategyId.LIQUIDITY_SWEEP -> 1.20
-            StrategyId.SQUEEZE -> 1.10
-            StrategyId.MOMENTUM -> 0.90
-            StrategyId.TREND -> 0.70
-            StrategyId.VWAP_REVERSION -> 0.70
-            StrategyId.MEAN_REVERSION -> 0.50
+        MarketRegime.HIGH_VOL -> if (dangerMode) {
+            when (strategy) {
+                StrategyId.VOLATILITY_SPIKE -> 1.20
+                StrategyId.LIQUIDITY_SWEEP -> 1.0
+                else -> 0.0
+            }
+        } else {
+            0.0 // Stand aside by default during extreme volatility
         }
         MarketRegime.WAIT -> 0.0
     }
@@ -93,12 +101,23 @@ object RegimeRouter {
         memoryWeightProvider: (StrategyId) -> Double = { 1.0 }
     ): WeightedVoteOutcome {
         val regime = detectRegime(last, trend, cfg)
+        if (regime == MarketRegime.HIGH_VOL && !cfg.dangerMarketMode) {
+            return WeightedVoteOutcome(
+                vote = null,
+                regime = regime,
+                longScore = 0.0,
+                shortScore = 0.0,
+                detail = "Regime=HIGH_VOL",
+                skipReason = "chế độ biến động mạnh (HIGH_VOL) -> đứng ngoài bảo vệ vốn"
+            )
+        }
         val longEntries = mutableListOf<Pair<TradingStrategy, Double>>()
         val shortEntries = mutableListOf<Pair<TradingStrategy, Double>>()
 
         for ((strat, side) in found) {
             if (side == null) continue
-            val regimeW = strategyWeightForRegime(strat.id, regime)
+            val regimeW = strategyWeightForRegime(strat.id, regime, cfg.dangerMarketMode)
+            if (regimeW <= 0.0) continue
             val memW = memoryWeightProvider(strat.id).coerceIn(0.45, 1.45)
             val w = regimeW * memW
             if (side == PositionSide.LONG) longEntries += strat to w

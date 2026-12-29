@@ -31,7 +31,8 @@ data class BacktestUiState(
     val aiErrorText: String? = null,
     val aiAdvice: AiBacktestAdvice? = null,
     val appliedBanner: String? = null,
-    val aiBotConfigOverride: BotConfig? = null
+    val aiBotConfigOverride: BotConfig? = null,
+    val exitMode: com.nexo.binance.core.model.BacktestExitMode = com.nexo.binance.core.model.BacktestExitMode.DEFAULT
 )
 
 sealed interface BacktestUiEvent {
@@ -49,4 +50,5 @@ sealed interface BacktestUiEvent {
     data object ReviewBacktestWithAi : BacktestUiEvent
     data object ApplyCurrentToBot : BacktestUiEvent
     data class ApplyGridCandidateToBot(val candidate: BacktestGridCandidate) : BacktestUiEvent
+    data class SelectExitMode(val exitMode: com.nexo.binance.core.model.BacktestExitMode) : BacktestUiEvent
 }

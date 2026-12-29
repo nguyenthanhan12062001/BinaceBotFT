@@ -55,6 +55,7 @@ class BacktestViewModel(
                 cur.copy(selectedSymbols = next)
             }
             is BacktestUiEvent.SetUseMakerFee -> _state.update { it.copy(useMakerFee = event.useMaker) }
+            is BacktestUiEvent.SelectExitMode -> _state.update { it.copy(exitMode = event.exitMode) }
             BacktestUiEvent.Run -> startBacktest()
             BacktestUiEvent.RunGridSearch -> startGridSearch()
             BacktestUiEvent.Cancel -> {
@@ -97,7 +98,8 @@ class BacktestViewModel(
                         strategies = cur.selectedStrategies,
                         startBalance = baseCfg.paperBalance.toDouble(),
                         useMakerFee = cur.useMakerFee,
-                        botConfig = baseCfg
+                        botConfig = baseCfg,
+                        exitMode = cur.exitMode
                     )
                 ) { pct, msg ->
                     _state.update { it.copy(progress = pct, statusText = msg) }
@@ -127,7 +129,8 @@ class BacktestViewModel(
                         strategies = cur.selectedStrategies,
                         startBalance = baseCfg.paperBalance.toDouble(),
                         useMakerFee = cur.useMakerFee,
-                        botConfig = baseCfg
+                        botConfig = baseCfg,
+                        exitMode = cur.exitMode
                     )
                 ) { pct, msg ->
                     _state.update { it.copy(progress = pct, statusText = msg) }

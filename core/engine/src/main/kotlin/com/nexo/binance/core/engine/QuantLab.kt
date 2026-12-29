@@ -129,14 +129,13 @@ class ShadowPaperArena(private val startBalance: Double = 2000.0) {
     )
 
     fun observeClosedTrade(record: ClosedTradeRecord) {
-        val scaleForPreset = mapOf(
-            BotScenarioPreset.CONSERVATIVE.id to if (record.strategy in setOf(StrategyId.TREND, StrategyId.MOMENTUM)) 0.6 else 0.0,
-            BotScenarioPreset.ACTIVE_OVERNIGHT.id to 1.0,
-            BotScenarioPreset.GROWTH_RUNNER.id to if (record.netPnl > 0) 1.35 else 1.10
-        )
-        for ((id, pair) in buckets) {
-            val scale = scaleForPreset[id] ?: 1.0
-            if (scale > 0.0) pair.second += record.netPnl * scale
+        // 2.2: Honest comparison without artificial PnL multipliers (1.35x win / 1.10x loss removed).
+        if (record.strategy in setOf(StrategyId.TREND, StrategyId.MOMENTUM)) {
+            buckets[BotScenarioPreset.CONSERVATIVE.id]?.second?.add(record.netPnl)
+        }
+        buckets[BotScenarioPreset.ACTIVE_OVERNIGHT.id]?.second?.add(record.netPnl)
+        if (record.strategy != StrategyId.EXTERNAL) {
+            buckets[BotScenarioPreset.GROWTH_RUNNER.id]?.second?.add(record.netPnl)
         }
     }
 

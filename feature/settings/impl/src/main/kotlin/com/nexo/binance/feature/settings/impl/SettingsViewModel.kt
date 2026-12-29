@@ -208,6 +208,7 @@ class SettingsViewModel(
         BotToggle.AI_SHADOW -> cur.copy(shadowAiEnabled = on)
         BotToggle.SMART_SCANNER -> cur.copy(smartScannerEnabled = on)
         BotToggle.PAPER_WICK_SIM -> cur.copy(paperWickSimulation = on)
+        BotToggle.USE_DEMO_TESTNET -> cur.copy(useDemoTestnetEndpoint = on)
         BotToggle.DANGER_MARKET -> if (on) {
             cur.copy(
                 dangerMarketMode = true,

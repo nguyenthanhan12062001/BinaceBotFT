@@ -54,37 +54,49 @@ class BinanceUserDataStream(
     @Volatile private var activeRest: BinanceFuturesClient? = null
     @Volatile private var intentionallyClosed = true
     private var keepaliveJob: Job? = null
+    private var backoffMs = 2_000L
 
     fun start(restClient: BinanceFuturesClient) {
         if (restClient.botMode() == BotMode.PAPER || !restClient.hasCredentials()) return
         stop()
         activeRest = restClient
         intentionallyClosed = false
+        backoffMs = 2_000L
         keepaliveJob = scope.launch(Dispatchers.IO) {
-            try {
-                val baseUrl = if (restClient.botMode() == BotMode.TESTNET) {
-                    "https://testnet.binancefuture.com"
-                } else {
-                    "https://fapi.binance.com"
-                }
-                val listenKey = createListenKey(baseUrl, restClient.apiKeyValue()) ?: return@launch
-                activeListenKey = listenKey
-                openSocket(restClient.botMode(), listenKey)
-                onDiagnostic("INFO", "User Data Stream đã kết nối (theo dõi khớp lệnh real-time)")
-
-                while (!intentionallyClosed) {
-                    delay(KEEPALIVE_INTERVAL_MS)
-                    if (intentionallyClosed) break
-                    val ok = keepaliveListenKey(baseUrl, restClient.apiKeyValue(), listenKey)
-                    if (!ok) {
-                        onDiagnostic("WARN", "Keepalive User Data Stream lỗi — sẽ tạo listenKey mới")
-                        break
+            while (!intentionallyClosed) {
+                try {
+                    val baseUrl = restClient.restBaseUrl()
+                    val listenKey = createListenKey(baseUrl, restClient.apiKeyValue())
+                    if (listenKey == null) {
+                        delay(backoffMs)
+                        backoffMs = minOf(60_000L, backoffMs * 2L)
+                        continue
                     }
+                    activeListenKey = listenKey
+                    backoffMs = 2_000L
+                    openSocket(restClient, listenKey)
+                    onDiagnostic("INFO", "User Data Stream /private đã kết nối (real-time)")
+
+                    while (!intentionallyClosed && activeSocket != null) {
+                        delay(KEEPALIVE_INTERVAL_MS)
+                        if (intentionallyClosed) break
+                        val ok = keepaliveListenKey(baseUrl, restClient.apiKeyValue(), listenKey)
+                        if (!ok) {
+                            onDiagnostic("WARN", "Keepalive User Data Stream lỗi — đang tạo listenKey mới")
+                            break
+                        }
+                    }
+                    activeSocket?.close(1000, "refresh")
+                    activeSocket = null
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Exception) {
+                    onDiagnostic("WARN", "User Data Stream lỗi: ${err.message ?: err::class.simpleName}")
                 }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Exception) {
-                onDiagnostic("WARN", "User Data Stream lỗi: ${err.message ?: err::class.simpleName}")
+                if (!intentionallyClosed) {
+                    delay(backoffMs)
+                    backoffMs = minOf(60_000L, backoffMs * 2L)
+                }
             }
         }
     }
@@ -101,28 +113,33 @@ class BinanceUserDataStream(
         activeRest = null
         if (keyToClose != null && rest != null && rest.hasCredentials()) {
             scope.launch(Dispatchers.IO) {
-                val baseUrl = if (rest.botMode() == BotMode.TESTNET) {
-                    "https://testnet.binancefuture.com"
-                } else {
-                    "https://fapi.binance.com"
-                }
-                runCatching { closeListenKey(baseUrl, rest.apiKeyValue(), keyToClose) }
+                runCatching { closeListenKey(rest.restBaseUrl(), rest.apiKeyValue(), keyToClose) }
             }
         }
     }
 
-    private fun openSocket(mode: BotMode, listenKey: String) {
-        val host = if (mode == BotMode.TESTNET) "wss://stream.binancefuture.com" else "wss://fstream.binance.com"
-        val req = Request.Builder().url("$host/ws/$listenKey").build()
+    private fun openSocket(rest: BinanceFuturesClient, listenKey: String) {
+        val host = when (rest.botMode()) {
+            BotMode.TESTNET -> if (rest.usesDemoTestnet()) "wss://demo-fstream.binance.com" else "wss://stream.binancefuture.com"
+            BotMode.LIVE, BotMode.PAPER -> "wss://fstream.binance.com"
+        }
+        val req = Request.Builder().url("$host/private/ws?listenKey=$listenKey").build()
         activeSocket = httpClient.newWebSocket(req, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (webSocket !== activeSocket) return
                 parseUserMessage(text)
             }
 
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== activeSocket || intentionallyClosed) return
+                activeSocket = null
+                onDiagnostic("WARN", "User WS đóng ($code); tự động nối lại…")
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (webSocket !== activeSocket || intentionallyClosed) return
-                onDiagnostic("WARN", "User WS ngắt: ${t.message ?: t::class.simpleName}")
+                activeSocket = null
+                onDiagnostic("WARN", "User WS ngắt: ${t.message ?: t::class.simpleName}; tự động nối lại…")
             }
         })
     }

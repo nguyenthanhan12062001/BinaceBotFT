@@ -80,7 +80,11 @@ import com.nexo.binance.core.service.BotForegroundService
 import com.nexo.binance.ui.overlay.AiControlCenterSheet
 import com.nexo.binance.ui.overlay.AiOverlayShellHost
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nexo.binance.feature.backtest.api.BacktestRoute
 import com.nexo.binance.feature.backtest.impl.BacktestScreen
 import com.nexo.binance.feature.backtest.impl.BacktestViewModel
@@ -180,6 +184,24 @@ private fun BotFTRootShell(
     var showAiCenter by remember { mutableStateOf(false) }
     val chartVm: ChartViewModel = viewModel(factory = runtimeFactory(runtime) { ChartViewModel(it) })
     val cfg by runtime.configFlow.collectAsStateWithLifecycle(initialValue = BotConfig())
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, runtime) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> runtime.setUiVisible(true)
+                Lifecycle.Event.ON_STOP -> runtime.setUiVisible(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            runtime.setUiVisible(true)
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runtime.setUiVisible(false)
+        }
+    }
     LaunchedEffect(currentRoute) { runtime.control.activeScreenName = currentRoute ?: "Dashboard" }
     val startDestination = if (startOnOnboarding) OnboardingRoute.ROUTE else DashboardRoute.ROUTE
 
@@ -378,7 +400,7 @@ private fun BotFTRootShell(
                 MoreMenuRow(
                     icon = Icons.Filled.Science,
                     title = s.navBacktest,
-                    subtitle = "70/30 In-Sample / Out-of-Sample",
+                    subtitle = "60/20/20 Train / Val / Test",
                     accent = BotColors.Accent,
                     tag = "more_backtest"
                 ) {

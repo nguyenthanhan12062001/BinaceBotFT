@@ -40,7 +40,7 @@ internal object ExternalSlotHelper {
             symbol = symbol,
             side = side,
             status = SlotStatus.OPEN,
-            strategy = StrategyId.TREND,
+            strategy = StrategyId.EXTERNAL,
             consensusCount = 1,
             totalStrategies = 1,
             clientOrderId = newEngineOrderId("AD"),

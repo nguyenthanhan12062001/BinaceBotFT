@@ -164,6 +164,12 @@ interface CandleCacheDao {
     @Query("SELECT COUNT(*) FROM cached_candles WHERE symbol = :symbol AND interval = :interval")
     suspend fun countFor(symbol: String, interval: String): Int
 
+    @Query("SELECT * FROM cached_candles WHERE symbol = :symbol AND interval = :interval ORDER BY openTimeMs DESC LIMIT :limit")
+    suspend fun loadLatest(symbol: String, interval: String, limit: Int): List<CachedCandleEntity>
+
+    @Query("SELECT * FROM cached_candles WHERE symbol = :symbol AND interval = :interval AND openTimeMs < :beforeMs ORDER BY openTimeMs DESC LIMIT :limit")
+    suspend fun loadBefore(symbol: String, interval: String, beforeMs: Long, limit: Int): List<CachedCandleEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(items: List<CachedCandleEntity>)
 }
@@ -387,6 +393,16 @@ class LocalBotStore(private val db: BotDatabase) {
 
     suspend fun cachedCandleCount(symbol: String, interval: String): Int =
         db.candleCacheDao().countFor(symbol, interval)
+
+    suspend fun loadLatestCachedCandles(symbol: String, interval: String, limit: Int = 1000): List<Candle> =
+        db.candleCacheDao().loadLatest(symbol, interval, limit).asReversed().map {
+            Candle(it.openTimeMs, it.open, it.high, it.low, it.close, it.volume, it.closeTimeMs)
+        }
+
+    suspend fun loadCachedCandlesBefore(symbol: String, interval: String, beforeMs: Long, limit: Int = 500): List<Candle> =
+        db.candleCacheDao().loadBefore(symbol, interval, beforeMs, limit).asReversed().map {
+            Candle(it.openTimeMs, it.open, it.high, it.low, it.close, it.volume, it.closeTimeMs)
+        }
 
     suspend fun cacheCandles(symbol: String, interval: String, candles: List<Candle>) {
         if (candles.isEmpty()) return

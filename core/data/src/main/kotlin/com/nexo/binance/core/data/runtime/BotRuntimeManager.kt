@@ -75,6 +75,11 @@ class BotRuntimeManager(
     private var recentEquityValues: List<Double> = emptyList()
     private var correlationMatrix: Map<String, Map<String, Double>> = emptyMap()
     private var loopJob: Job? = null
+    private var tgPollJob: Job? = null
+    private var uiMarketActive: Boolean = false
+    private val pendingLivePrices = java.util.concurrent.ConcurrentHashMap<String, Double>()
+    private val pendingLiveTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    @Volatile private var lastLivePushMs: Long = 0L
     private val networkWakeChannel = Channel<Unit>(Channel.CONFLATED)
     private var engine: TradingEngine? = null
     private var activeClient: BinanceFuturesClient? = null
@@ -83,12 +88,30 @@ class BotRuntimeManager(
     init {
         ai.gemini.personaRulesProvider = { control.buildPersonaRulesPrompt() }
         ai.gemini.fallbackJsonProvider = { s, p, m -> control.runFallbackJson(s, p, m) }
+        marketFeed.onLivePriceTick = { sym, price, ts ->
+            pendingLivePrices[sym] = price
+            pendingLiveTimes[sym] = ts
+            if (ts - lastLivePushMs >= 350L) {
+                lastLivePushMs = ts
+                val cur = _snapshot.value
+                _snapshot.value = cur.copy(
+                    livePrices = cur.livePrices + pendingLivePrices.toMap(),
+                    livePricesUpdatedMs = cur.livePricesUpdatedMs + pendingLiveTimes.toMap()
+                )
+            }
+        }
+        marketFeed.onClosedCandle = { _, _, _ ->
+            if (_snapshot.value.isServiceRunning) networkWakeChannel.trySend(Unit)
+        }
         scope.launch { marketFeed.connected.collect { ok -> _snapshot.value = _snapshot.value.copy(wsConnected = ok) } }
         scope.launch {
             prefs.configFlow.collect { cfg ->
                 _configState.value = cfg
                 ai.gemini.preferredModel = cfg.geminiModel
                 control.activeGeminiModel = cfg.geminiModel
+                if (uiMarketActive && !_snapshot.value.isServiceRunning) {
+                    marketFeed.ensureWebSocketFor(cfg)
+                }
                 if (!_snapshot.value.isServiceRunning) {
                     val loaded = stateStore.load(cfg.mode, cfg.paperBalance)
                     _snapshot.value = _snapshot.value.copy(
@@ -101,6 +124,47 @@ class BotRuntimeManager(
             }
         }
         scope.launch { refreshMarketReadOnly() }
+    }
+
+    fun setUiVisible(visible: Boolean) {
+        uiMarketActive = visible
+        if (visible && !_snapshot.value.isServiceRunning) {
+            marketFeed.ensureWebSocketFor(_configState.value)
+        } else if (!visible && !_snapshot.value.isServiceRunning) {
+            marketFeed.disconnect()
+        }
+    }
+
+    suspend fun loadChartCandles(symbol: String, interval: String, limit: Int = 500): List<Candle> {
+        val sym = symbol.uppercase()
+        val cached = runCatching { localStore.loadLatestCachedCandles(sym, interval, limit) }.getOrDefault(emptyList())
+        val fetched = runCatching {
+            buildClient(_configState.value).fetchKlines(sym, interval, limit = limit.coerceAtMost(1000), dropForming = false)
+        }.getOrNull()
+        if (!fetched.isNullOrEmpty()) {
+            runCatching { localStore.cacheCandles(sym, interval, fetched) }
+            return (cached + fetched).associateBy { it.openTimeMs }.values.sortedBy { it.openTimeMs }.takeLast(limit.coerceAtLeast(1000))
+        }
+        return cached
+    }
+
+    suspend fun loadOlderChartCandles(symbol: String, interval: String, beforeMs: Long, limit: Int = 500): List<Candle> {
+        val sym = symbol.uppercase()
+        val cached = runCatching { localStore.loadCachedCandlesBefore(sym, interval, beforeMs, limit) }.getOrDefault(emptyList())
+        if (cached.size >= limit / 2) return cached
+        val fetched = runCatching {
+            buildClient(_configState.value).fetchKlines(
+                symbol = sym,
+                interval = interval,
+                limit = limit.coerceAtMost(1000),
+                endTimeMs = beforeMs - 1L,
+                dropForming = false
+            )
+        }.getOrNull().orEmpty()
+        if (fetched.isNotEmpty()) {
+            runCatching { localStore.cacheCandles(sym, interval, fetched) }
+        }
+        return (cached + fetched).associateBy { it.openTimeMs }.values.sortedBy { it.openTimeMs }
     }
 
     fun observeEquityForCurrentMode(): Flow<List<EquityPoint>> = combine(
@@ -162,6 +226,14 @@ class BotRuntimeManager(
 
                 val sync = restClient.syncServerTime()
                 val initialState = stateStore.load(cfg.mode, cfg.paperBalance)
+                if (initialState.corruptedStateBackup != null) {
+                    val msg = "Phát hiện file trạng thái hỏng (đã sao lưu: ${initialState.corruptedStateBackup}). Bot khởi động ở trạng thái HALT để bảo vệ vốn."
+                    logEvent(LogLevel.CRITICAL, "BOOT", msg, true)
+                    telegram.notifyEvent(LogLevel.CRITICAL, "[STATE] $msg", true)
+                }
+                val warnings = cfg.validateConstraints()
+                warnings.forEach { logEvent(LogLevel.WARN, "CFG", it) }
+
                 val (initOverview, initExPos) = fetchExchangeSyncData(restClient, cfg)
                 val bootSyms = (cfg.symbols + initialState.slots.values.map { it.symbol } + initExPos.map { it.symbol }).distinct()
                 filters = restClient.fetchExchangeFilters(bootSyms)
@@ -192,7 +264,15 @@ class BotRuntimeManager(
                     correlationMatrixProvider = { if (control.overlayPrefs.value.realCorrelationEnabled) correlationMatrix else emptyMap() },
                     chasingLimitProvider = { control.overlayPrefs.value.chasingLimitEnabled },
                     twapSlicesProvider = { control.overlayPrefs.value.twapSlices },
-                    scaledExitProvider = { control.overlayPrefs.value.scaledExitEnabled }
+                    scaledExitProvider = { control.overlayPrefs.value.scaledExitEnabled },
+                    onHaltAlert = { reason ->
+                        scope.launch { telegram.notifyEvent(LogLevel.CRITICAL, "[HALT] $reason", true) }
+                    },
+                    onSignalAudit = { audit ->
+                        val tag = if (audit.taken) "SIGNAL_OK" else "SIGNAL_SKIP"
+                        logEvent(LogLevel.INFO, tag, "${audit.symbol} ${audit.side?.id ?: "-"} [${audit.strategy?.shortCode ?: "-"}] (${audit.regime}): ${audit.reason}")
+                    },
+                    nextFundingTimeProvider = { sym -> marketFeed.nextFundingTimeMs(sym) }
                 )
                 engine = eng
                 activeClient = restClient
@@ -210,6 +290,7 @@ class BotRuntimeManager(
                     val prev = _snapshot.value
                     _snapshot.value = prev.copy(engineState = st, status = computeRuntimeStatus(st, prev.pauseNewEntries, prev.isServiceRunning))
                 }
+                startTelegramCommandLoop()
                 logEvent(LogLevel.INFO, "BOOT", RuntimeLoopHelper.formatBootMessage(cfg))
                 runLoop(eng, exchange, restClient)
             } catch (ce: CancellationException) {
@@ -219,14 +300,43 @@ class BotRuntimeManager(
                 _snapshot.value = _snapshot.value.copy(lastSyncError = friendly)
                 logEvent(LogLevel.CRITICAL, "BOOT", "Khởi động thất bại: $friendly")
             } finally {
+                tgPollJob?.cancel()
+                tgPollJob = null
                 maintenance.stopGuard()
                 activeClient = null
-                marketFeed.disconnect()
+                if (!uiMarketActive) marketFeed.disconnect()
                 _snapshot.value = _snapshot.value.copy(
-                    isServiceRunning = false, pauseNewEntries = false, aiAutoPaused = false, wsConnected = false,
+                    isServiceRunning = false, pauseNewEntries = false, aiAutoPaused = false, wsConnected = if (uiMarketActive) marketFeed.connected.value else false,
                     serviceStartedAtMs = 0L, fgsTimeoutWarned = false,
                     status = computeRuntimeStatus(engine?.currentState() ?: _snapshot.value.engineState, false, false)
                 )
+            }
+        }
+    }
+
+    private fun startTelegramCommandLoop() {
+        tgPollJob?.cancel()
+        tgPollJob = scope.launch {
+            while (isActive) {
+                if (telegram.isConfigured()) {
+                    telegram.pollCommands { cmd ->
+                        val snap = _snapshot.value
+                        when (cmd) {
+                            "/status" -> "BotFT: ${snap.status.name} | Equity: ${"%.2f".format(snap.equity)} USDT | PnL: ${"%+.2f".format(snap.unrealizedPnl)} | Vị thế: ${snap.engineState.slots.size}"
+                            "/pause" -> {
+                                if (!snap.pauseNewEntries && snap.isServiceRunning) togglePauseNewEntries()
+                                "Đã tạm dừng mở lệnh mới (vẫn giữ SL/TP)."
+                            }
+                            "/resume" -> {
+                                if (snap.pauseNewEntries && snap.isServiceRunning) togglePauseNewEntries()
+                                "Đã mở lại tín hiệu vào lệnh."
+                            }
+                            "/closeall" -> emergencyCloseAll()
+                            else -> "Lệnh hỗ trợ: /status /pause /resume /closeall"
+                        }
+                    }
+                }
+                delay(15_000L)
             }
         }
     }
@@ -296,18 +406,30 @@ class BotRuntimeManager(
                     restClient, snaps, displayAnalyzed, trendMap, ai.quotaSummary(), overview, exPos
                 )
                 lastEquityRecordMs = nextRecMs
+                val missingSlSyms = nextSnap.exchangePositions.filter { ex ->
+                    nextSnap.protections.none { p -> p.symbol == ex.symbol && p.side == ex.side && p.type == "STOP_MARKET" }
+                }.map { it.symbol }.distinct() + st.slots.values.filter { sl ->
+                    nextSnap.protections.none { p -> p.symbol == sl.symbol && p.side == sl.side && p.type == "STOP_MARKET" }
+                }.map { it.symbol }.distinct()
+                val sampleSlPct = st.slots.values.firstOrNull()?.plan?.slPct?.takeIf { it > 0.0 }
+                    ?: (liveCfg.activeProfile.slAtr * (snaps.firstOrNull()?.atrPct ?: 0.004)).coerceIn(liveCfg.minSlPct, liveCfg.maxSlPct)
+                val effRisk = SizingUtils.effectiveRiskAfterCapsPct(equity, sampleSlPct, liveCfg)
                 _snapshot.value = nextSnap.copy(
                     aiEffectiveModeLabel = RuntimeLoopHelper.effectiveModeLabel(liveCfg, brNow.tripped),
                     aiBreakerTripped = brNow.tripped,
                     aiBreakerReason = brNow.reason,
                     aiBreakerRemainingSec = if (brNow.authLocked) -1L else brNow.remainingSec,
                     aiDailyQuotaText = ai.dailyQuotaText(),
-                    shadowStatsText = ai.shadowStatsText()
+                    shadowStatsText = ai.shadowStatsText(),
+                    effectiveRiskPct = effRisk,
+                    missingSlSymbols = missingSlSyms.distinct()
                 )
                 maintenance.sendReportsIfDue(_snapshot.value.status.name, equity.toDouble(), st.slots.size, _snapshot.value.wsConnected) {
                     computeAnalytics(localStore.observeTrades().first().filter { it.mode == liveCfg.mode }, liveCfg.paperBalance.toDouble())
                 }
-                delay((liveCfg.loopSeconds * 1000.0).toLong().coerceAtLeast(3_000L))
+                val waitMs = (liveCfg.loopSeconds * 1000.0).toLong().coerceAtLeast(3_000L)
+                do { /* drain stale wakes */ } while (networkWakeChannel.tryReceive().isSuccess)
+                withTimeoutOrNull(waitMs) { networkWakeChannel.receive() }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Exception) {
@@ -325,10 +447,12 @@ class BotRuntimeManager(
     }
 
     fun stopBot() {
+        tgPollJob?.cancel()
+        tgPollJob = null
         maintenance.stopGuard()
         control.stop()
         guardrails.stop()
-        marketFeed.disconnect()
+        if (!uiMarketActive) marketFeed.disconnect()
         loopJob?.cancel()
         loopJob = null
         activeClient = null
@@ -429,23 +553,41 @@ class BotRuntimeManager(
             refreshMarketReadOnly()
         }
     }
-    suspend fun emergencyCloseAll() = engineMutex.withLock {
+    suspend fun emergencyCloseAll(): String = engineMutex.withLock {
         val eng = engine
         if (eng != null) {
-            eng.closeAllEmergency()
+            val summary = eng.closeAllEmergency()
             val st = eng.currentState()
             _snapshot.value = _snapshot.value.copy(
                 engineState = st,
                 status = computeRuntimeStatus(st, _snapshot.value.pauseNewEntries, _snapshot.value.isServiceRunning)
             )
+            logEvent(LogLevel.CRITICAL, "EMERGENCY", summary, true)
+            summary
         } else {
             val cfg = prefs.getConfig()
             val client = buildClient(cfg)
+            runCatching { client.refreshPositionMode() }
             val livePos = com.nexo.binance.core.data.network.BinanceAccountReader.fetchExchangePositionSnapshots(client)
+            val errors = mutableListOf<String>()
+            var closed = 0
             for (pos in livePos) {
-                runCatching { closeExternalOffline(client, pos.symbol, pos.side, BigDecimal.valueOf(pos.qty)) }
+                runCatching {
+                    closeExternalOffline(client, pos.symbol, pos.side, BigDecimal.valueOf(pos.qty))
+                    closed++
+                }.onFailure { err -> errors += "${pos.symbol} ${pos.side.id}: ${err.message}" }
             }
+            val remaining = runCatching {
+                com.nexo.binance.core.data.network.BinanceAccountReader.fetchExchangePositionSnapshots(client)
+            }.getOrDefault(emptyList())
             refreshMarketReadOnly()
+            val summary = when {
+                livePos.isEmpty() -> "Không có vị thế mở để đóng."
+                remaining.isEmpty() && errors.isEmpty() -> "Đã đóng sạch $closed vị thế (đã xác nhận flat)."
+                else -> "Đóng $closed/${livePos.size} vị thế. Còn mở: ${remaining.size}. Lỗi: ${errors.joinToString("; ")}"
+            }
+            logEvent(if (remaining.isEmpty()) LogLevel.WARN else LogLevel.CRITICAL, "EMERGENCY", summary, true)
+            summary
         }
     }
     suspend fun clearSafetyHalt() = engineMutex.withLock {
@@ -515,6 +657,7 @@ class BotRuntimeManager(
         apiSecret = vault.binanceApiSecret,
         symbols = cfg.symbols,
         leverage = cfg.leverage,
-        leverageProvider = { _configState.value.leverage }
+        leverageProvider = { _configState.value.leverage },
+        useDemoTestnet = cfg.useDemoTestnetEndpoint
     )
 }

@@ -210,8 +210,12 @@ internal fun DashboardRiskExposureCard(
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StatusPill("${profile.signalInterval}→${profile.trendInterval}", BotColors.Accent)
-            StatusPill("HEDGE • ISO ${st.config.leverage}x", BotColors.Purple)
-            StatusPill(if (st.config.breakevenEnabled) "BE ON" else "BE OFF", if (st.config.breakevenEnabled) BotColors.Warning else BotColors.TextMuted)
+            StatusPill("HEDGE • ISO ${st.config.leverage}x", BotColors.TextSecondary)
+            if (st.effectiveRiskPct > 0.0) {
+                StatusPill("EffR ${DecimalMath.formatPct(st.effectiveRiskPct * 100.0)}", BotColors.Warning)
+            } else {
+                StatusPill(if (st.config.breakevenEnabled) "BE ON" else "BE OFF", if (st.config.breakevenEnabled) BotColors.Warning else BotColors.TextMuted)
+            }
         }
     }
 }

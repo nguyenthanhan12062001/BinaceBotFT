@@ -50,7 +50,8 @@ enum class BotToggle {
     AI_COACH,
     AI_AUTO_FALLBACK_PURE,
     AI_SHADOW,
-    PAPER_WICK_SIM
+    PAPER_WICK_SIM,
+    USE_DEMO_TESTNET
 }
 
 data class SettingsUiState(

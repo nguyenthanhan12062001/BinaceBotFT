@@ -19,40 +19,44 @@ import com.nexo.binance.core.designsystem.R
 
 object BotColors {
     val Background = Color(0xFF0B0E14)
-    val Surface = Color(0xFF131822)
-    val SurfaceElevated = Color(0xFF181E2B)
+    val Surface = Color(0xFF151B26)
+    val SurfaceElevated = Color(0xFF1B2332)
     val SurfaceTerminal = Color(0xFF0E131B)
-    val Border = Color(0xFF232B3A)
-    val BorderStrong = Color(0xFF2F3A4E)
+    val Border = Color(0xFF232C3D)
+    val BorderStrong = Color(0xFF323E54)
 
+    // Profit/Loss strictly reserved for PnL & candle direction
     val Profit = Color(0xFF00D084)
     val ProfitSoft = Color(0xFF0D2E25)
     val Loss = Color(0xFFFF4D6A)
     val LossSoft = Color(0xFF331822)
     val Warning = Color(0xFFF5A623)
     val WarningSoft = Color(0xFF332714)
+    // Primary action / selected state
     val Accent = Color(0xFF4DA3FF)
     val AccentSoft = Color(0xFF122742)
-    val Purple = Color(0xFFA77BFF)
-    val Cyan = Color(0xFF22D3EE)
+    // Aliased to restrained slate & action blue to eliminate rainbow noise
+    val Purple = Color(0xFF9AA8BC)
+    val Cyan = Color(0xFF4DA3FF)
 
     val TextPrimary = Color(0xFFF1F5F9)
-    val TextSecondary = Color(0xFF94A3B8)
-    val TextMuted = Color(0xFF64748B)
+    val TextSecondary = Color(0xFF9AA8BC)
+    val TextMuted = Color(0xFF6B7A90)
 }
 
 val InterFontFamily = FontFamily(Font(R.font.inter, FontWeight.Normal))
 val MonoFontFamily = FontFamily(Font(R.font.jetbrains_mono, FontWeight.Normal))
 
+// 5-step type scale: 30 / 20 / 16 / 14 / 12sp with tabular numerals on numeric styles
 val BotTypography = Typography(
-    headlineLarge = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 26.sp, lineHeight = 32.sp, color = BotColors.TextPrimary),
-    headlineSmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, lineHeight = 24.sp, color = BotColors.TextPrimary),
-    titleMedium = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp, color = BotColors.TextPrimary),
-    titleSmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 18.sp, color = BotColors.TextSecondary),
-    bodyMedium = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp, color = BotColors.TextPrimary),
-    bodySmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 11.sp, lineHeight = 15.sp, color = BotColors.TextSecondary),
-    labelMedium = TextStyle(fontFamily = MonoFontFamily, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp, color = BotColors.TextPrimary),
-    labelSmall = TextStyle(fontFamily = MonoFontFamily, fontWeight = FontWeight.Normal, fontSize = 10.sp, lineHeight = 13.sp, color = BotColors.TextSecondary)
+    headlineLarge = TextStyle(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 30.sp, lineHeight = 36.sp, fontFeatureSettings = "tnum", color = BotColors.TextPrimary),
+    headlineSmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp, color = BotColors.TextPrimary),
+    titleMedium = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp, color = BotColors.TextPrimary),
+    titleSmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp, color = BotColors.TextSecondary),
+    bodyMedium = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp, color = BotColors.TextPrimary),
+    bodySmall = TextStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 16.sp, color = BotColors.TextSecondary),
+    labelMedium = TextStyle(fontFamily = MonoFontFamily, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp, fontFeatureSettings = "tnum", color = BotColors.TextPrimary),
+    labelSmall = TextStyle(fontFamily = MonoFontFamily, fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 16.sp, fontFeatureSettings = "tnum", color = BotColors.TextSecondary)
 )
 
 val BotShapes = Shapes(

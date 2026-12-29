@@ -35,15 +35,22 @@ class TradingEngine(
     private val correlationMatrixProvider: () -> Map<String, Map<String, Double>> = { emptyMap() },
     private val chasingLimitProvider: () -> Boolean = { true },
     private val twapSlicesProvider: () -> Int = { 1 },
-    private val scaledExitProvider: () -> Boolean = { false }
+    private val scaledExitProvider: () -> Boolean = { false },
+    private val onHaltAlert: (String) -> Unit = {},
+    private val onSignalAudit: (SignalAuditRecord) -> Unit = {},
+    private val nextFundingTimeProvider: (String) -> Long? = { null }
 ) {
     private var state: EngineState = initialState
     private val scaledTierProgress = mutableMapOf<String, Int>()
     private val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
         timeZone = TimeZone.getTimeZone("UTC")
     }
+    private val weekFormatter = SimpleDateFormat("YYYY-'W'ww", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
 
     private fun utcDay(ms: Long): String = synchronized(dateFormatter) { dateFormatter.format(Date(ms)) }
+    private fun utcWeek(ms: Long): String = synchronized(weekFormatter) { weekFormatter.format(Date(ms)) }
 
     fun currentState(): EngineState = state
 
@@ -55,42 +62,109 @@ class TradingEngine(
     suspend fun halt(reason: String) {
         onLog(LogLevel.CRITICAL, "ENGINE", "SAFETY HALT: $reason", false)
         commit(state.copy(haltReason = reason))
+        onHaltAlert(reason)
     }
 
     suspend fun clearHalt() {
         onLog(LogLevel.WARN, "ENGINE", "Safety Halt cleared by operator", false)
-        commit(state.copy(haltReason = null))
+        commit(state.copy(haltReason = null, corruptedStateBackup = null, consecutiveReconcileErrors = emptyMap()))
     }
 
     suspend fun resetDailyBaseline() {
         val equity = exchange.equityBalance()
-        val day = utcDay(nowMs())
-        onLog(LogLevel.WARN, "ENGINE", "Baseline reset: day_start=peak=${DecimalMath.formatPlain(equity)}", false)
-        commit(state.copy(dayUtc = day, dayStartEquity = equity, peakEquity = equity, tradesToday = 0))
+        val now = nowMs()
+        val day = utcDay(now)
+        val week = utcWeek(now)
+        onLog(LogLevel.WARN, "ENGINE", "Baseline reset: day_start=week_start=peak=${DecimalMath.formatPlain(equity)}", false)
+        commit(
+            state.copy(
+                dayUtc = day,
+                weekUtc = week,
+                dayStartEquity = equity,
+                weekStartEquity = equity,
+                peakEquity = equity,
+                equityBaselineInitialized = true,
+                tradesToday = 0
+            )
+        )
+    }
+
+    /** Re-baselines peak/day equity after user deposit or withdrawal without clearing halt (P0-11). */
+    suspend fun adjustBaselineForCashflow() {
+        val equity = exchange.equityBalance()
+        val now = nowMs()
+        commit(
+            state.copy(
+                dayUtc = utcDay(now),
+                weekUtc = utcWeek(now),
+                dayStartEquity = equity,
+                weekStartEquity = equity,
+                peakEquity = equity,
+                equityBaselineInitialized = true
+            )
+        )
     }
 
     suspend fun account(): BigDecimal {
         val equity = exchange.equityBalance()
-        val day = utcDay(nowMs())
+        val now = nowMs()
+        val day = utcDay(now)
+        val week = utcWeek(now)
         var next = state
-        if (next.dayUtc != day) next = next.copy(dayUtc = day, dayStartEquity = equity, tradesToday = 0)
-        if (equity > next.peakEquity) next = next.copy(peakEquity = equity)
+        // P0-11: Initialize baseline from real account equity on first read (fixes 2000 USDT default blocking small accounts).
+        if (!next.equityBaselineInitialized && equity > BigDecimal.ZERO) {
+            next = next.copy(
+                dayUtc = day,
+                weekUtc = week,
+                dayStartEquity = equity,
+                weekStartEquity = equity,
+                peakEquity = equity,
+                equityBaselineInitialized = true,
+                lastHeartbeatMs = now
+            )
+        } else {
+            if (next.dayUtc != day) next = next.copy(dayUtc = day, dayStartEquity = equity, tradesToday = 0)
+            if (next.weekUtc != week || next.weekStartEquity <= BigDecimal.ZERO) {
+                next = next.copy(weekUtc = week, weekStartEquity = equity)
+            }
+            if (equity > next.peakEquity) next = next.copy(peakEquity = equity)
+            if (now - next.lastHeartbeatMs >= 30_000L) next = next.copy(lastHeartbeatMs = now)
+        }
         if (next != state) commit(next)
         return equity
     }
 
+    /** 3-tier daily/weekly drawdown risk multiplier: 1.0 normal, 0.5 half-size at 50% of limit. */
+    fun drawdownSizeMultiplier(equity: BigDecimal): BigDecimal {
+        val cfg = configProvider()
+        val dayLoss = if (state.dayStartEquity > BigDecimal.ZERO) {
+            ((state.dayStartEquity - equity).divide(state.dayStartEquity, 6, RoundingMode.HALF_UP)).max(BigDecimal.ZERO)
+        } else BigDecimal.ZERO
+        val weekLoss = if (state.weekStartEquity > BigDecimal.ZERO) {
+            ((state.weekStartEquity - equity).divide(state.weekStartEquity, 6, RoundingMode.HALF_UP)).max(BigDecimal.ZERO)
+        } else BigDecimal.ZERO
+        return if (dayLoss >= cfg.maxDailyLossPct * BigDecimal("0.5") || weekLoss >= cfg.maxWeeklyLossPct * BigDecimal("0.5")) {
+            BigDecimal("0.5")
+        } else BigDecimal.ONE
+    }
+
     fun blockReason(equity: BigDecimal, pauseNewEntries: Boolean): String? {
         val cfg = configProvider()
+        val now = nowMs()
         val halt = state.haltReason
         if (!halt.isNullOrBlank()) return "halt: $halt"
         if (pauseNewEntries) return "paused by operator"
-        if (nowMs() < state.cooldownUntilMs) return "cooldown active"
+        if (now < state.cooldownUntilMs) return "cooldown active"
         val dayStart = state.dayStartEquity
-        if (dayStart > BigDecimal.ZERO && dayStart - equity >= dayStart * cfg.maxDailyLossPct) {
+        if (state.equityBaselineInitialized && dayStart > BigDecimal.ZERO && dayStart - equity >= dayStart * cfg.maxDailyLossPct) {
             return "daily loss limit reached"
         }
+        val weekStart = state.weekStartEquity
+        if (state.equityBaselineInitialized && weekStart > BigDecimal.ZERO && weekStart - equity >= weekStart * cfg.maxWeeklyLossPct) {
+            return "weekly loss limit reached"
+        }
         val peak = state.peakEquity
-        if (peak > BigDecimal.ZERO && peak - equity >= peak * cfg.maxDrawdownPct) {
+        if (state.equityBaselineInitialized && peak > BigDecimal.ZERO && peak - equity >= peak * cfg.maxDrawdownPct) {
             return "max drawdown limit reached"
         }
         if (state.tradesToday >= cfg.maxDailyTrades) return "max daily trades reached"
@@ -99,7 +173,22 @@ class TradingEngine(
 
     suspend fun manage() {
         val cfg = configProvider()
-        val livePositions = exchange.positions()
+        val livePositions = try {
+            val pos = exchange.positions()
+            if ("__positions__" in state.consecutiveReconcileErrors) {
+                commit(state.copy(consecutiveReconcileErrors = state.consecutiveReconcileErrors - "__positions__"))
+            }
+            pos
+        } catch (exc: Exception) {
+            val count = (state.consecutiveReconcileErrors["__positions__"] ?: 0) + 1
+            commit(state.copy(consecutiveReconcileErrors = state.consecutiveReconcileErrors + ("__positions__" to count)))
+            if (count >= 3) {
+                halt("positions reconcile error ($count/3): ${exc::class.simpleName} ${exc.message ?: ""}".trim())
+            } else {
+                onLog(LogLevel.WARN, "ENGINE", "Lỗi đọc vị thế tạm thời ($count/3), sẽ thử lại: ${exc::class.simpleName}", false)
+            }
+            return
+        }
         ExternalSlotHelper.reconcileForeignPositions(
             exchange = exchange,
             livePositions = livePositions,
@@ -122,8 +211,18 @@ class TradingEngine(
             val posPair = livePositions[parts[0] to PositionSide.valueOf(parts[1])]
             try {
                 manageSlot(key, slot, posPair)
+                if (key in state.consecutiveReconcileErrors) {
+                    commit(state.copy(consecutiveReconcileErrors = state.consecutiveReconcileErrors - key))
+                }
             } catch (exc: Exception) {
-                halt("position reconcile error $key: ${exc::class.simpleName}")
+                // P0-5: Retry transient network/API errors with backoff; halt only after 3 consecutive failures.
+                val count = (state.consecutiveReconcileErrors[key] ?: 0) + 1
+                commit(state.copy(consecutiveReconcileErrors = state.consecutiveReconcileErrors + (key to count)))
+                if (count >= 3) {
+                    halt("position reconcile error $key ($count/3): ${exc::class.simpleName} ${exc.message ?: ""}".trim())
+                } else {
+                    onLog(LogLevel.WARN, "ENGINE", "Lỗi đồng bộ tạm thời $key ($count/3), sẽ thử lại: ${exc::class.simpleName}", false)
+                }
             }
         }
     }
@@ -187,7 +286,8 @@ class TradingEngine(
             slot = slot.copy(plan = slot.plan.copy(breakevenMoved = true))
             filtersProvider()[symbol]?.let { filter ->
                 val (newStop, newTarget) = SizingUtils.protectionLevels(side, slot.entryPrice, filter.tickSize, slot.plan, cfg)
-                slot = slot.copy(stopPrice = newStop, targetPrice = newTarget)
+                val safeStop = tightenStopPrice(side, slot.stopPrice, newStop)
+                slot = slot.copy(stopPrice = safeStop, targetPrice = newTarget)
             }
             onLog(LogLevel.INFO, "ENGINE", "Breakeven activated for $key", false)
             commit(state.copy(slots = state.slots + (key to slot)))
@@ -272,15 +372,33 @@ class TradingEngine(
         }
     }
 
-    suspend fun closeAllEmergency() {
-        val live = runCatching { exchange.positions() }.getOrDefault(emptyMap())
+    suspend fun closeAllEmergency(): String {
+        // P0-13: Refresh position mode before closing and verify positions are flat afterward.
+        runCatching { exchange.refreshPositionMode() }
+        val live = runCatching { exchange.positions() }.getOrElse { err ->
+            val msg = "Không đọc được vị thế trước khi đóng khẩn cấp: ${err.message}"
+            onLog(LogLevel.CRITICAL, "RISK", msg, true)
+            return msg
+        }
         val unmanaged = live.filterKeys { (sym, side) -> "$sym:${side.id}" !in state.slots }
         onLog(LogLevel.CRITICAL, "RISK", "Emergency close requested for ${state.slots.size + unmanaged.size} positions", true)
-        for (key in state.slots.keys.toList()) closeSlot(key, "emergency_manual")
+        val errors = mutableListOf<String>()
+        for (key in state.slots.keys.toList()) {
+            runCatching { closeSlot(key, "emergency_manual") }
+                .onFailure { err -> errors += "$key: ${err.message}" }
+        }
         for ((keyPair, posPair) in unmanaged) {
             runCatching { closeExternalPosition(keyPair.first, keyPair.second, posPair.first) }
-                .onFailure { err -> onLog(LogLevel.WARN, "RISK", "Emergency close ${keyPair.first} failed: ${err.message}", false) }
+                .onFailure { err -> errors += "${keyPair.first}:${keyPair.second.id}: ${err.message}" }
         }
+        val remaining = runCatching { exchange.positions() }.getOrNull()
+        val summary = when {
+            errors.isNotEmpty() -> "Đóng khẩn cấp có lỗi: ${errors.joinToString("; ")}"
+            remaining != null && remaining.isNotEmpty() -> "Còn ${remaining.size} vị thế chưa phẳng sau khi gửi lệnh đóng"
+            else -> "Đã xác nhận đóng toàn bộ ${state.slots.size + unmanaged.size} vị thế"
+        }
+        onLog(if (errors.isEmpty()) LogLevel.INFO else LogLevel.CRITICAL, "RISK", summary, true)
+        return summary
     }
 
     suspend fun adoptExternalPosition(symbol: String, side: PositionSide, filter: ExchangeFilter): Boolean {
@@ -322,17 +440,43 @@ class TradingEngine(
             }
             val net = res.netPnl
             val losses = if (net < BigDecimal.ZERO) state.consecutiveLosses + 1 else 0
+            val now = nowMs()
             val cooldown = AdaptiveCooldown(cfg.cooldownMinutes, cfg.maxCooldownMinutes)
             val cooldownUntil = if (losses >= cfg.maxConsecutiveLosses) {
                 val mins = cooldown.durationMinutes(losses)
                 onLog(LogLevel.WARN, "RISK", "Cooldown active (${mins}m00s) after $losses consecutive losses", false)
-                nowMs() + mins * 60_000L
+                now + mins * 60_000L
             } else {
                 state.cooldownUntilMs
             }
-            nextState = nextState.copy(consecutiveLosses = losses, cooldownUntilMs = cooldownUntil)
-            onTradeClosed(buildClosedTradeRecord(slot, res, cfg, nowMs()))
-            onLog(LogLevel.INFO, "TRADE", "ĐÓNG LỆNH ${slot.symbol} ${slot.side.id} [${slot.strategy.shortCode}] net=${DecimalMath.formatPlain(net)} USDT | phí=${DecimalMath.formatPlain(res.totalFee)} | lý do=${slot.closeReason ?: "sl_tp"}", true)
+            // P3: Per-symbol & per-strategy SL streak guards (StoplossGuard).
+            val symLoss = if (net < BigDecimal.ZERO) (state.symbolLossStreaks[slot.symbol] ?: 0) + 1 else 0
+            val stratKey = slot.strategy.id
+            val stratLoss = if (net < BigDecimal.ZERO) (state.strategyLossStreaks[stratKey] ?: 0) + 1 else 0
+            val symCooldowns = if (symLoss >= 2) {
+                onLog(LogLevel.WARN, "RISK", "Khóa cặp ${slot.symbol} ${cfg.cooldownMinutes}m sau $symLoss lệnh lỗ liên tiếp", false)
+                state.symbolCooldowns + (slot.symbol to now + cfg.cooldownMinutes * 60_000L)
+            } else state.symbolCooldowns
+            val stratCooldowns = if (stratLoss >= 3) {
+                onLog(LogLevel.WARN, "RISK", "Khóa chiến lược ${slot.strategy.displayLabel} ${cfg.cooldownMinutes * 2}m sau $stratLoss lệnh lỗ liên tiếp", false)
+                state.strategyCooldowns + (stratKey to now + cfg.cooldownMinutes * 2L * 60_000L)
+            } else state.strategyCooldowns
+            val closedEquity = runCatching { exchange.equityBalance().toDouble() }.getOrNull()
+            val updatedEquities = if (closedEquity != null && closedEquity > 0.0) {
+                (state.closedTradeEquities + closedEquity).takeLast(120)
+            } else state.closedTradeEquities
+
+            nextState = nextState.copy(
+                consecutiveLosses = losses,
+                cooldownUntilMs = cooldownUntil,
+                symbolLossStreaks = state.symbolLossStreaks + (slot.symbol to symLoss),
+                strategyLossStreaks = state.strategyLossStreaks + (stratKey to stratLoss),
+                symbolCooldowns = symCooldowns,
+                strategyCooldowns = stratCooldowns,
+                closedTradeEquities = updatedEquities
+            )
+            onTradeClosed(buildClosedTradeRecord(slot, res, cfg, now))
+            onLog(LogLevel.INFO, "TRADE", "ĐÓNG LỆNH ${slot.symbol} ${slot.side.id} [${slot.strategy.shortCode}] net=${DecimalMath.formatPlain(net)} USDT | phí=${DecimalMath.formatPlain(res.totalFee)} | funding=${DecimalMath.formatPlain(res.fundingFee)} | lý do=${slot.closeReason ?: "sl_tp"}", true)
         }
         commit(nextState.copy(slots = nextState.slots - key))
     }
@@ -402,15 +546,28 @@ class TradingEngine(
             return
         }
 
+        val now = nowMs()
+        if ((state.symbolCooldowns[symbol] ?: 0L) > now) {
+            onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), false, "symbol_cooldown"))
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: cặp đang tạm khóa sau chuỗi lỗ", false)
+            return
+        }
+        if ((state.strategyCooldowns[owner.id.id] ?: 0L) > now) {
+            onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), false, "strategy_cooldown"))
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: chiến lược ${owner.id.shortCode} đang tạm khóa", false)
+            return
+        }
         val (fundingRate, spreadPct) = telemetryProvider(symbol)
         val flow = orderflowProvider(symbol)
-        ProfitGuards.checkPreEntryGuards(symbol, side, fundingRate, spreadPct, flow, signalFrame, btcTrendProvider(), nowMs(), cfg)?.let { reason ->
+        ProfitGuards.checkPreEntryGuards(symbol, side, fundingRate, spreadPct, flow, signalFrame, btcTrendProvider(), now, cfg, nextFundingTimeProvider(symbol))?.let { reason ->
+            onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), false, reason))
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
             return
         }
 
         val equity = account()
         blockReason(equity, pauseNewEntries)?.let { block ->
+            onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), false, block))
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $block", false)
             return
         }
@@ -434,11 +591,15 @@ class TradingEngine(
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: ${corrBlock ?: "correlation block"}", false)
             return
         }
-        val eqCurveMult = InstitutionalRisk.equityCurveMultiplier(equityHistoryProvider())
+        // 2.2: Prefer post-closed-trade equity series instead of per-loop ticks.
+        val eqHist = if (state.closedTradeEquities.size >= 10) state.closedTradeEquities else equityHistoryProvider()
+        val eqCurveMult = InstitutionalRisk.equityCurveMultiplier(eqHist)
+        val ddTierMult = drawdownSizeMultiplier(equity)
         val liqMult = ProfitGuards.liquidationBoost(side, owner.id, flow, cfg)
         var mult = ProfitGuards.applyEvBoost(
             riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
                 .multiply(liqMult)
+                .multiply(ddTierMult)
                 .multiply(BigDecimal.valueOf(corrScale * eqCurveMult)),
             strategyWeightProvider(symbol, owner.id), cfg
         )
@@ -485,6 +646,7 @@ class TradingEngine(
             stopPrice = levels.first, targetPrice = levels.second
         )
         commit(state.copy(slots = state.slots + (key to openingSlot)))
+        onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), true, "entered", expectedPrice = price.toDouble()))
         val execOutcome = EntryExecutor.execute(
             exchange, symbol, side, sizing.qty, price, filter, cid, cfg, onLog,
             strategy = owner.id, ufrWarning = ufrWarningProvider(), spreadPct = spreadPct,
@@ -496,4 +658,10 @@ class TradingEngine(
         }
         if (execOutcome.shouldManage) manage()
     }
+
+    private fun currentRegimeLabel(
+        signalFrame: List<AnalyzedCandle>,
+        trendFrame: List<TrendCandle>?,
+        cfg: BotConfig
+    ): String = RegimeRouter.detectRegime(signalFrame.lastOrNull(), trendFrame?.lastOrNull(), cfg).name
 }

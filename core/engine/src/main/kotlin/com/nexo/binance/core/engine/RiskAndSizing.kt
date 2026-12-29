@@ -84,11 +84,34 @@ object SizingUtils {
     fun effectiveExitFeeRate(config: BotConfig): BigDecimal =
         if (config.makerTpEnabled) config.makerFeeRate else config.feeRate
 
-    fun effectiveRoundTripCost(config: BotConfig): BigDecimal {
-        val isMaker = config.entryOrderType == com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER
-        val entryCost = effectiveFeeRate(config) + if (isMaker) BigDecimal.ZERO else config.slippageRate
+    /** Best-case round-trip cost when both entry and exit execute as expected (e.g., Maker TP). */
+    fun winRoundTripCost(config: BotConfig): BigDecimal {
+        val isMakerEntry = config.entryOrderType == com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER
+        val entryCost = effectiveFeeRate(config) + if (isMakerEntry) BigDecimal.ZERO else config.slippageRate
         val exitCost = effectiveExitFeeRate(config) + if (config.makerTpEnabled) BigDecimal.ZERO else config.slippageRate
         return entryCost + exitCost
+    }
+
+    /** Conservative loss-case round-trip cost: STOP_MARKET always pays taker fee + slippage. */
+    fun lossRoundTripCost(config: BotConfig): BigDecimal {
+        val isMakerEntry = config.entryOrderType == com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER
+        val entryCost = effectiveFeeRate(config) + if (isMakerEntry) BigDecimal.ZERO else config.slippageRate
+        val exitStopCost = config.feeRate + config.slippageRate
+        return entryCost + exitStopCost
+    }
+
+    /** Uses lossRoundTripCost conservatively for risk sizing, breakeven buffer, and costR guard (3.1). */
+    fun effectiveRoundTripCost(config: BotConfig): BigDecimal = lossRoundTripCost(config)
+
+    /** Effective risk % after applying per-slot margin cap, leverage, and hard USDT cap (P3). */
+    fun effectiveRiskAfterCapsPct(equity: BigDecimal, slPct: Double, config: BotConfig): Double {
+        if (equity <= BigDecimal.ZERO || slPct <= 0.0) return 0.0
+        val unitRisk = BigDecimal.valueOf(slPct) + lossRoundTripCost(config)
+        val perSlotMarginCap = equity.multiply(config.maxMarginFraction.max(BigDecimal("0.01")))
+            .let { if (config.hardMarginCapUsdt > BigDecimal.ZERO) it.min(config.hardMarginCapUsdt) else it }
+        val maxNotionalByMargin = perSlotMarginCap.multiply(BigDecimal.valueOf(config.leverage.coerceAtLeast(1).toLong()))
+        val maxRiskByMargin = maxNotionalByMargin.multiply(unitRisk).divide(equity, 8, RoundingMode.HALF_UP)
+        return config.riskPerTrade.min(maxRiskByMargin).toDouble() * 100.0
     }
 
     fun buildExitPlan(
@@ -190,7 +213,7 @@ object SizingUtils {
         config: BotConfig
     ): Pair<BigDecimal, BigDecimal> {
         val sl = if (plan.breakevenMoved) {
-            effectiveRoundTripCost(config).negate()
+            lossRoundTripCost(config).negate()
         } else {
             BigDecimal.valueOf(plan.slPct)
         }
@@ -401,5 +424,36 @@ object HedgeModeParams {
             "positionSide" to side.id,
             "clientAlgoId" to clientAlgoId
         )
+    }
+
+    /** Quantity-based conditional protection order avoids Binance -4130 duplicate closePosition=true rejection (P0-10). */
+    fun qtyProtectionParams(
+        symbol: String,
+        side: PositionSide,
+        orderType: String,
+        triggerPrice: BigDecimal,
+        qty: BigDecimal,
+        clientAlgoId: String,
+        hedgeMode: Boolean = true
+    ): Map<String, String> {
+        require(orderType == "STOP_MARKET" || orderType == "TAKE_PROFIT_MARKET") {
+            "Unsupported protection order type: $orderType"
+        }
+        val base = linkedMapOf(
+            "algoType" to "CONDITIONAL",
+            "symbol" to symbol,
+            "side" to if (side == PositionSide.LONG) "SELL" else "BUY",
+            "type" to orderType,
+            "triggerPrice" to DecimalMath.formatQty(triggerPrice),
+            "quantity" to DecimalMath.formatQty(qty),
+            "workingType" to "MARK_PRICE",
+            "clientAlgoId" to clientAlgoId
+        )
+        if (hedgeMode) {
+            base["positionSide"] = side.id
+        } else {
+            base["reduceOnly"] = "true"
+        }
+        return base
     }
 }

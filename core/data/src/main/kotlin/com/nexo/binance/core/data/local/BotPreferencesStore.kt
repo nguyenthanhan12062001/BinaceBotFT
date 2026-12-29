@@ -31,10 +31,10 @@ class BotPreferencesStore(private val context: Context) {
         val rawSymbols = prefs[KEY_SYMBOLS] ?: "BTCUSDT,ETHUSDT"
         val symbols = rawSymbols.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
             .ifEmpty { listOf("BTCUSDT", "ETHUSDT") }
-        val rawStrats = prefs[KEY_STRATEGIES] ?: "trend,momentum,squeeze,mean_reversion,vwap_reversion,liquidity_sweep"
+        val rawStrats = prefs[KEY_STRATEGIES] ?: "trend,momentum"
         val strategies = rawStrats.split(",").mapNotNull { id ->
             StrategyId.entries.firstOrNull { it.id == id.trim().lowercase() }
-        }.toSet().ifEmpty { setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE, StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP) }
+        }.toSet().ifEmpty { setOf(StrategyId.TREND, StrategyId.MOMENTUM) }
 
         val maxOpenRisk = prefs[KEY_MAX_OPEN_RISK]?.takeIf { it.isNotBlank() }?.let { runCatching { BigDecimal(it) }.getOrNull() }
             ?: BigDecimal("0.02")
@@ -57,6 +57,7 @@ class BotPreferencesStore(private val context: Context) {
             correlationPenalty = prefs[KEY_CORR_PENALTY]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.6"),
             riskPerTrade = prefs[KEY_RISK_PER_TRADE]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.005"),
             maxDailyLossPct = prefs[KEY_DAILY_LOSS]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.01"),
+            maxWeeklyLossPct = prefs[KEY_WEEKLY_LOSS]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.03"),
             maxDrawdownPct = prefs[KEY_MAX_DD]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.06"),
             maxConsecutiveLosses = prefs[KEY_MAX_LOSSES] ?: 3,
             paperBalance = prefs[KEY_PAPER_BALANCE]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("2000"),
@@ -93,7 +94,7 @@ class BotPreferencesStore(private val context: Context) {
             intelligenceMode = BotIntelligenceMode.fromId(prefs[KEY_INTELLIGENCE_MODE] ?: BotIntelligenceMode.AI_HYBRID.id),
             autoFallbackToPureOnLimit = prefs[KEY_AUTO_FALLBACK_PURE] ?: true,
             shadowAiEnabled = prefs[KEY_SHADOW_AI] ?: false,
-            aiOverlayMode = AiOverlayMode.fromId(prefs[KEY_AI_OVERLAY_MODE] ?: AiOverlayMode.FLOATING_PET.id),
+            aiOverlayMode = AiOverlayMode.fromId(prefs[KEY_AI_OVERLAY_MODE] ?: AiOverlayMode.OFF.id),
             aiOverlayPosX = (prefs[KEY_AI_OVERLAY_X] ?: 0.94f).coerceIn(0f, 1f),
             aiOverlayPosY = (prefs[KEY_AI_OVERLAY_Y] ?: 0.72f).coerceIn(0f, 1f),
             makerTpEnabled = prefs[KEY_MAKER_TP] ?: true,
@@ -103,7 +104,9 @@ class BotPreferencesStore(private val context: Context) {
             freeRollRiskEnabled = prefs[KEY_FREE_ROLL_RISK] ?: false,
             partialTpR = prefs[KEY_PARTIAL_TP_R]?.toDoubleOrNull()?.coerceIn(0.6, 1.5) ?: 1.0,
             liveConfirmed = prefs[KEY_LIVE_CONFIRMED] ?: false,
-            fullAutoManageEnabled = prefs[KEY_FULL_AUTO_MANAGE] ?: true,
+            fullAutoManageEnabled = prefs[KEY_FULL_AUTO_MANAGE] ?: false,
+            useDemoTestnetEndpoint = prefs[KEY_DEMO_TESTNET_ENDPOINT] ?: true,
+            macroBlackoutWindowsUtc = prefs[KEY_MACRO_BLACKOUT].orEmpty(),
             activeScenarioPreset = prefs[KEY_SCENARIO_PRESET]?.takeIf { it.isNotBlank() }?.let { id ->
                 BotScenarioPreset.entries.firstOrNull { it.id == id }
             }
@@ -208,6 +211,7 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_MAX_MARGIN] = config.maxPortfolioMarginPct?.toPlainString().orEmpty()
             p[KEY_RISK_PER_TRADE] = config.riskPerTrade.toPlainString()
             p[KEY_DAILY_LOSS] = config.maxDailyLossPct.toPlainString()
+            p[KEY_WEEKLY_LOSS] = config.maxWeeklyLossPct.toPlainString()
             p[KEY_MAX_DD] = config.maxDrawdownPct.toPlainString()
             p[KEY_MAX_LOSSES] = config.maxConsecutiveLosses
             p[KEY_PAPER_BALANCE] = config.paperBalance.toPlainString()
@@ -258,6 +262,8 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_PARTIAL_TP_R] = config.partialTpR.toString()
             p[KEY_LIVE_CONFIRMED] = config.liveConfirmed
             p[KEY_FULL_AUTO_MANAGE] = config.fullAutoManageEnabled
+            p[KEY_DEMO_TESTNET_ENDPOINT] = config.useDemoTestnetEndpoint
+            p[KEY_MACRO_BLACKOUT] = config.macroBlackoutWindowsUtc
             p[KEY_SCENARIO_PRESET] = config.activeScenarioPreset?.id.orEmpty()
         }
     }
@@ -344,6 +350,9 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_LIQ_GUARD = booleanPreferencesKey("liq_guard_enabled")
         private val KEY_LIVE_CONFIRMED = booleanPreferencesKey("live_confirmed")
         private val KEY_FULL_AUTO_MANAGE = booleanPreferencesKey("full_auto_manage_enabled")
+        private val KEY_WEEKLY_LOSS = stringPreferencesKey("max_weekly_loss_pct")
+        private val KEY_DEMO_TESTNET_ENDPOINT = booleanPreferencesKey("use_demo_testnet_endpoint")
+        private val KEY_MACRO_BLACKOUT = stringPreferencesKey("macro_blackout_windows_utc")
         private val KEY_SCENARIO_PRESET = stringPreferencesKey("active_scenario_preset")
     }
 }

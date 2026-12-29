@@ -3,6 +3,7 @@ package com.nexo.binance.core.data.network
 import com.nexo.binance.core.engine.ExchangeClient
 import com.nexo.binance.core.engine.ExchangeException
 import com.nexo.binance.core.engine.HedgeModeParams
+import com.nexo.binance.core.engine.OrderStatusInfo
 import com.nexo.binance.core.engine.TradeFillSummary
 import com.nexo.binance.core.model.BotMode
 import com.nexo.binance.core.model.Candle
@@ -43,21 +44,25 @@ class BinanceFuturesClient(
     private val symbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
     private val leverage: Int = 2,
     private val httpClient: OkHttpClient = defaultClient(),
-    private val leverageProvider: () -> Int = { leverage }
+    private val leverageProvider: () -> Int = { leverage },
+    private val useDemoTestnet: Boolean = true
 ) : ExchangeClient {
 
     private val baseUrl: String = when (mode) {
-        BotMode.TESTNET -> "https://testnet.binancefuture.com"
+        BotMode.TESTNET -> if (useDemoTestnet) "https://demo-fapi.binance.com" else "https://testnet.binancefuture.com"
         BotMode.LIVE, BotMode.PAPER -> "https://fapi.binance.com"
     }
 
     @Volatile private var timeOffsetMs: Long = 0L
-    @Volatile private var isHedgeMode: Boolean = true
+    @Volatile private var hedgeModeState: Boolean = true
+    override val isHedgeMode: Boolean get() = hedgeModeState
     @Volatile var lastLatencyMs: Long = 0L
         private set
 
     fun currentOffsetMs(): Long = timeOffsetMs
     internal fun botMode(): BotMode = mode
+    internal fun restBaseUrl(): String = baseUrl
+    internal fun usesDemoTestnet(): Boolean = useDemoTestnet
     internal fun hasCredentials(): Boolean = apiKey.isNotBlank() && apiSecret.isNotBlank()
     internal fun apiKeyValue(): String = apiKey
 
@@ -170,8 +175,15 @@ class BinanceFuturesClient(
                 }
             }
         }
-        isHedgeMode = dual
+        hedgeModeState = dual
         setupSymbols(symbols)
+    }
+
+    override suspend fun refreshPositionMode(): Boolean {
+        val modeJson = JSONObject(executeSigned("GET", "/fapi/v1/positionSide/dual", emptyMap()))
+        val dual = modeJson.optBoolean("dualSidePosition", false)
+        hedgeModeState = dual
+        return dual
     }
 
     suspend fun setupSymbols(targetSymbols: List<String>) {
@@ -195,12 +207,17 @@ class BinanceFuturesClient(
         BigDecimal(JSONObject(raw).getString("price"))
     }
 
-    suspend fun fetchFundingRate(symbol: String): Double? = withContext(Dispatchers.IO) {
+    suspend fun fetchFundingInfo(symbol: String): Pair<Double?, Long?> = withContext(Dispatchers.IO) {
         runCatching {
             val raw = executePublic("/fapi/v1/premiumIndex", mapOf("symbol" to symbol))
-            JSONObject(raw).optString("lastFundingRate").takeIf { it.isNotBlank() }?.toDoubleOrNull()
-        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            val obj = JSONObject(raw)
+            val rate = obj.optString("lastFundingRate").takeIf { it.isNotBlank() }?.toDoubleOrNull()
+            val nextTs = obj.optLong("nextFundingTime", 0L).takeIf { it > 0L }
+            rate to nextTs
+        }.onFailure { if (it is CancellationException) throw it }.getOrDefault(null to null)
     }
+
+    suspend fun fetchFundingRate(symbol: String): Double? = fetchFundingInfo(symbol).first
 
     suspend fun fetchBookSpread(symbol: String): Double? = withContext(Dispatchers.IO) {
         runCatching {
@@ -282,13 +299,21 @@ class BinanceFuturesClient(
         return runCatching { JSONObject(raw).optString("status", "NEW") }.getOrDefault("NEW")
     }
 
-    override suspend fun orderStatus(symbol: String, clientOrderId: String): String? = try {
+    override suspend fun orderStatus(symbol: String, clientOrderId: String): String? =
+        orderStatusInfo(symbol, clientOrderId)?.status
+
+    override suspend fun orderStatusInfo(symbol: String, clientOrderId: String): OrderStatusInfo? = try {
         val raw = executeSigned(
             "GET",
             "/fapi/v1/order",
             mapOf("symbol" to symbol, "origClientOrderId" to clientOrderId)
         )
-        JSONObject(raw).getString("status")
+        val obj = JSONObject(raw)
+        OrderStatusInfo(
+            status = obj.getString("status"),
+            executedQty = obj.optString("executedQty", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO,
+            avgPrice = obj.optString("avgPrice", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
+        )
     } catch (exc: ExchangeException.Rejected) {
         if (exc.code == -2013) null else throw exc
     }
@@ -314,7 +339,8 @@ class BinanceFuturesClient(
                     type = o.optString("orderType").ifEmpty { o.optString("type") },
                     triggerPrice = triggerRaw.toBigDecimalOrNull() ?: BigDecimal.ZERO,
                     clientAlgoId = cid,
-                    createdAtMs = o.optLong("createTime", 0L)
+                    createdAtMs = o.optLong("createTime", 0L),
+                    qty = o.optString("quantity", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
                 )
             }
         }
@@ -333,7 +359,8 @@ class BinanceFuturesClient(
                         id = "LIMIT:${o.get("orderId")}",
                         symbol = symbol, side = side, type = "LIMIT",
                         triggerPrice = BigDecimal(o.getString("price")),
-                        clientAlgoId = cid, createdAtMs = o.optLong("time", 0L)
+                        clientAlgoId = cid, createdAtMs = o.optLong("time", 0L),
+                        qty = o.optString("origQty", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
                     )
                 }
             }
@@ -349,6 +376,30 @@ class BinanceFuturesClient(
         clientAlgoId: String
     ) {
         val params = adaptParams(HedgeModeParams.protectionParams(symbol, side, orderType, triggerPrice, clientAlgoId), isReduce = true)
+        executeSigned("POST", "/fapi/v1/algoOrder", params)
+    }
+
+    override suspend fun protectWithQty(
+        symbol: String,
+        side: PositionSide,
+        orderType: String,
+        triggerPrice: BigDecimal,
+        qty: BigDecimal,
+        clientAlgoId: String
+    ) {
+        if (qty <= BigDecimal.ZERO) {
+            protect(symbol, side, orderType, triggerPrice, clientAlgoId)
+            return
+        }
+        val params = HedgeModeParams.qtyProtectionParams(
+            symbol = symbol,
+            side = side,
+            orderType = orderType,
+            triggerPrice = triggerPrice,
+            qty = qty,
+            clientAlgoId = clientAlgoId,
+            hedgeMode = isHedgeMode
+        )
         executeSigned("POST", "/fapi/v1/algoOrder", params)
     }
 
@@ -374,33 +425,61 @@ class BinanceFuturesClient(
         clientOrderId: String,
         sinceMs: Long
     ): TradeFillSummary? {
-        val raw = executeSigned(
-            "GET",
-            "/fapi/v1/userTrades",
-            mapOf("symbol" to symbol, "startTime" to (sinceMs - 5_000L).toString())
-        )
-        val arr = JSONArray(raw)
+        val now = System.currentTimeMillis() + timeOffsetMs
+        val windowMs = 6L * 86_400_000L // Strictly < 7 days per Binance userTrades limit (2.4)
+        var cursor = (sinceMs - 5_000L).coerceAtLeast(0L)
         val closeSide = if (side == PositionSide.LONG) "SELL" else "BUY"
         var sawClose = false
         var net = BigDecimal.ZERO
         var feeTotal = BigDecimal.ZERO
         var exitPx = BigDecimal.ZERO
-        for (i in 0 until arr.length()) {
-            val t = arr.getJSONObject(i)
-            val pSide = t.optString("positionSide")
-            if (pSide != side.id && !(!isHedgeMode && (pSide == "BOTH" || pSide.isEmpty()))) continue
-            if (t.optString("side") == closeSide) {
-                sawClose = true
-                exitPx = BigDecimal(t.optString("price", "0"))
+        val seenIds = mutableSetOf<Long>()
+
+        while (cursor <= now) {
+            val end = minOf(now, cursor + windowMs)
+            val raw = executeSigned(
+                "GET",
+                "/fapi/v1/userTrades",
+                mapOf("symbol" to symbol, "startTime" to cursor.toString(), "endTime" to end.toString(), "limit" to "1000")
+            )
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val t = arr.getJSONObject(i)
+                val tid = t.optLong("id", -1L)
+                if (tid >= 0L && !seenIds.add(tid)) continue
+                val pSide = t.optString("positionSide")
+                if (pSide != side.id && !(!isHedgeMode && (pSide == "BOTH" || pSide.isEmpty()))) continue
+                if (t.optString("side") == closeSide) {
+                    sawClose = true
+                    exitPx = BigDecimal(t.optString("price", "0"))
+                }
+                var fee = BigDecimal(t.optString("commission", "0"))
+                if (t.optString("commissionAsset") == "BNB") {
+                    fee *= runCatching { price("BNBUSDT") }.getOrDefault(BigDecimal.ZERO)
+                }
+                feeTotal += fee
+                net += BigDecimal(t.optString("realizedPnl", "0")) - fee
             }
-            var fee = BigDecimal(t.optString("commission", "0"))
-            if (t.optString("commissionAsset") == "BNB") {
-                fee *= runCatching { price("BNBUSDT") }.getOrDefault(BigDecimal.ZERO)
-            }
-            feeTotal += fee
-            net += BigDecimal(t.optString("realizedPnl", "0")) - fee
+            if (end >= now) break
+            cursor = end + 1L
         }
-        return if (sawClose) TradeFillSummary(net, feeTotal, exitPx) else null
+
+        // 2.4: Include realized FUNDING_FEE income during position lifetime.
+        var fundingFee = BigDecimal.ZERO
+        runCatching {
+            val rawInc = executeSigned(
+                "GET",
+                "/fapi/v1/income",
+                mapOf("symbol" to symbol, "incomeType" to "FUNDING_FEE", "startTime" to sinceMs.toString(), "limit" to "1000")
+            )
+            val incArr = JSONArray(rawInc)
+            for (i in 0 until incArr.length()) {
+                val item = incArr.getJSONObject(i)
+                fundingFee += item.optString("income", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
+            }
+        }
+        net += fundingFee
+        return if (sawClose) TradeFillSummary(net, feeTotal, exitPx, fundingFee) else null
     }
 
     internal suspend fun executePublic(path: String, params: Map<String, String>): String =
@@ -462,13 +541,17 @@ class BinanceFuturesClient(
 
                     val code = runCatching { JSONObject(body).optInt("code", 0) }.getOrDefault(0).takeIf { it != 0 }
                     val msg = runCatching { JSONObject(body).optString("msg", body) }.getOrDefault(body)
+                    // P0-4: HTTP 408 timeout, -1007 timeout, and 503 unknown error MUST be Ambiguous (reconcile, never resend).
+                    if (resp.code == 408 || resp.code == 503 || code == -1007 || (code == -1000 && msg.contains("unknown", true))) {
+                        throw ExchangeException.Ambiguous("Binance HTTP ${resp.code} [$code]: $msg", code = code)
+                    }
                     if (code != null && code in REJECT_CODES) {
                         throw ExchangeException.Rejected("Binance [$code]: $msg", code = code)
                     }
                     if (resp.code in 400..499) {
                         throw ExchangeException.Rejected("Binance HTTP ${resp.code}: $msg", code = code)
                     }
-                    throw ExchangeException.Ambiguous("Binance HTTP ${resp.code}: $msg")
+                    throw ExchangeException.Ambiguous("Binance HTTP ${resp.code}: $msg", code = code)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -476,12 +559,12 @@ class BinanceFuturesClient(
                 throw e
             } catch (e: Exception) {
                 lastError = e
-                if (attempt >= maxAttempts) throw ExchangeException.Ambiguous(e.message ?: "Network error", e)
+                if (attempt >= maxAttempts) throw ExchangeException.Ambiguous(e.message ?: "Network error", cause = e)
                 delay(delayMs)
                 delayMs *= 2
             }
         }
-        throw ExchangeException.Ambiguous(lastError?.message ?: "Request failed", lastError)
+        throw ExchangeException.Ambiguous(lastError?.message ?: "Request failed", cause = lastError)
     }
 
     private fun adaptParams(params: Map<String, String>, isReduce: Boolean = false): Map<String, String> {
@@ -501,7 +584,7 @@ class BinanceFuturesClient(
     companion object {
         private const val PREFIX = "FVB7"
         private val REJECT_CODES = setOf(
-            -1013, -1102, -1106, -1111, -1116, -2013, -2019, -2022, -4003, -4046, -4059, -4061, -4067, -4068, -4164, -5022
+            -1013, -1102, -1106, -1111, -1116, -2013, -2019, -2021, -2022, -4003, -4046, -4059, -4061, -4067, -4068, -4130, -4164, -5022
         )
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()

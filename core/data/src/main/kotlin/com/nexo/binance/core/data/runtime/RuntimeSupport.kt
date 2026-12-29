@@ -48,9 +48,9 @@ internal fun computeRuntimeStatus(state: EngineState, paused: Boolean, running: 
 }
 
 internal fun formatTradesCsv(trades: List<ClosedTradeRecord>): String = buildString {
-    appendLine("id,mode,symbol,side,strategy,consensus,interval,fee_tier,sl_pct,tp_pct,qty,entry_price,exit_price,net_pnl,fee_usdt,open_ms,close_ms,exit_reason")
+    appendLine("id,mode,symbol,side,strategy,consensus,interval,fee_tier,sl_pct,tp_pct,qty,entry_price,exit_price,net_pnl,fee_usdt,funding_usdt,expected_price,slippage_pct,regime,open_ms,close_ms,exit_reason")
     for (t in trades) {
-        appendLine("${t.id},${t.mode.id},${t.symbol},${t.side.id},${t.strategy.id},${t.consensusCount},${t.signalInterval},${t.feeTier},${t.slPct},${t.tpPct},${t.qty},${t.entryPrice},${t.exitPrice},${t.netPnl},${t.feeUsdt},${t.openTimeMs},${t.closeTimeMs},${t.exitReason}")
+        appendLine("${t.id},${t.mode.id},${t.symbol},${t.side.id},${t.strategy.id},${t.consensusCount},${t.signalInterval},${t.feeTier},${t.slPct},${t.tpPct},${t.qty},${t.entryPrice},${t.exitPrice},${t.netPnl},${t.feeUsdt},${t.fundingUsdt},${t.expectedPrice},${t.slippagePct},${t.regime},${t.openTimeMs},${t.closeTimeMs},${t.exitReason}")
     }
 }
 
@@ -122,12 +122,37 @@ internal suspend fun loadCandlesForBacktest(
     symbolsToLoad.forEachIndexed { idx, sym ->
         val cached = localStore.loadCachedCandles(sym, "1m", startMs)
         val expectedMin = (btConfig.days * 1440 * 0.90).toInt()
-        if (cached.size >= expectedMin) {
+        if (cached.size >= expectedMin && (cached.first().openTimeMs <= startMs + 60_000L * 5)) {
             onProgress(0.05f + 0.08f * (idx + 1) / symbolsToLoad.size, "Loaded $sym from local cache")
             map[sym] = cached
         } else {
-            var cursor = cached.lastOrNull()?.let { it.openTimeMs + 60_000L } ?: startMs
             val downloaded = mutableListOf<Candle>()
+            // 2.2: Backfill OLDER gap before the earliest cached candle if cache started after startMs.
+            val firstCachedOpen = cached.firstOrNull()?.openTimeMs
+            if (firstCachedOpen != null && firstCachedOpen > startMs + 60_000L * 5) {
+                var headCursor = startMs
+                while (headCursor < firstCachedOpen) {
+                    val batchEnd = minOf(firstCachedOpen - 1L, headCursor + 1500L * 60_000L - 1L)
+                    val batch = client.fetchKlines(
+                        symbol = sym,
+                        interval = "1m",
+                        limit = 1500,
+                        startTimeMs = headCursor,
+                        endTimeMs = batchEnd,
+                        dropForming = false
+                    )
+                    if (batch.isEmpty()) break
+                    downloaded += batch
+                    val nextCursor = batch.last().openTimeMs + 60_000L
+                    if (nextCursor <= headCursor) break
+                    headCursor = nextCursor
+                    val frac = ((headCursor - startMs).toFloat() / (endMs - startMs)).coerceIn(0f, 1f)
+                    onProgress(0.01f + 0.06f * frac, "Backfilling older $sym 1m candles (${(frac * 100).toInt()}%)…")
+                    delay(120L)
+                }
+            }
+            // Fill NEWER tail after latest cached candle up to endMs.
+            var cursor = cached.lastOrNull()?.let { it.openTimeMs + 60_000L } ?: startMs
             while (cursor < endMs) {
                 val batch = client.fetchKlines(
                     symbol = sym,
@@ -139,9 +164,11 @@ internal suspend fun loadCandlesForBacktest(
                 )
                 if (batch.isEmpty()) break
                 downloaded += batch
-                cursor = batch.last().openTimeMs + 60_000L
+                val nextCursor = batch.last().openTimeMs + 60_000L
+                if (nextCursor <= cursor) break
+                cursor = nextCursor
                 val frac = ((cursor - startMs).toFloat() / (endMs - startMs)).coerceIn(0f, 1f)
-                onProgress(0.02f + 0.12f * frac, "Downloading $sym 1m candles (${(frac * 100).toInt()}%)…")
+                onProgress(0.07f + 0.08f * frac, "Downloading $sym 1m candles (${(frac * 100).toInt()}%)…")
                 delay(120L)
             }
             localStore.cacheCandles(sym, "1m", downloaded)
@@ -285,7 +312,7 @@ internal fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): Bot
     )
     BotScenarioPreset.SCALP_HIGH_WR -> cur.copy(
         activeScenarioPreset = preset,
-        fullAutoManageEnabled = true,
+        fullAutoManageEnabled = false,
         dangerMarketMode = false, signalInterval = "1m", leverage = 3,
         riskPerTrade = java.math.BigDecimal("0.0045"), maxOpenRiskPct = java.math.BigDecimal("0.030"),
         maxPortfolioMarginPct = java.math.BigDecimal("0.35"), maxMarginFraction = java.math.BigDecimal("0.20"),

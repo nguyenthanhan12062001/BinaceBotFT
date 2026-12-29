@@ -30,8 +30,9 @@ class AtomicStateStore(private val context: Context) {
         if (!file.exists()) {
             return@withContext EngineState(
                 mode = mode,
-                dayStartEquity = defaultBalance,
-                peakEquity = defaultBalance,
+                dayStartEquity = if (mode == BotMode.PAPER) defaultBalance else BigDecimal.ZERO,
+                peakEquity = if (mode == BotMode.PAPER) defaultBalance else BigDecimal.ZERO,
+                equityBaselineInitialized = (mode == BotMode.PAPER),
                 paperState = PaperStoreState(realizedBalance = defaultBalance)
             )
         }
@@ -77,24 +78,55 @@ class AtomicStateStore(private val context: Context) {
             val paperObj = root.optJSONObject("paper")
             val paper = if (paperObj != null) decodePaper(paperObj, defaultBalance) else PaperStoreState(defaultBalance)
 
+            val symCd = mutableMapOf<String, Long>()
+            root.optJSONObject("symbolCooldowns")?.let { o -> for (k in o.keys()) symCd[k] = o.getLong(k) }
+            val stratCd = mutableMapOf<String, Long>()
+            root.optJSONObject("strategyCooldowns")?.let { o -> for (k in o.keys()) stratCd[k] = o.getLong(k) }
+            val symLoss = mutableMapOf<String, Int>()
+            root.optJSONObject("symbolLossStreaks")?.let { o -> for (k in o.keys()) symLoss[k] = o.getInt(k) }
+            val stratLoss = mutableMapOf<String, Int>()
+            root.optJSONObject("strategyLossStreaks")?.let { o -> for (k in o.keys()) stratLoss[k] = o.getInt(k) }
+            val closedEq = mutableListOf<Double>()
+            root.optJSONArray("closedTradeEquities")?.let { arr ->
+                for (i in 0 until arr.length()) closedEq += arr.optDouble(i)
+            }
+
             EngineState(
-                schemaVersion = root.optInt("schemaVersion", 1),
+                schemaVersion = root.optInt("schemaVersion", 2),
                 mode = mode,
                 dayUtc = root.optString("day", ""),
+                weekUtc = root.optString("week", ""),
                 dayStartEquity = BigDecimal(root.optString("dayStart", defaultBalance.toPlainString())),
+                weekStartEquity = BigDecimal(root.optString("weekStart", "0")),
                 peakEquity = BigDecimal(root.optString("peak", defaultBalance.toPlainString())),
+                equityBaselineInitialized = root.optBoolean("baselineInit", mode == BotMode.PAPER),
                 tradesToday = root.optInt("tradesToday", 0),
                 consecutiveLosses = root.optInt("losses", 0),
                 cooldownUntilMs = root.optLong("cooldownUntilMs", 0L),
+                symbolCooldowns = symCd,
+                strategyCooldowns = stratCd,
+                symbolLossStreaks = symLoss,
+                strategyLossStreaks = stratLoss,
                 haltReason = root.optString("halt").takeIf { it.isNotEmpty() },
+                corruptedStateBackup = root.optString("corruptedBackup").takeIf { it.isNotEmpty() },
+                lastHeartbeatMs = root.optLong("lastHeartbeatMs", 0L),
+                closedTradeEquities = closedEq,
                 slots = slots,
                 paperState = paper
             )
-        }.getOrElse {
+        }.getOrElse { exc ->
+            // P0-14: NEVER silently wipe corrupted state. Preserve file & boot in HALT state.
+            val backupName = "${file.name}.corrupt.${System.currentTimeMillis()}"
+            val backupFile = File(context.filesDir, backupName)
+            runCatching { file.copyTo(backupFile, overwrite = true) }
+            android.util.Log.e("AtomicStateStore", "Corrupt state file backed up to $backupName", exc)
             EngineState(
                 mode = mode,
-                dayStartEquity = defaultBalance,
-                peakEquity = defaultBalance,
+                dayStartEquity = if (mode == BotMode.PAPER) defaultBalance else BigDecimal.ZERO,
+                peakEquity = if (mode == BotMode.PAPER) defaultBalance else BigDecimal.ZERO,
+                equityBaselineInitialized = (mode == BotMode.PAPER),
+                haltReason = "File trạng thái bị lỗi ($backupName) — đã sao lưu và tạm dừng an toàn",
+                corruptedStateBackup = backupName,
                 paperState = PaperStoreState(realizedBalance = defaultBalance)
             )
         }
@@ -107,12 +139,22 @@ class AtomicStateStore(private val context: Context) {
         val root = JSONObject().apply {
             put("schemaVersion", state.schemaVersion)
             put("day", state.dayUtc)
+            put("week", state.weekUtc)
             put("dayStart", state.dayStartEquity.toPlainString())
+            put("weekStart", state.weekStartEquity.toPlainString())
             put("peak", state.peakEquity.toPlainString())
+            put("baselineInit", state.equityBaselineInitialized)
             put("tradesToday", state.tradesToday)
             put("losses", state.consecutiveLosses)
             put("cooldownUntilMs", state.cooldownUntilMs)
+            put("lastHeartbeatMs", state.lastHeartbeatMs)
             state.haltReason?.let { put("halt", it) }
+            state.corruptedStateBackup?.let { put("corruptedBackup", it) }
+            put("symbolCooldowns", JSONObject(state.symbolCooldowns))
+            put("strategyCooldowns", JSONObject(state.strategyCooldowns))
+            put("symbolLossStreaks", JSONObject(state.symbolLossStreaks))
+            put("strategyLossStreaks", JSONObject(state.strategyLossStreaks))
+            put("closedTradeEquities", JSONArray(state.closedTradeEquities))
 
             val slotsJson = JSONObject()
             for ((k, s) in state.slots) {
@@ -185,6 +227,7 @@ class AtomicStateStore(private val context: Context) {
                     put("trigger", o.triggerPrice.toPlainString())
                     put("cid", o.clientAlgoId)
                     put("ts", o.createdAtMs)
+                    put("qty", o.qty.toPlainString())
                 })
             }
         })
@@ -217,7 +260,8 @@ class AtomicStateStore(private val context: Context) {
                     type = p.getString("type"),
                     triggerPrice = BigDecimal(p.getString("trigger")),
                     clientAlgoId = p.getString("cid"),
-                    createdAtMs = p.optLong("ts", 0L)
+                    createdAtMs = p.optLong("ts", 0L),
+                    qty = p.optString("qty", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
                 )
             }
         }

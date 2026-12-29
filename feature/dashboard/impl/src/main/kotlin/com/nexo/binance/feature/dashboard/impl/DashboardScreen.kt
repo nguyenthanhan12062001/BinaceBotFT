@@ -95,12 +95,26 @@ fun DashboardScreen(
     val maxMarginPct = st.config.maxPortfolioMarginPct?.let { it.toDouble() * 100.0 }
 
     if (st.showEmergencyDialog) {
+        val openList = (st.activeSlots.map { "${it.symbol} ${it.side.id}" } +
+            st.unmanagedExchangePositions.map { "${it.symbol} ${it.side.id} (ex)" }).distinct()
+        val body = if (openList.isEmpty()) s.confirmCloseAllBody
+        else "${s.confirmCloseAllBody}\n\n${openList.joinToString(", ")}"
         ConfirmActionDialog(
             title = s.confirmCloseAllTitle,
-            body = s.confirmCloseAllBody,
+            body = body,
             confirmText = s.confirm,
             onDismiss = { viewModel.onEvent(DashboardUiEvent.DismissEmergencyClose) },
             onConfirm = { viewModel.onEvent(DashboardUiEvent.ConfirmEmergencyClose) }
+        )
+    }
+    if (st.showClearHaltDialog) {
+        ConfirmActionDialog(
+            title = s.clearSafetyHalt,
+            body = st.haltReason.orEmpty().ifBlank { s.clearHaltPrompt },
+            confirmText = s.confirm,
+            confirmColor = BotColors.Warning,
+            onDismiss = { viewModel.onEvent(DashboardUiEvent.DismissClearHalt) },
+            onConfirm = { viewModel.onEvent(DashboardUiEvent.ConfirmClearHalt) }
         )
     }
 
@@ -181,6 +195,53 @@ fun DashboardScreen(
             }
         }
 
+        if (st.config.mode == com.nexo.binance.core.model.BotMode.LIVE) {
+            item {
+                QuantCard(borderColor = BotColors.Loss, containerColor = BotColors.Loss) {
+                    Text(
+                        text = if (s.isVi) "CHẾ ĐỘ TIỀN THẬT (LIVE) — MỌI LỆNH DÙNG VỐN BINANCE THẬT"
+                        else "LIVE TRADING — REAL BINANCE CAPITAL AT RISK",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
+        if (st.missingSlSymbols.isNotEmpty()) {
+            item {
+                QuantCard(borderColor = BotColors.Loss, containerColor = BotColors.LossSoft) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Filled.Warning, null, tint = BotColors.Loss, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    if (s.isVi) "THIẾU STOP LOSS!" else "MISSING STOP LOSS!",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = BotColors.Loss,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    st.missingSlSymbols.joinToString(", "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = BotColors.TextPrimary
+                                )
+                            }
+                        }
+                        OutlinedButton(onClick = onOpenPositions, border = BorderStroke(1.dp, BotColors.Loss)) {
+                            Text(if (s.isVi) "Đặt SL" else "Set SL", fontSize = 12.sp, color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+
         if (!st.haltReason.isNullOrBlank()) {
             item {
                 QuantCard(borderColor = BotColors.Loss, containerColor = BotColors.LossSoft) {
@@ -197,8 +258,11 @@ fun DashboardScreen(
                                 Text(st.haltReason.orEmpty(), style = MaterialTheme.typography.bodySmall, color = BotColors.TextPrimary)
                             }
                         }
-                        OutlinedButton(onClick = onOpenSettings, border = BorderStroke(1.dp, BotColors.Loss)) {
-                            Text(s.clearHaltPrompt, fontSize = 11.sp, color = BotColors.TextPrimary)
+                        OutlinedButton(
+                            onClick = { viewModel.onEvent(DashboardUiEvent.RequestClearHalt) },
+                            border = BorderStroke(1.dp, BotColors.Loss)
+                        ) {
+                            Text(s.clearHaltPrompt, fontSize = 12.sp, color = BotColors.TextPrimary)
                         }
                     }
                 }

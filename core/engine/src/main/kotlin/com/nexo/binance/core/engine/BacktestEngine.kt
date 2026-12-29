@@ -2,6 +2,7 @@ package com.nexo.binance.core.engine
 
 import com.nexo.binance.core.common.Indicators
 import com.nexo.binance.core.model.BacktestConfig
+import com.nexo.binance.core.model.BacktestExitMode
 import com.nexo.binance.core.model.BacktestGridCandidate
 import com.nexo.binance.core.model.BacktestMode
 import com.nexo.binance.core.model.BacktestPeriodStats
@@ -11,7 +12,9 @@ import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.EquityPoint
 import com.nexo.binance.core.model.PositionSide
 import kotlinx.coroutines.ensureActive
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.coroutines.coroutineContext
@@ -20,10 +23,18 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Pure Kotlin backtest simulator supporting Single Strategy and Portfolio modes
- * with 70% In-Sample / 30% Out-of-Sample split using unified TimeframeProfile settings.
+ * Aligned backtest simulator sharing RegimeRouter, conservative loss/win fee split,
+ * margin-capped sizing, daily/weekly/drawdown risk limits, timestamp-aligned multi-symbol
+ * bars, SL-before-time-stop, no same-bar trailing lookahead, 3-way Train/Validation/LockedTest
+ * split, +50% cost stress check, exit mode comparisons, and filter ablation.
  */
 object BacktestEngine {
+
+    private val shortDateFmt = SimpleDateFormat("dd/MM/yyyy", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+
+    private fun fmtDate(ms: Long): String = synchronized(shortDateFmt) { shortDateFmt.format(Date(ms)) }
 
     private data class SimTrade(
         val side: PositionSide,
@@ -32,12 +43,14 @@ object BacktestEngine {
         val target: Double,
         val slPct: Double,
         val riskFraction: Double,
+        val notionalUsdt: Double,
         var breakevenMoved: Boolean,
         var partialTaken: Boolean,
         var sizeFraction: Double,
         var anchorPrice: Double,
-        val openIdx: Int,
-        val openTimeMs: Long = 0L
+        val openTimeMs: Long,
+        val openBarMs: Long,
+        var barsHeld: Int = 0
     )
 
     suspend fun run(
@@ -53,16 +66,25 @@ object BacktestEngine {
         val altBotCfg = primaryBotCfg.copy(
             entryOrderType = if (config.useMakerFee) EntryOrderType.MARKET else EntryOrderType.LIMIT_MAKER
         )
+        val stressBotCfg = primaryBotCfg.copy(
+            feeRate = primaryBotCfg.feeRate.multiply(java.math.BigDecimal("1.5")),
+            makerFeeRate = primaryBotCfg.makerFeeRate.multiply(java.math.BigDecimal("1.5")),
+            slippageRate = primaryBotCfg.slippageRate.multiply(java.math.BigDecimal("1.5"))
+        )
 
         val primary = runSingle(config.copy(botConfig = primaryBotCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol) { p, msg ->
-            onProgress(p * 0.8f, msg)
+            onProgress(p * 0.72f, msg)
         }
-        onProgress(0.84f, if (config.useMakerFee) "Comparing Taker fee…" else "Comparing Maker fee…")
+        onProgress(0.76f, if (config.useMakerFee) "Comparing Taker fee…" else "Comparing Maker fee…")
         val alt = runSingle(config.copy(botConfig = altBotCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol) { _, _ -> }
+        onProgress(0.90f, "Stress test (+50% fees & slippage)…")
+        val stress = runSingle(config.copy(botConfig = stressBotCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol) { _, _ -> }
+        val stressPos = (stress.lockedTestStats?.totalReturnPct ?: stress.outOfSample.totalReturnPct) > 0.0
         onProgress(1.0f, "Backtest complete")
         return primary.copy(
             altFeeInSample = alt.inSample,
-            altFeeOutOfSample = alt.outOfSample
+            altFeeOutOfSample = alt.outOfSample,
+            stressTestPositive = stressPos
         )
     }
 
@@ -96,11 +118,13 @@ object BacktestEngine {
                 slAtrOverride = spec.slAtr,
                 rrOverride = spec.rr
             ) { _, _ -> }
-            val oos = res.outOfSample
-            val score = if (oos.trades == 0) {
+            // 2.2: Rank by VALIDATION window, NOT locked out-of-sample test set!
+            val valStats = res.validationStats ?: res.outOfSample
+            val score = if (valStats.trades < 5) {
                 -999.0
             } else {
-                oos.profitFactor * 2.0 + oos.totalReturnPct - oos.maxDrawdownPct * 0.5
+                val trialPenalty = kotlin.math.ln(combos.size.toDouble().coerceAtLeast(2.0)) * 0.2
+                valStats.profitFactor * 2.0 + valStats.totalReturnPct - valStats.maxDrawdownPct * 0.5 - trialPenalty
             }
             val label = buildString {
                 append("SL ${String.format(Locale.US, "%.1f", spec.slAtr)}×")
@@ -116,11 +140,11 @@ object BacktestEngine {
                 strictFilters = spec.strict,
                 pullback = spec.pullback,
                 useMakerFee = spec.maker,
-                outOfSample = oos,
+                outOfSample = res.lockedTestStats ?: res.outOfSample,
                 score = score
             )
         }
-        onProgress(1f, "Grid complete")
+        onProgress(1f, "Grid complete (${combos.size} combos tested)")
         return out.sortedByDescending { it.score }.take(3)
     }
 
@@ -142,7 +166,8 @@ object BacktestEngine {
     ): BacktestResult {
         val profile = config.botConfig.activeProfile
         val strategies = StrategyRegistry.build(config.strategies)
-        val rtCost = SizingUtils.effectiveRoundTripCost(config.botConfig).toDouble()
+        val winCost = SizingUtils.winRoundTripCost(config.botConfig).toDouble()
+        val lossCost = SizingUtils.lossRoundTripCost(config.botConfig).toDouble()
 
         val primarySymbol = config.symbols.firstOrNull() ?: "BTCUSDT"
         val raw1mMap = candlesBySymbol.filterKeys { it in config.symbols }
@@ -153,11 +178,17 @@ object BacktestEngine {
             "5m" -> 5
             "30m" -> 30
             "1h" -> 60
-            else -> 30
+            "4h" -> 240
+            "1d" -> 1440
+            else -> 60
         }
 
         val signalSeriesBySym = raw1mMap.mapValues { (_, list) ->
             Indicators.analyzeSignal(Indicators.resample(list, profile.intervalMinutes))
+        }
+        // Index each symbol's resampled candles by openTimeMs for strict timestamp alignment (2.4).
+        val signalIndexBySymTime = signalSeriesBySym.mapValues { (_, list) ->
+            list.withIndex().associate { (idx, ac) -> ac.candle.openTimeMs to idx }
         }
         val trendSeriesBySym = raw1mMap.mapValues { (_, list) ->
             Indicators.analyzeTrend(Indicators.resample(list, trendMinutes))
@@ -168,17 +199,32 @@ object BacktestEngine {
         val n = primarySignal.size
         if (n < 60 || strategies.isEmpty()) {
             val empty = BacktestPeriodStats(0, 0.0, 0.0, 0.0, 0.0)
-            return BacktestResult(config, empty, empty, emptyList(), emptyList(), totalCandles)
+            return BacktestResult(config, empty, empty, emptyList(), emptyList(), totalCandles, dataRangeLabel = "Insufficient candles")
         }
 
+        val rangeLabel = "${fmtDate(primarySignal.first().candle.openTimeMs)} → ${fmtDate(primarySignal.last().candle.closeTimeMs)}"
         val activeSymbols = if (config.mode == BacktestMode.SINGLE) listOf(primarySymbol) else signalSeriesBySym.keys.toList()
         val activeStrats = if (config.mode == BacktestMode.SINGLE) listOf(strategies.first()) else strategies
         val cooldownBars = max(1, config.botConfig.cooldownMinutes / profile.intervalMinutes)
         val maxSameSide = config.botConfig.maxSameSidePositions
         val maxDailyTrades = config.botConfig.maxDailyTrades
+        val maxOpenRiskPct = config.botConfig.maxOpenRiskPct?.toDouble() ?: 0.02
+        val maxDailyLossPct = config.botConfig.maxDailyLossPct.toDouble()
+        val maxDrawdownPct = config.botConfig.maxDrawdownPct.toDouble()
+
+        val skipFilters = config.ablationSkipFilters
+        val useRegime = config.botConfig.regimeRoutingEnabled && "regime" !in skipFilters
+        val useSession = config.botConfig.sessionFilterEnabled && "session" !in skipFilters
+        val useBtcMacro = config.botConfig.btcMacroFilterEnabled && "btc_macro" !in skipFilters
+        val useCostR = "cost_r" !in skipFilters
+
+        val allowBreakeven = config.botConfig.breakevenEnabled && config.exitMode != BacktestExitMode.FIXED_TP
+        val allowPartial = config.botConfig.partialTpEnabled && config.exitMode == BacktestExitMode.DEFAULT
+        val allowTrailing = config.botConfig.trailingStopEnabled && (config.exitMode == BacktestExitMode.DEFAULT || config.exitMode == BacktestExitMode.TRAILING_ONLY || config.exitMode == BacktestExitMode.NO_PARTIAL)
 
         var equity = config.startBalance
         var peak = equity
+        var dayStartEquity = equity
         val openPositions = mutableMapOf<String, SimTrade>()
         val allPnls = mutableListOf<Pair<Int, Double>>()
         val equityCurve = ArrayList<EquityPoint>(n / 2 + 4)
@@ -188,70 +234,49 @@ object BacktestEngine {
         var cooldownUntilIdx = -1
         var currentDay = -1L
         var tradesToday = 0
+        var skippedCount = 0
 
         val startIdx = 40
         for (i in startIdx until n) {
             if (i % 50 == 0) {
                 coroutineContext.ensureActive()
                 val pct = 0.2f + 0.7f * ((i - startIdx).toFloat() / max(1, n - startIdx))
-                onProgress(pct, if (config.mode == BacktestMode.PORTFOLIO) "Simulating portfolio risk & cooldown…" else "Simulating strategy…")
+                onProgress(pct, if (config.mode == BacktestMode.PORTFOLIO) "Simulating aligned engine…" else "Simulating strategy…")
             }
 
             val barTime = primarySignal[i].candle.openTimeMs
             val day = barTime / 86_400_000L
             if (day != currentDay) {
                 currentDay = day
+                dayStartEquity = equity
                 tradesToday = 0
             }
 
-            // 1. Check exits on all open positions
+            // 1. Check exits on all open positions using timestamp-aligned bars (2.4)
             for (sym in openPositions.keys.toList()) {
                 val series = signalSeriesBySym[sym] ?: continue
-                if (i >= series.size) continue
-                val ac = series[i]
+                val symIdx = signalIndexBySymTime[sym]?.get(barTime) ?: continue
+                val ac = series[symIdx]
                 val bar = ac.candle
                 val t = openPositions[sym] ?: continue
+                if (bar.openTimeMs <= t.openBarMs) continue
+                t.barsHeld++
                 val dir = if (t.side == PositionSide.LONG) 1.0 else -1.0
 
-                val favPct = ((bar.close / t.entry) - 1.0) * dir
-                val favReached = favPct + 1e-12 >= t.slPct * config.botConfig.breakevenR.coerceAtLeast(0.5)
-                val partialR = if (config.botConfig.runnerModeEnabled) 1.5 else config.botConfig.partialTpR.coerceIn(0.6, 1.5)
-                val partialFrac = if (config.botConfig.runnerModeEnabled) 0.35 else 0.50
-                if (config.botConfig.breakevenEnabled && !t.breakevenMoved && favReached) {
-                    t.stop = t.entry * (1.0 + rtCost * dir)
-                    t.breakevenMoved = true
-                }
-                if (config.botConfig.partialTpEnabled && !t.partialTaken && favPct + 1e-12 >= t.slPct * partialR) {
-                    val exitPx = t.entry * (1.0 + t.slPct * partialR * dir)
-                    val netRet = ((exitPx / t.entry) - 1.0) * dir - rtCost
-                    val pnlPart = equity * config.botConfig.riskPerTrade.toDouble() / max(0.002, t.riskFraction) * netRet * partialFrac
-                    equity = max(1.0, equity + pnlPart)
-                    peak = max(peak, equity)
-                    allPnls += i to pnlPart
-                    t.partialTaken = true
-                    t.sizeFraction = 1.0 - partialFrac
-                    t.breakevenMoved = true
-                    t.stop = t.entry * (1.0 + rtCost * dir)
-                }
-                if (config.botConfig.trailingStopEnabled && (t.breakevenMoved || t.partialTaken)) {
-                    t.anchorPrice = if (t.side == PositionSide.LONG) max(t.anchorPrice, bar.high) else min(t.anchorPrice, bar.low)
-                    val atr = ac.atrPct
-                    if (atr != null && atr > 0.0) {
-                        val mult = if (config.botConfig.runnerModeEnabled && (ac.adx ?: 0.0) >= 28.0) config.botConfig.trailingAtrMult * 1.25 else config.botConfig.trailingAtrMult
-                        val trailDist = (atr * mult).coerceIn(config.botConfig.minSlPct, config.botConfig.maxSlPct)
-                        val cand = t.anchorPrice * (1.0 - trailDist * dir)
-                        t.stop = if (t.side == PositionSide.LONG) max(t.stop, cand) else min(t.stop, cand)
-                    }
-                }
-
-                val timeStopHit = config.botConfig.timeStopBars > 0 &&
-                    (i - t.openIdx) >= config.botConfig.timeStopBars && favPct < t.slPct * 0.5
+                // 2.4: Check SL/TP FIRST against bar extremes BEFORE updating trailing stop or time-stop!
                 val subBars1m = raw1mMap[sym]?.filter { it.openTimeMs >= bar.openTimeMs && it.closeTimeMs <= bar.closeTimeMs }.orEmpty()
                 val intraHit = if (subBars1m.size >= 2) {
                     subBars1m.firstNotNullOfOrNull { mb -> SizingUtils.resolveCandleExit(t.side, mb.open, mb.high, mb.low, t.stop, t.target) }
                 } else null
-                val hit = if (timeStopHit) "time_stop" to bar.close else (intraHit ?: SizingUtils.resolveCandleExit(t.side, bar.open, bar.high, bar.low, t.stop, t.target))
+                val barHit = intraHit ?: SizingUtils.resolveCandleExit(t.side, bar.open, bar.high, bar.low, t.stop, t.target)
+
+                val favPct = ((bar.close / t.entry) - 1.0) * dir
+                val timeStopHit = barHit == null && config.botConfig.timeStopBars > 0 &&
+                    t.barsHeld >= config.botConfig.timeStopBars && favPct < t.slPct * 0.5
+                val hit = barHit ?: if (timeStopHit) "time_stop" to bar.close else null
+
                 if (hit != null) {
+                    val exitReason = hit.first
                     val exitPx = hit.second
                     val rawRet = ((exitPx / t.entry) - 1.0) * dir
                     val histRates = fundingRatesBySymbol[sym].orEmpty()
@@ -260,8 +285,9 @@ object BacktestEngine {
                     } else {
                         ((bar.closeTimeMs - t.openTimeMs).coerceAtLeast(0L) / (8L * 3_600_000L)).toInt() * 0.0001
                     }
-                    val netRet = rawRet - rtCost - fundingDrag
-                    val pnl = equity * config.botConfig.riskPerTrade.toDouble() / max(0.002, t.riskFraction) * netRet * t.sizeFraction
+                    val exitCost = if (exitReason == "take_profit" && config.botConfig.makerTpEnabled) winCost else lossCost
+                    val netRet = rawRet - exitCost - fundingDrag
+                    val pnl = t.notionalUsdt * netRet * t.sizeFraction
                     equity = max(1.0, equity + pnl)
                     peak = max(peak, equity)
                     allPnls += i to pnl
@@ -274,37 +300,84 @@ object BacktestEngine {
                     } else {
                         consecutiveLosses = 0
                     }
+                    continue
+                }
+
+                // Update BE, Partial TP, and Trailing AFTER bar exit checks (no same-bar lookahead!)
+                val favCloseReached = favPct + 1e-12 >= t.slPct * config.botConfig.breakevenR.coerceAtLeast(0.5)
+                val partialR = if (config.botConfig.runnerModeEnabled) 1.5 else config.botConfig.partialTpR.coerceIn(0.6, 1.5)
+                val partialFrac = if (config.botConfig.runnerModeEnabled) 0.35 else 0.50
+                if (allowBreakeven && !t.breakevenMoved && favCloseReached) {
+                    val beStop = t.entry * (1.0 + lossCost * dir)
+                    t.stop = if (t.side == PositionSide.LONG) max(t.stop, beStop) else min(t.stop, beStop)
+                    t.breakevenMoved = true
+                }
+                if (allowPartial && !t.partialTaken && favPct + 1e-12 >= t.slPct * partialR) {
+                    val exitPx = t.entry * (1.0 + t.slPct * partialR * dir)
+                    val netRet = ((exitPx / t.entry) - 1.0) * dir - lossCost // Live partial TP is market taker
+                    val pnlPart = t.notionalUsdt * netRet * partialFrac
+                    equity = max(1.0, equity + pnlPart)
+                    peak = max(peak, equity)
+                    allPnls += i to pnlPart
+                    t.partialTaken = true
+                    t.sizeFraction = 1.0 - partialFrac
+                    t.breakevenMoved = true
+                    val beStop = t.entry * (1.0 + lossCost * dir)
+                    t.stop = if (t.side == PositionSide.LONG) max(t.stop, beStop) else min(t.stop, beStop)
+                }
+                if (allowTrailing && (t.breakevenMoved || t.partialTaken || config.exitMode == BacktestExitMode.TRAILING_ONLY)) {
+                    t.anchorPrice = if (t.side == PositionSide.LONG) max(t.anchorPrice, bar.high) else min(t.anchorPrice, bar.low)
+                    val atr = ac.atrPct
+                    if (atr != null && atr > 0.0) {
+                        val mult = if (config.botConfig.runnerModeEnabled && (ac.adx ?: 0.0) >= 28.0) config.botConfig.trailingAtrMult * 1.25 else config.botConfig.trailingAtrMult
+                        val trailDist = (atr * mult).coerceIn(config.botConfig.minSlPct, config.botConfig.maxSlPct)
+                        val cand = t.anchorPrice * (1.0 - trailDist * dir)
+                        t.stop = if (t.side == PositionSide.LONG) max(t.stop, cand) else min(t.stop, cand)
+                    }
                 }
             }
 
-            // 2. Evaluate new signals on closed candle
-            val canEnter = i >= cooldownUntilIdx && tradesToday < maxDailyTrades
+            // 2. Risk limits aligned with live engine (daily loss, drawdown, max trades, cooldown)
+            val dailyLossHit = dayStartEquity > 0.0 && (dayStartEquity - equity) >= dayStartEquity * maxDailyLossPct
+            val ddHit = peak > 0.0 && (peak - equity) >= peak * maxDrawdownPct
+            val canEnter = i >= cooldownUntilIdx && tradesToday < maxDailyTrades && !dailyLossHit && !ddHit
             if (canEnter) {
                 for (sym in activeSymbols) {
                     if (sym in openPositions) continue
                     val sigList = signalSeriesBySym[sym] ?: continue
-                    if (i >= sigList.size || i < 30) continue
-                    val slice = sigList.subList(max(0, i - 35), i + 1)
+                    val symIdx = signalIndexBySymTime[sym]?.get(barTime) ?: continue
+                    if (symIdx < 30) continue
+                    val slice = sigList.subList(max(0, symIdx - 35), symIdx + 1)
                     val trList = trendSeriesBySym[sym]
-                    val trendSlice = trList?.filter { it.candle.closeTimeMs <= sigList[i].candle.closeTimeMs }?.takeLast(60)
+                    val trendSlice = trList?.filter { it.candle.closeTimeMs <= sigList[symIdx].candle.closeTimeMs }?.takeLast(60)
 
                     val found = activeStrats.associateWith {
                         it.generateSignal(slice, trendSlice, profile, config.botConfig)
                     }
-                    val (vote, _) = resolveStrategyVote(found, config.botConfig.requireConsensus, activeStrats.size)
-                    if (vote == null) continue
+                    val vote = if (useRegime) {
+                        RegimeRouter.resolveWeightedVote(found, slice.last(), trendSlice?.lastOrNull(), config.botConfig).vote
+                    } else {
+                        resolveStrategyVote(found, config.botConfig.requireConsensus, activeStrats.size).first
+                    }
+                    if (vote == null) {
+                        if (found.values.any { it != null }) skippedCount++
+                        continue
+                    }
                     val side = vote.side
                     val owner = vote.agreeing.first()
 
-                    if (config.botConfig.sessionFilterEnabled) {
+                    if (useSession) {
                         val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = barTime }
                         val dow = cal.get(Calendar.DAY_OF_WEEK)
-                        if (dow == Calendar.SATURDAY || dow == Calendar.SUNDAY) continue
+                        if (dow == Calendar.SATURDAY || dow == Calendar.SUNDAY) {
+                            skippedCount++
+                            continue
+                        }
                     }
 
-                    if (config.botConfig.btcMacroFilterEnabled && !sym.equals("BTCUSDT", ignoreCase = true)) {
+                    if (useBtcMacro && !sym.equals("BTCUSDT", ignoreCase = true)) {
                         val btcTrend = trendSeriesBySym["BTCUSDT"]?.lastOrNull {
-                            it.candle.closeTimeMs <= sigList[i].candle.closeTimeMs
+                            it.candle.closeTimeMs <= sigList[symIdx].candle.closeTimeMs
                         }
                         val btcEma = btcTrend?.trendEma
                         val btcSlope = btcTrend?.slope
@@ -314,13 +387,19 @@ object BacktestEngine {
                                 abs(btcSlope) / btcTrend.candle.close >= 0.00002 &&
                                     (btcSlope > 0.0) == (btcSide == PositionSide.LONG)
                                 )
-                            if (clearSlope && side != btcSide) continue
+                            if (clearSlope && side != btcSide) {
+                                skippedCount++
+                                continue
+                            }
                         }
                     }
 
                     if (config.mode == BacktestMode.PORTFOLIO) {
                         val sameCount = openPositions.values.count { it.side == side }
-                        if (sameCount >= maxSameSide) continue
+                        if (sameCount >= maxSameSide) {
+                            skippedCount++
+                            continue
+                        }
                     }
 
                     val basePlan = if (slAtrOverride != null && rrOverride != null) {
@@ -329,16 +408,38 @@ object BacktestEngine {
                         owner.exitPlan(slice.last(), profile, config.botConfig)
                     } ?: continue
                     val plan = ProfitGuards.applyRunnerPlan(basePlan, slice.last().adx, config.botConfig)
-                    if (!SizingUtils.worthTrading(plan, config.botConfig)) continue
+                    if (useCostR && !SizingUtils.worthTrading(plan, config.botConfig)) {
+                        skippedCount++
+                        continue
+                    }
+
+                    // 2.1: Match live margin cap sizing (riskPerTrade capped by maxMarginFraction * leverage).
+                    val marginCap = equity * config.botConfig.maxMarginFraction.toDouble()
+                    val hardCap = config.botConfig.hardMarginCapUsdt.toDouble()
+                    val effMarginCap = if (hardCap > 0.0) min(marginCap, hardCap) else marginCap
+                    val maxNotionalByMargin = effMarginCap * config.botConfig.leverage.coerceAtLeast(1)
+                    val unitRisk = plan.slPct + lossCost
+                    val riskNotional = (equity * config.botConfig.riskPerTrade.toDouble()) / max(0.0005, unitRisk)
+                    val notional = min(maxNotionalByMargin, riskNotional)
+                    val currentOpenRisk = openPositions.values.sumOf { it.notionalUsdt * it.riskFraction * it.sizeFraction }
+                    if (currentOpenRisk + notional * unitRisk > equity * maxOpenRiskPct) {
+                        skippedCount++
+                        continue
+                    }
 
                     val entryPx = slice.last().candle.close
                     val dir = if (side == PositionSide.LONG) 1.0 else -1.0
                     val stop = entryPx * (1.0 - plan.slPct * dir)
-                    val target = entryPx * (1.0 + plan.tpPct * dir)
+                    val target = if (config.exitMode == BacktestExitMode.TRAILING_ONLY) {
+                        entryPx * (1.0 + plan.slPct * 10.0 * dir)
+                    } else {
+                        entryPx * (1.0 + plan.tpPct * dir)
+                    }
                     openPositions[sym] = SimTrade(
                         side = side, entry = entryPx, stop = stop, target = target, slPct = plan.slPct,
-                        riskFraction = plan.slPct + rtCost, breakevenMoved = false, partialTaken = false,
-                        sizeFraction = 1.0, anchorPrice = entryPx, openIdx = i, openTimeMs = slice.last().candle.closeTimeMs
+                        riskFraction = unitRisk, notionalUsdt = notional, breakevenMoved = false, partialTaken = false,
+                        sizeFraction = 1.0, anchorPrice = entryPx, openTimeMs = slice.last().candle.closeTimeMs,
+                        openBarMs = barTime
                     )
                     tradesToday++
                 }
@@ -352,9 +453,13 @@ object BacktestEngine {
             }
         }
 
-        val cutIdx = startIdx + ((n - startIdx) * 0.7).toInt()
-        val inStats = computeStats(allPnls.filter { it.first < cutIdx }.map { it.second }, config.startBalance)
-        val outStats = computeStats(allPnls.filter { it.first >= cutIdx }.map { it.second }, config.startBalance)
+        // 2.2: 3-way split: 60% Train / 20% Validation / 20% Locked Test
+        val span = (n - startIdx).coerceAtLeast(1)
+        val trainEnd = startIdx + (span * 0.60).toInt()
+        val valEnd = startIdx + (span * 0.80).toInt()
+        val trainStats = computeStats(allPnls.filter { it.first < trainEnd }.map { it.second }, config.startBalance)
+        val valStats = computeStats(allPnls.filter { it.first in trainEnd until valEnd }.map { it.second }, config.startBalance)
+        val testStats = computeStats(allPnls.filter { it.first >= valEnd }.map { it.second }, config.startBalance)
         val wfWindows = QuantLab.computeWalkForwardWindows(allPnls, startIdx, n - 1, config.startBalance, windowCount = 3, ::computeStats)
         val used1m = profile.intervalMinutes > 1 && raw1mMap.values.any { it.size > n }
         val usedHistFund = fundingRatesBySymbol.values.any { it.isNotEmpty() }
@@ -362,13 +467,18 @@ object BacktestEngine {
 
         return BacktestResult(
             config = config,
-            inSample = inStats,
-            outOfSample = outStats,
+            inSample = trainStats,
+            outOfSample = valStats,
             equityCurve = equityCurve,
             buyAndHoldCurve = buyAndHoldCurve,
             cachedCandleCount = totalCandles,
             walkForwardWindows = wfWindows,
-            quantMetrics = qMetrics
+            quantMetrics = qMetrics,
+            validationStats = valStats,
+            lockedTestStats = testStats,
+            dataRangeLabel = rangeLabel,
+            combosTested = 1,
+            skippedSignalsCount = skippedCount
         )
     }
 

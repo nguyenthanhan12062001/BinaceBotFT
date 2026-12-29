@@ -29,20 +29,21 @@ class AiMemoryManager(
         val recent = trades.filter { it.closeTimeMs >= cutoff }
         val next = mutableMapOf<Pair<String, StrategyId>, Double>()
         recent.groupBy { it.symbol.uppercase() to it.strategy }.forEach { (key, list) ->
-            if (list.size < 3) return@forEach
+            if (list.size < 30) return@forEach
             val wins = list.count { it.netPnl > 0 }
             val wr = wins.toDouble() / list.size
             val gp = list.filter { it.netPnl > 0 }.sumOf { it.netPnl }
             val gl = list.filter { it.netPnl < 0 }.sumOf { abs(it.netPnl) }
             val pf = if (gl > 0) gp / gl else if (gp > 0) 2.5 else 0.0
-            val mult = when {
-                pf >= 1.5 && wr >= 0.50 -> 1.30
-                pf >= 1.15 -> 1.12
-                pf < 0.70 || wr < 0.30 -> 0.60
-                pf < 0.90 -> 0.80
+            val rawMult = when {
+                pf >= 1.5 && wr >= 0.50 -> 1.25
+                pf >= 1.15 -> 1.10
+                pf < 0.70 || wr < 0.30 -> 0.70
+                pf < 0.90 -> 0.85
                 else -> 1.0
             }
-            next[key] = mult
+            val shrink = (list.size / 60.0).coerceIn(0.0, 1.0)
+            next[key] = 1.0 + (rawMult - 1.0) * shrink
         }
         cachedWeights = next
     }

@@ -31,6 +31,8 @@ class PaperExchange(
     private val protectionsMap = initialStore.protections.toMutableMap()
     private val exitPriceByCid = mutableMapOf<String, BigDecimal>()
     private val totalFeeByCid = mutableMapOf<String, BigDecimal>()
+    private val protectionCandleOpenAtPlace = mutableMapOf<String, Long>()
+    private val orderFillQtyByCid = mutableMapOf<String, BigDecimal>()
 
     fun snapshot(): PaperStoreState = PaperStoreState(
         realizedBalance = realizedBalance,
@@ -115,9 +117,13 @@ class PaperExchange(
 
             var triggeredPrice: BigDecimal? = null
             var isTpTrigger = false
-            for (o in matching) {
+            for (o in matching.sortedBy { if (it.type == "STOP_MARKET") 0 else 1 }) {
                 val trigger = o.triggerPrice
-                if (candle != null) {
+                val placedOnOpenTime = protectionCandleOpenAtPlace[o.id]
+                val candleIsAfterPlacement = candle != null &&
+                    candle.closeTimeMs > o.createdAtMs &&
+                    (placedOnOpenTime == null || candle.openTimeMs > placedOnOpenTime)
+                if (candleIsAfterPlacement && candle != null) {
                     val stopTrig = if (o.type == "STOP_MARKET") {
                         if (side == PositionSide.LONG) candle.low <= trigger.toDouble()
                         else candle.high >= trigger.toDouble()
@@ -128,7 +134,7 @@ class PaperExchange(
                     } else false
                     if (stopTrig || tpTrig) {
                         triggeredPrice = trigger
-                        isTpTrigger = tpTrig
+                        isTpTrigger = tpTrig && !stopTrig
                         break
                     }
                 } else {
@@ -204,11 +210,21 @@ class PaperExchange(
         resultsByCid[clientOrderId] = fee.negate()
         realizedBalance -= fee
         ordersByCid[clientOrderId] = "FILLED"
+        orderFillQtyByCid[clientOrderId] = qty
         return "FILLED"
     }
 
     override suspend fun orderStatus(symbol: String, clientOrderId: String): String? =
         ordersByCid[clientOrderId]
+
+    override suspend fun orderStatusInfo(symbol: String, clientOrderId: String): OrderStatusInfo? {
+        val status = ordersByCid[clientOrderId] ?: return null
+        return OrderStatusInfo(
+            status = status,
+            executedQty = orderFillQtyByCid[clientOrderId] ?: BigDecimal.ZERO,
+            avgPrice = priceProvider(symbol)
+        )
+    }
 
     override suspend fun protections(symbol: String, side: PositionSide): List<ProtectionOrder> =
         protectionsMap.values.filter { it.symbol == symbol && it.side == side }
@@ -220,6 +236,17 @@ class PaperExchange(
         triggerPrice: BigDecimal,
         clientAlgoId: String
     ) {
+        protectWithQty(symbol, side, orderType, triggerPrice, BigDecimal.ZERO, clientAlgoId)
+    }
+
+    override suspend fun protectWithQty(
+        symbol: String,
+        side: PositionSide,
+        orderType: String,
+        triggerPrice: BigDecimal,
+        qty: BigDecimal,
+        clientAlgoId: String
+    ) {
         protectionsMap[clientAlgoId] = ProtectionOrder(
             id = clientAlgoId,
             symbol = symbol,
@@ -227,8 +254,10 @@ class PaperExchange(
             type = orderType,
             triggerPrice = triggerPrice,
             clientAlgoId = clientAlgoId,
-            createdAtMs = nowMs()
+            createdAtMs = nowMs(),
+            qty = qty
         )
+        latestCandleProvider(symbol)?.let { protectionCandleOpenAtPlace[clientAlgoId] = it.openTimeMs }
     }
 
     override val supportsMakerLimitTp: Boolean get() = true
@@ -240,10 +269,12 @@ class PaperExchange(
         price: BigDecimal,
         clientOrderId: String
     ): String {
-        protectionsMap["LIMIT:$clientOrderId"] = ProtectionOrder(
-            id = "LIMIT:$clientOrderId", symbol = symbol, side = side,
-            type = "LIMIT", triggerPrice = price, clientAlgoId = clientOrderId, createdAtMs = nowMs()
+        val id = "LIMIT:$clientOrderId"
+        protectionsMap[id] = ProtectionOrder(
+            id = id, symbol = symbol, side = side,
+            type = "LIMIT", triggerPrice = price, clientAlgoId = clientOrderId, createdAtMs = nowMs(), qty = qty
         )
+        latestCandleProvider(symbol)?.let { protectionCandleOpenAtPlace[id] = it.openTimeMs }
         ordersByCid[clientOrderId] = "NEW"
         return "NEW"
     }
@@ -264,6 +295,7 @@ class PaperExchange(
 
     override suspend fun cancelProtection(symbol: String, orderId: String) {
         protectionsMap.remove(orderId)
+        protectionCandleOpenAtPlace.remove(orderId)
     }
 
     override suspend fun cancelOrder(symbol: String, clientOrderId: String) {

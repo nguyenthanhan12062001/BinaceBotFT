@@ -95,7 +95,9 @@ class DashboardViewModel(
                     makerFills = snap.makerFills,
                     makerAttempts = snap.makerAttempts,
                     ufrWarning = snap.ufrWarning,
-                    shadowStatsText = snap.shadowStatsText
+                    shadowStatsText = snap.shadowStatsText,
+                    effectiveRiskPct = snap.effectiveRiskPct,
+                    missingSlSymbols = snap.missingSlSymbols
                 )
             }.collect { _state.value = it }
         }
@@ -118,6 +120,12 @@ class DashboardViewModel(
             is DashboardUiEvent.UpdateBatteryStatus -> _state.update { it.copy(batteryUnrestricted = event.unrestricted) }
             is DashboardUiEvent.SetIntelligenceMode -> viewModelScope.launch { runtime.setIntelligenceMode(event.mode) }
             DashboardUiEvent.ResetAiBreaker -> runtime.resetAiBreaker()
+            DashboardUiEvent.RequestClearHalt -> _state.update { it.copy(showClearHaltDialog = true) }
+            DashboardUiEvent.DismissClearHalt -> _state.update { it.copy(showClearHaltDialog = false) }
+            DashboardUiEvent.ConfirmClearHalt -> viewModelScope.launch {
+                _state.update { it.copy(showClearHaltDialog = false) }
+                runtime.clearSafetyHalt()
+            }
         }
     }
 

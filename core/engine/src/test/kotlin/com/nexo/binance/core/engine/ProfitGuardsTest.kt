@@ -64,9 +64,11 @@ class ProfitGuardsTest {
 
     @Test
     fun makerTpReducesRoundTripCost() {
-        val on = SizingUtils.effectiveRoundTripCost(BotConfig(makerTpEnabled = true))
-        val off = SizingUtils.effectiveRoundTripCost(BotConfig(makerTpEnabled = false))
-        assertTrue(on < off)
+        val onCfg = BotConfig(makerTpEnabled = true)
+        val offCfg = BotConfig(makerTpEnabled = false)
+        assertTrue(SizingUtils.winRoundTripCost(onCfg) < SizingUtils.winRoundTripCost(offCfg))
+        assertTrue(SizingUtils.lossRoundTripCost(onCfg) > SizingUtils.winRoundTripCost(onCfg))
+        assertEquals(0, SizingUtils.effectiveRoundTripCost(onCfg).compareTo(SizingUtils.lossRoundTripCost(onCfg)))
     }
 
     @Test

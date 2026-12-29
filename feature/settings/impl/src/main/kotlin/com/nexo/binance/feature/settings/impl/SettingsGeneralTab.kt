@@ -69,6 +69,17 @@ internal fun SettingsGeneralTab(
                     onEvent(SettingsUiEvent.RequestMode(BotMode.LIVE))
                 }
             }
+            if (cfg.mode == BotMode.TESTNET) {
+                Spacer(Modifier.height(6.dp))
+                SettingsToggleRow(
+                    icon = Icons.Filled.Storage,
+                    iconTint = BotColors.Accent,
+                    label = if (s.isVi) "Dùng endpoint Demo mới (demo-fapi.binance.com)" else "Use Demo endpoint (demo-fapi.binance.com)",
+                    checked = cfg.useDemoTestnetEndpoint
+                ) {
+                    onEvent(SettingsUiEvent.ToggleSetting(BotToggle.USE_DEMO_TESTNET, it))
+                }
+            }
         }
 
         QuantCard(borderColor = BotColors.Profit.copy(alpha = 0.45f)) {
@@ -83,9 +94,9 @@ internal fun SettingsGeneralTab(
             ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.SCALP_HIGH_WR)) }
 
             Text(
-                text = if (s.isVi) "1m → 5m • Scalping nhanh • BE/TP 0.65R • Tự quản lý toàn sàn"
-                else "1m → 5m • Fast scalping • BE/TP 0.65R • Full Auto Control",
-                fontSize = 10.sp,
+                text = if (s.isVi) "1m → 5m • Scalping nhanh (khuyến nghị Paper) • BE/TP 0.65R • Giữ Halt-Guard"
+                else "1m → 5m • Fast scalping (Paper recommended) • BE/TP 0.65R • Halt-Guard kept on",
+                fontSize = 11.sp,
                 color = BotColors.TextSecondary,
                 modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
             )

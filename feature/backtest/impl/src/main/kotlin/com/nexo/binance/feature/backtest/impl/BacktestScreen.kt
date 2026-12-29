@@ -88,10 +88,26 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
         QuantCard {
             Text(s.timeframeProfile, style = MaterialTheme.typography.bodySmall, color = BotColors.TextSecondary)
             Spacer(Modifier.height(6.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("1m" to "1m→5m", "5m" to "5m→30m", "15m" to "15m→1h").forEach { (iv, lbl) ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("5m" to "5m", "15m" to "15m", "1h" to "1h", "4h" to "4h").forEach { (iv, lbl) ->
                     SegPill(lbl, st.interval == iv, Modifier.weight(1f)) {
                         viewModel.onEvent(BacktestUiEvent.SelectInterval(iv))
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(if (s.isVi) "Chế độ thoát lệnh (ablation)" else "Exit Mode (ablation)", style = MaterialTheme.typography.bodySmall, color = BotColors.TextSecondary)
+            Spacer(Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                com.nexo.binance.core.model.BacktestExitMode.entries.forEach { mode ->
+                    val shortLbl = when (mode) {
+                        com.nexo.binance.core.model.BacktestExitMode.DEFAULT -> "Default"
+                        com.nexo.binance.core.model.BacktestExitMode.FIXED_TP -> "Fixed TP"
+                        com.nexo.binance.core.model.BacktestExitMode.TRAILING_ONLY -> "Trail"
+                        com.nexo.binance.core.model.BacktestExitMode.NO_PARTIAL -> "No Part"
+                    }
+                    SegPill(shortLbl, st.exitMode == mode, Modifier.weight(1f)) {
+                        viewModel.onEvent(BacktestUiEvent.SelectExitMode(mode))
                     }
                 }
             }
@@ -203,13 +219,43 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                     if (q.historicalFundingUsed) append(" | Hist Funding")
                 }
                 Text(
-                    "Mode: ${res.config.mode.name} | Fee: $feeTag | Period: ${res.config.days}d | Profile: ${res.config.signalInterval} | Symbols: ${res.config.symbols.size}$precisionTag",
+                    "Mode: ${res.config.mode.name} | Fee: $feeTag | Exit: ${res.config.exitMode.name} | Period: ${res.config.days}d | Profile: ${res.config.signalInterval}$precisionTag",
                     fontFamily = MonoFontFamily, fontSize = 10.sp, color = BotColors.TextSecondary
                 )
+                if (res.dataRangeLabel.isNotBlank() || res.skippedSignalsCount > 0 || res.combosTested > 1) {
+                    Spacer(Modifier.height(4.dp))
+                    val stressLabel = when (res.stressTestPositive) {
+                        true -> "PASS"
+                        false -> "FAIL"
+                        null -> "N/A"
+                    }
+                    val stressColor = when (res.stressTestPositive) {
+                        true -> BotColors.Profit
+                        false -> BotColors.Warning
+                        null -> BotColors.TextSecondary
+                    }
+                    Text(
+                        "Data: ${res.dataRangeLabel.ifBlank { "-" }} • Combos: ${res.combosTested} • Skipped: ${res.skippedSignalsCount} • +50% Cost Stress: $stressLabel",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.sp,
+                        color = stressColor
+                    )
+                }
+                res.validationStats?.let { v ->
+                    res.lockedTestStats?.let { lt ->
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Val (20%): ${v.trades}t PF ${String.format(Locale.US, "%.2f", v.profitFactor)} Ret ${DecimalMath.formatPct(v.totalReturnPct, true)}  |  Locked Test (20%): ${lt.trades}t PF ${String.format(Locale.US, "%.2f", lt.profitFactor)} Ret ${DecimalMath.formatPct(lt.totalReturnPct, true)}",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                            color = BotColors.Accent
+                        )
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "Quant: Sharpe ${String.format(Locale.US, "%.2f", q.sharpeRatio)} • Sortino ${String.format(Locale.US, "%.2f", q.sortinoRatio)} • Calmar ${String.format(Locale.US, "%.2f", q.calmarRatio)} | MC(500x) Med ${DecimalMath.formatPct(q.monteCarloMedianRetPct, true)} • P95 DD -${DecimalMath.formatPct(q.monteCarloP95DdPct)} • Ruin ${String.format(Locale.US, "%.1f%%", q.monteCarloRuinProbPct)}",
-                    fontFamily = MonoFontFamily, fontSize = 10.sp, color = BotColors.Cyan
+                    fontFamily = MonoFontFamily, fontSize = 10.sp, color = BotColors.TextSecondary
                 )
             }
             if (res.walkForwardWindows.isNotEmpty()) {

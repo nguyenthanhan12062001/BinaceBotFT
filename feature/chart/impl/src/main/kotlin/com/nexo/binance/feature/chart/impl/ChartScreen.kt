@@ -72,23 +72,37 @@ class ChartViewModel(
     private val _state = MutableStateFlow(ChartUiState())
     val state: StateFlow<ChartUiState> = _state.asStateFlow()
 
+    private val customCandles = MutableStateFlow<List<com.nexo.binance.core.model.Candle>>(emptyList())
+    private val selectedIntervalFlow = MutableStateFlow<String?>(null)
+
     init {
         viewModelScope.launch {
-            combine(runtime.snapshot, runtime.configState) { snap, cfg ->
+            combine(runtime.snapshot, runtime.configState, selectedIntervalFlow, customCandles) { snap, cfg, customTf, extraRaw ->
                 val syms = cfg.symbols.ifEmpty { listOf("BTCUSDT", "ETHUSDT") }
                 val activeSym = _state.value.selectedSymbol.takeIf { it in syms } ?: syms.first()
-                val candles = snap.analyzedBySymbol[activeSym].orEmpty()
+                val viewTf = customTf ?: cfg.activeProfile.signalInterval
+                val candles = if (viewTf == cfg.activeProfile.signalInterval && extraRaw.isEmpty()) {
+                    snap.analyzedBySymbol[activeSym].orEmpty()
+                } else if (extraRaw.isNotEmpty()) {
+                    com.nexo.binance.core.common.Indicators.analyzeSignal(extraRaw)
+                } else {
+                    snap.analyzedBySymbol[activeSym].orEmpty()
+                }
                 val market = snap.marketSnapshots.firstOrNull { it.symbol == activeSym }
                 val slot = snap.engineState.slots.values.firstOrNull { it.symbol == activeSym }
+                val livePx = snap.livePrices[activeSym] ?: market?.price ?: candles.lastOrNull()?.candle?.close ?: 0.0
+                val liveTs = snap.livePricesUpdatedMs[activeSym] ?: market?.lastUpdatedMs ?: 0L
 
                 _state.value.copy(
                     symbols = syms,
                     selectedSymbol = activeSym,
                     signalInterval = cfg.activeProfile.signalInterval,
                     trendInterval = cfg.activeProfile.trendInterval,
+                    chartInterval = viewTf,
                     candles = candles,
                     activeSlot = slot,
-                    latestPrice = market?.price ?: candles.lastOrNull()?.candle?.close ?: 0.0,
+                    latestPrice = livePx,
+                    lastPriceUpdatedMs = liveTs,
                     changePct = market?.changePct ?: 0.0,
                     syncError = snap.lastSyncError,
                     aiNewsGate = snap.aiNewsGate ?: _state.value.aiNewsGate
@@ -97,19 +111,52 @@ class ChartViewModel(
         }
     }
 
+    private fun fetchHistoryFor(symbol: String, interval: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(isRefreshing = true) }
+            val loaded = runtime.loadChartCandles(symbol, interval, limit = 500)
+            if (loaded.isNotEmpty()) customCandles.value = loaded
+            _state.update { it.copy(isRefreshing = false) }
+        }
+    }
+
     fun onEvent(event: ChartUiEvent) {
         when (event) {
-            is ChartUiEvent.SelectSymbol -> _state.update {
-                val snap = runtime.snapshot.value
-                val candles = snap.analyzedBySymbol[event.symbol].orEmpty()
-                val m = snap.marketSnapshots.firstOrNull { s -> s.symbol == event.symbol }
-                it.copy(
-                    selectedSymbol = event.symbol,
-                    candles = candles,
-                    activeSlot = snap.engineState.slots.values.firstOrNull { s -> s.symbol == event.symbol },
-                    latestPrice = m?.price ?: candles.lastOrNull()?.candle?.close ?: 0.0,
-                    changePct = m?.changePct ?: 0.0
-                )
+            is ChartUiEvent.SelectSymbol -> {
+                customCandles.value = emptyList()
+                _state.update {
+                    val snap = runtime.snapshot.value
+                    val candles = snap.analyzedBySymbol[event.symbol].orEmpty()
+                    val m = snap.marketSnapshots.firstOrNull { s -> s.symbol == event.symbol }
+                    it.copy(
+                        selectedSymbol = event.symbol,
+                        candles = candles,
+                        activeSlot = snap.engineState.slots.values.firstOrNull { s -> s.symbol == event.symbol },
+                        latestPrice = snap.livePrices[event.symbol] ?: m?.price ?: candles.lastOrNull()?.candle?.close ?: 0.0,
+                        lastPriceUpdatedMs = snap.livePricesUpdatedMs[event.symbol] ?: m?.lastUpdatedMs ?: 0L,
+                        changePct = m?.changePct ?: 0.0
+                    )
+                }
+                fetchHistoryFor(event.symbol, _state.value.chartInterval)
+            }
+            is ChartUiEvent.SelectChartInterval -> {
+                selectedIntervalFlow.value = event.interval
+                customCandles.value = emptyList()
+                fetchHistoryFor(_state.value.selectedSymbol, event.interval)
+            }
+            ChartUiEvent.LoadMoreHistory -> {
+                val cur = _state.value
+                if (cur.isLoadingMore || cur.candles.isEmpty()) return
+                val oldestMs = cur.candles.first().candle.openTimeMs
+                viewModelScope.launch {
+                    _state.update { it.copy(isLoadingMore = true) }
+                    val older = runtime.loadOlderChartCandles(cur.selectedSymbol, cur.chartInterval, oldestMs, limit = 300)
+                    if (older.isNotEmpty()) {
+                        val existing = customCandles.value.ifEmpty { cur.candles.map { it.candle } }
+                        customCandles.value = (older + existing).associateBy { it.openTimeMs }.values.sortedBy { it.openTimeMs }.takeLast(1200)
+                    }
+                    _state.update { it.copy(isLoadingMore = false) }
+                }
             }
             ChartUiEvent.ToggleEma -> _state.update { it.copy(showEma = !it.showEma) }
             ChartUiEvent.ToggleEma50 -> _state.update { it.copy(showEma50 = !it.showEma50) }
@@ -119,6 +166,8 @@ class ChartViewModel(
             ChartUiEvent.Refresh -> viewModelScope.launch {
                 _state.update { it.copy(isRefreshing = true) }
                 runtime.refreshMarketReadOnly()
+                val loaded = runtime.loadChartCandles(_state.value.selectedSymbol, _state.value.chartInterval, limit = 500)
+                if (loaded.isNotEmpty()) customCandles.value = loaded
                 _state.update { it.copy(isRefreshing = false) }
             }
             ChartUiEvent.AnalyzeChartWithAi -> viewModelScope.launch {
@@ -164,15 +213,19 @@ fun ChartScreen(
     val s = LocalBotStrings.current
     val st = viewModel.state.collectAsStateWithLifecycle().value
     var symbolMenuOpen by remember { mutableStateOf(false) }
-
-    val coinColor = when {
-        st.selectedSymbol.startsWith("BTC") -> BotColors.Warning
-        st.selectedSymbol.startsWith("ETH") -> BotColors.Accent
-        st.selectedSymbol.startsWith("SOL") -> BotColors.Purple
-        else -> BotColors.Cyan
+    var aiExpanded by remember { mutableStateOf(false) }
+    val nowMs = System.currentTimeMillis()
+    val ageSec = if (st.lastPriceUpdatedMs > 0L) ((nowMs - st.lastPriceUpdatedMs) / 1000.0).coerceAtLeast(0.0) else -1.0
+    val isStale = ageSec > 5.0
+    val tfMs = when (st.chartInterval) {
+        "1m" -> 60_000L; "3m" -> 180_000L; "5m" -> 300_000L; "15m" -> 900_000L
+        "30m" -> 1_800_000L; "1h" -> 3_600_000L; "4h" -> 14_400_000L; "1d" -> 86_400_000L
+        else -> 900_000L
     }
-    val coinLetter = st.selectedSymbol.firstOrNull()?.toString() ?: "C"
-    val priceColor = if (st.changePct >= 0.0) BotColors.Profit else BotColors.Loss
+    val remainSec = ((tfMs - (nowMs % tfMs)) / 1000L).coerceAtLeast(0L)
+    val countdownText = String.format(java.util.Locale.US, "%02d:%02d", remainSec / 60L, remainSec % 60L)
+
+    val priceColor = (if (st.changePct >= 0.0) BotColors.Profit else BotColors.Loss).copy(alpha = if (isStale) 0.55f else 1f)
 
     Column(
         modifier = Modifier
@@ -182,7 +235,7 @@ fun ChartScreen(
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Header Bar (matches Chart mockup: Coin badge + Symbol dropdown | Price + % | Refresh + Settings)
+        // Header Bar: Coin selector | Live price + freshness | Refresh + Settings
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -191,31 +244,23 @@ fun ChartScreen(
             Box {
                 Row(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { symbolMenuOpen = true }
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(coinColor),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(coinLetter, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
-                    }
-                    Spacer(Modifier.width(8.dp))
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(st.selectedSymbol, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = BotColors.TextPrimary)
-                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = BotColors.TextSecondary, modifier = Modifier.size(18.dp))
+                            Text(st.selectedSymbol, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = BotColors.TextPrimary)
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Select symbol", tint = BotColors.TextSecondary, modifier = Modifier.size(20.dp))
                         }
                         Text(
-                            "Futures • ${st.signalInterval} → ${st.trendInterval}",
-                            fontSize = 10.sp,
+                            if (ageSec >= 0.0) "${st.chartInterval} • ${String.format(java.util.Locale.US, "%.1fs", ageSec)} trước${if (isStale) " (cũ)" else ""}"
+                            else "${st.chartInterval} • Bot ${st.signalInterval}→${st.trendInterval}",
+                            fontSize = 11.sp,
                             fontFamily = MonoFontFamily,
-                            color = BotColors.TextSecondary
+                            color = if (isStale) BotColors.Warning else BotColors.TextSecondary
                         )
                     }
                 }
@@ -241,13 +286,13 @@ fun ChartScreen(
                     text = if (st.latestPrice > 0.0) DecimalMath.formatPrice(st.latestPrice) else "—",
                     fontFamily = MonoFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
+                    fontSize = 18.sp,
                     color = priceColor
                 )
                 Text(
-                    text = "(${DecimalMath.formatPct(st.changePct, true)})",
+                    text = DecimalMath.formatPct(st.changePct, true),
                     fontFamily = MonoFontFamily,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     color = priceColor
                 )
             }
@@ -260,6 +305,37 @@ fun ChartScreen(
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = s.navSettings, tint = BotColors.TextSecondary)
                     }
+                }
+            }
+        }
+
+        // Independent multi-timeframe selector (decoupled from bot trading TF)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf("1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d").forEach { tf ->
+                val active = st.chartInterval == tf
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) BotColors.AccentSoft else BotColors.Surface)
+                        .border(1.dp, if (active) BotColors.Accent else BotColors.Border, RoundedCornerShape(8.dp))
+                        .clickable { viewModel.onEvent(ChartUiEvent.SelectChartInterval(tf)) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        tf,
+                        fontSize = 12.sp,
+                        fontFamily = MonoFontFamily,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        color = if (active) BotColors.Accent else BotColors.TextSecondary
+                    )
                 }
             }
         }
@@ -343,7 +419,9 @@ fun ChartScreen(
                 showEma50 = st.showEma50,
                 showBb = st.showBb,
                 showRsi = st.showRsi,
-                showAdx = st.showAdx
+                showAdx = st.showAdx,
+                countdownText = countdownText,
+                onNearStart = { viewModel.onEvent(ChartUiEvent.LoadMoreHistory) }
             )
         }
 
@@ -363,19 +441,34 @@ fun ChartScreen(
                     Text(
                         "${slot.consensusCount}/${slot.totalStrategies}",
                         fontFamily = MonoFontFamily,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         color = BotColors.Profit
                     )
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("E ${DecimalMath.formatPrice(slot.entryPrice.toDouble())}", fontFamily = MonoFontFamily, fontSize = 11.sp, color = BotColors.Accent)
-                    Text("SL ${slot.stopPrice?.let { DecimalMath.formatPrice(it.toDouble()) } ?: "-"}", fontFamily = MonoFontFamily, fontSize = 11.sp, color = BotColors.Loss)
-                    Text("TP ${slot.targetPrice?.let { DecimalMath.formatPrice(it.toDouble()) } ?: "-"}", fontFamily = MonoFontFamily, fontSize = 11.sp, color = BotColors.Profit)
+                    Text("E ${DecimalMath.formatPrice(slot.entryPrice.toDouble())}", fontFamily = MonoFontFamily, fontSize = 12.sp, color = BotColors.Accent)
+                    Text("SL ${slot.stopPrice?.let { DecimalMath.formatPrice(it.toDouble()) } ?: "-"}", fontFamily = MonoFontFamily, fontSize = 12.sp, color = BotColors.Loss)
+                    Text("TP ${slot.targetPrice?.let { DecimalMath.formatPrice(it.toDouble()) } ?: "-"}", fontFamily = MonoFontFamily, fontSize = 12.sp, color = BotColors.Profit)
                 }
             }
         }
-        ChartAiCopilotSection(s = s, st = st, onEvent = viewModel::onEvent)
+        // Collapsible AI drawer below the chart so candles dominate the screen
+        OutlinedButton(
+            onClick = { aiExpanded = !aiExpanded },
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            border = BorderStroke(1.dp, BotColors.BorderStrong)
+        ) {
+            Text(
+                if (aiExpanded) (if (s.isVi) "Ẩn phân tích AI" else "Hide AI Analysis")
+                else (if (s.isVi) "Phân tích biểu đồ bằng AI & Tin tức" else "AI Chart & News Analysis"),
+                color = BotColors.Accent,
+                fontSize = 13.sp
+            )
+        }
+        if (aiExpanded) {
+            ChartAiCopilotSection(s = s, st = st, onEvent = viewModel::onEvent)
+        }
         Spacer(Modifier.height(8.dp))
     }
 }
