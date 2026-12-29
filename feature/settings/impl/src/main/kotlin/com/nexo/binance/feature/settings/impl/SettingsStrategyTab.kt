@@ -105,8 +105,15 @@ internal fun SettingsStrategyTab(
                 }
             }
 
-            val tfMap = listOf("1m" to "1m → 5m (Scalp)", "5m" to "5m → 30m", "15m" to "15m → 1h")
-            val activeTfLabel = tfMap.firstOrNull { it.first == cfg.signalInterval }?.second ?: "5m → 30m"
+            val tfMap = listOf(
+                "1m" to "1m → 5m (Scalp)",
+                "5m" to "5m → 30m",
+                "15m" to "15m → 1h",
+                "30m" to "30m → 4h",
+                "1h" to "1h → 4h",
+                "4h" to "4h → 1d"
+            )
+            val activeTfLabel = tfMap.firstOrNull { it.first == cfg.signalInterval }?.second ?: "15m → 1h"
             SettingsRowFrame(Icons.Filled.Schedule, BotColors.Accent, s.timeframeProfile) {
                 SettingsDropdownBox(activeTfLabel, tfMap) { onEvent(SettingsUiEvent.SelectInterval(it)) }
             }

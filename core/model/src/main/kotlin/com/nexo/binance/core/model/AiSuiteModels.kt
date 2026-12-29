@@ -87,7 +87,8 @@ data class AiVirtualOutcome(
     val createdAtMs: Long,
     val resolved: Boolean = false,
     val hitTp: Boolean? = null,
-    val resolvedAtMs: Long = 0L
+    val resolvedAtMs: Long = 0L,
+    val feeCostUsdt: Double = 0.0
 )
 
 data class AiScorecardSnapshot(

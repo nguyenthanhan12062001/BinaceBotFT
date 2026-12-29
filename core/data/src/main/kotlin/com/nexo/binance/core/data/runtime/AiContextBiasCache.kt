@@ -46,16 +46,38 @@ class AiContextBiasCache(private val ttlMs: Long = 30 * 60_000L) {
         bySymbol[symbol.uppercase()] = AiContextBias(
             symbol = symbol.uppercase(),
             bias = bias,
-            riskScale = decision.riskScale.coerceIn(0.5, 1.2),
+            riskScale = decision.riskScale.coerceIn(0.5, 1.0),
             blocked = false,
             reasonVi = decision.reasonVi.take(90),
             updatedAtMs = System.currentTimeMillis()
         )
     }
 
-    fun readInstantDecision(symbol: String, side: PositionSide): AiEntryDecision? {
-        val entry = bySymbol[symbol.uppercase()] ?: return null
-        if (System.currentTimeMillis() - entry.updatedAtMs > ttlMs) return null
+    fun readInstantDecision(
+        symbol: String,
+        side: PositionSide,
+        fallbackRiskScaleOnStale: Double? = null
+    ): AiEntryDecision? {
+        val entry = bySymbol[symbol.uppercase()] ?: return fallbackRiskScaleOnStale?.let { staleScale ->
+            val clamped = staleScale.coerceIn(0.5, 1.0)
+            AiEntryDecision(
+                allow = true,
+                riskScale = clamped,
+                confidence = 50,
+                reasonVi = "Chưa có AI Bias tươi — hạ rủi ro ${"%.2f".format(clamped)}x"
+            )
+        }
+        if (System.currentTimeMillis() - entry.updatedAtMs > ttlMs) {
+            return fallbackRiskScaleOnStale?.let { staleScale ->
+                val clamped = staleScale.coerceIn(0.5, 1.0)
+                AiEntryDecision(
+                    allow = true,
+                    riskScale = clamped,
+                    confidence = 45,
+                    reasonVi = "AI Bias hết hạn (stale) — hạ rủi ro ${"%.2f".format(clamped)}x"
+                )
+            }
+        }
         if (entry.blocked) {
             return AiEntryDecision(
                 allow = false,
@@ -66,7 +88,8 @@ class AiContextBiasCache(private val ttlMs: Long = 30 * 60_000L) {
         }
         val aligned = (side == PositionSide.LONG && entry.bias == AiMarketBias.BULLISH) ||
             (side == PositionSide.SHORT && entry.bias == AiMarketBias.BEARISH)
-        val scale = if (entry.bias == AiMarketBias.NEUTRAL) entry.riskScale else if (aligned) entry.riskScale else (entry.riskScale * 0.75).coerceAtLeast(0.5)
+        val clampedBase = entry.riskScale.coerceIn(0.5, 1.0)
+        val scale = if (entry.bias == AiMarketBias.NEUTRAL) clampedBase else if (aligned) clampedBase else (clampedBase * 0.75).coerceAtLeast(0.5)
         return AiEntryDecision(
             allow = true,
             riskScale = scale,

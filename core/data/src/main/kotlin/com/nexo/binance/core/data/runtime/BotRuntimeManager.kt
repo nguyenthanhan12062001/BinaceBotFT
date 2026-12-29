@@ -79,6 +79,9 @@ class BotRuntimeManager(
     private var correlationMatrix: Map<String, Map<String, Double>> = emptyMap()
     @Volatile private var betaBySymbol: Map<String, Double> = emptyMap()
     private val recentAudits = java.util.Collections.synchronizedList(mutableListOf<com.nexo.binance.core.model.SignalAuditRecord>())
+    private val previousConfigBeforePreset = java.util.concurrent.atomic.AtomicReference<BotConfig?>(null)
+    private val _hasPreviousPresetConfig = MutableStateFlow(false)
+    val hasPreviousPresetConfig: StateFlow<Boolean> = _hasPreviousPresetConfig.asStateFlow()
     private var loopJob: Job? = null
     private var tgPollJob: Job? = null
     private var uiMarketActive: Boolean = false
@@ -672,8 +675,18 @@ class BotRuntimeManager(
         logEvent(LogLevel.INFO, "AI", "Applied Post-Trade Coach config [${audit.suggestedInterval ?: "same"}]")
     }
     suspend fun applyScenarioPreset(preset: BotScenarioPreset) {
-        prefs.saveConfig(mergeScenarioPreset(prefs.getConfig(), preset))
+        val current = prefs.getConfig()
+        previousConfigBeforePreset.set(current)
+        _hasPreviousPresetConfig.value = true
+        prefs.saveConfig(mergeScenarioPreset(current, preset))
         logEvent(LogLevel.INFO, "CFG", "Applied scenario preset: ${preset.name}")
+    }
+    suspend fun restorePreviousPresetConfig(): Boolean {
+        val prev = previousConfigBeforePreset.getAndSet(null) ?: return false
+        _hasPreviousPresetConfig.value = false
+        prefs.saveConfig(prev)
+        logEvent(LogLevel.INFO, "CFG", "Restored configuration before preset")
+        return true
     }
     suspend fun pinAiMemory(id: Long, pinned: Boolean) = ai.pinMemory(id, pinned)
     suspend fun deleteAiMemory(id: Long) = ai.deleteMemory(id)
@@ -681,6 +694,10 @@ class BotRuntimeManager(
     suspend fun getCachedCandleSummary(symbols: List<String>): Int = symbols.sumOf { localStore.cachedCandleCount(it, "1m") }
     fun computeAnalytics(trades: List<ClosedTradeRecord>, startEquity: Double): TradeAnalytics = AnalyticsCalculator.compute(trades, startEquity)
     fun buildTradesCsv(trades: List<ClosedTradeRecord>): String = formatTradesCsv(trades)
+    fun buildSignalAuditsCsv(): String {
+        val copy = synchronized(recentAudits) { recentAudits.toList() }
+        return com.nexo.binance.core.engine.ResearchJournal.exportSignalAuditCsv(copy)
+    }
     fun buildLogsText(logs: List<LogEvent>): String = formatLogsText(logs)
     private fun buildClient(cfg: BotConfig) = BinanceFuturesClient(
         mode = cfg.mode,

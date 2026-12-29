@@ -120,6 +120,10 @@ class HistoryViewModel(
                 val csv = runtime.buildTradesCsv(_state.value.trades)
                 _effects.send(HistoryEffect.ShareCsv("botft_trades.csv", csv))
             }
+            HistoryUiEvent.ExportSignalAuditsCsv -> viewModelScope.launch {
+                val csv = runtime.buildSignalAuditsCsv()
+                _effects.send(HistoryEffect.ShareCsv("botft_signal_journal.csv", csv))
+            }
             HistoryUiEvent.AuditTradesWithAi -> viewModelScope.launch {
                 auditUiFlow.value = Triple(true, null, false)
                 val res = runtime.auditTradesWithAi(_state.value.trades)
@@ -168,13 +172,23 @@ fun HistoryScreen(
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(s.historyTitle, style = MaterialTheme.typography.headlineSmall)
-                OutlinedButton(
-                    onClick = { viewModel.onEvent(HistoryUiEvent.ExportCsv) },
-                    border = BorderStroke(1.dp, BotColors.Accent)
-                ) {
-                    Icon(Icons.Filled.Download, null, tint = BotColors.Accent, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(s.exportCsv, fontSize = 12.sp, color = BotColors.Accent)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = { viewModel.onEvent(HistoryUiEvent.ExportSignalAuditsCsv) },
+                        border = BorderStroke(1.dp, BotColors.Cyan)
+                    ) {
+                        Icon(Icons.Filled.Download, null, tint = BotColors.Cyan, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (s.isVi) "Journal" else "Journal", fontSize = 12.sp, color = BotColors.Cyan)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.onEvent(HistoryUiEvent.ExportCsv) },
+                        border = BorderStroke(1.dp, BotColors.Accent)
+                    ) {
+                        Icon(Icons.Filled.Download, null, tint = BotColors.Accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(s.exportCsv, fontSize = 12.sp, color = BotColors.Accent)
+                    }
                 }
             }
             if (onOpenBacktest != null || onOpenLogs != null) {
@@ -379,6 +393,36 @@ fun HistoryScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        item {
+            val digest = remember(st.trades) {
+                com.nexo.binance.core.engine.ResearchJournal.buildWeeklyDigest(st.trades, lookbackDays = 7, minSamples = 30)
+            }
+            QuantCard(borderColor = if (digest.sufficientOverall) BotColors.Profit.copy(alpha = 0.45f) else BotColors.Warning.copy(alpha = 0.45f)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (s.isVi) "Tổng hợp nghiên cứu (7 ngày)" else "Weekly Research Digest (7d)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    StatusPill(
+                        label = "${digest.totalTrades}/${digest.minSamples}",
+                        color = if (digest.sufficientOverall) BotColors.Profit else BotColors.Warning
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = digest.toSummaryTextVi(),
+                    fontSize = 12.sp,
+                    color = BotColors.TextSecondary,
+                    lineHeight = 16.sp
+                )
+                digest.warningsVi.take(2).forEach { w ->
+                    Spacer(Modifier.height(2.dp))
+                    Text("• $w", fontSize = 11.sp, color = BotColors.Warning)
                 }
             }
         }

@@ -68,6 +68,7 @@ fun AiReasoningOverlay(
     onApproveCard: (String) -> Unit = {},
     onDismissCard: (String) -> Unit = {},
     onSendChat: (String) -> Unit = {},
+    onClearChat: () -> Unit = {},
     onOpenControlCenter: () -> Unit = {},
     onSavePosition: (Float, Float) -> Unit,
     onHideOverlay: () -> Unit,
@@ -77,6 +78,7 @@ fun AiReasoningOverlay(
     if (mode == AiOverlayMode.OFF) return
 
     val aiLogs = remember(allLogs) { allLogs.filter { it.tag.startsWith("AI") } }
+    val panelState = remember { AiOverlayPanelState() }
     var lastSeenId by remember { mutableLongStateOf(aiLogs.firstOrNull()?.id ?: 0L) }
     var unreadCount by remember { mutableIntStateOf(0) }
     var bubbleText by remember { mutableStateOf<String?>(null) }
@@ -118,7 +120,9 @@ fun AiReasoningOverlay(
                     onSetIntelligenceMode = onSetIntelligenceMode, onScanNewsNow = onScanNewsNow,
                     onWatchPositionsNow = onWatchPositionsNow, onResetBreaker = onResetBreaker,
                     onApproveCard = onApproveCard, onDismissCard = onDismissCard, onSendChat = onSendChat,
-                    onOpenControlCenter = onOpenControlCenter, onHideOverlay = onHideOverlay, onOpenFullLogs = onOpenFullLogs
+                    onClearChat = onClearChat,
+                    onOpenControlCenter = onOpenControlCenter, onHideOverlay = onHideOverlay, onOpenFullLogs = onOpenFullLogs,
+                    panelState = panelState
                 )
             }
         }
@@ -135,8 +139,9 @@ fun AiReasoningOverlay(
                 onSetIntelligenceMode = onSetIntelligenceMode, onScanNewsNow = onScanNewsNow,
                 onWatchPositionsNow = onWatchPositionsNow, onResetBreaker = onResetBreaker,
                 onApproveCard = onApproveCard, onDismissCard = onDismissCard, onSendChat = onSendChat,
+                onClearChat = onClearChat,
                 onOpenControlCenter = onOpenControlCenter, onSavePosition = onSavePosition,
-                onHideOverlay = onHideOverlay, onOpenFullLogs = onOpenFullLogs, modifier = modifier
+                onHideOverlay = onHideOverlay, onOpenFullLogs = onOpenFullLogs, panelState = panelState, modifier = modifier
             )
         }
     }
@@ -152,8 +157,9 @@ private fun FloatingPetCanvas(
     onSetIntelligenceMode: (BotIntelligenceMode) -> Unit, onScanNewsNow: () -> Unit,
     onWatchPositionsNow: () -> Unit, onResetBreaker: () -> Unit,
     onApproveCard: (String) -> Unit, onDismissCard: (String) -> Unit, onSendChat: (String) -> Unit,
+    onClearChat: () -> Unit,
     onOpenControlCenter: () -> Unit, onSavePosition: (Float, Float) -> Unit,
-    onHideOverlay: () -> Unit, onOpenFullLogs: () -> Unit, modifier: Modifier = Modifier
+    onHideOverlay: () -> Unit, onOpenFullLogs: () -> Unit, panelState: AiOverlayPanelState, modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
     var expanded by remember { mutableStateOf(false) }
@@ -248,25 +254,40 @@ private fun FloatingPetCanvas(
             }
         }
 
-        // Expanded Control Hub Panel
+        // Expanded Control Hub Bottom Sheet (60% / 92%) or Right Side Panel on wide screens
+        val isWide = maxWidth > maxHeight || maxWidth >= 600.dp
+        val sheetHeightFraction = if (panelState.isFullHeight || isWide) 0.92f else 0.60f
+        if (expanded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .clickable { expanded = false; lastTouchMs = System.currentTimeMillis() }
+            )
+        }
         AnimatedVisibility(
             visible = expanded,
-            enter = fadeIn() + scaleIn(initialScale = 0.92f),
-            exit = fadeOut() + scaleOut(targetScale = 0.92f),
-            modifier = Modifier.align(if (normY > 0.5f) Alignment.BottomCenter else Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 14.dp)
+            enter = fadeIn() + scaleIn(initialScale = 0.94f),
+            exit = fadeOut() + scaleOut(targetScale = 0.94f),
+            modifier = Modifier
+                .align(if (isWide) Alignment.BottomEnd else Alignment.BottomCenter)
+                .padding(horizontal = if (isWide) 12.dp else 6.dp, vertical = 6.dp)
         ) {
             AiGlassLogPanel(
                 thought = thought, aiLogs = aiLogs, effectiveModeLabel = effectiveModeLabel,
                 quotaLabel = quotaLabel, breakerTripped = breakerTripped, activeScreenName = activeScreenName,
                 approvals = approvals, chatMessages = chatMessages, isChatSending = isChatSending,
-                maxListHeightDp = 240, modifier = Modifier.widthIn(max = 370.dp),
+                modifier = (if (isWide) Modifier.widthIn(max = 420.dp) else Modifier.fillMaxWidth())
+                    .fillMaxHeight(sheetHeightFraction),
                 onSetIntelligenceMode = onSetIntelligenceMode, onScanNewsNow = onScanNewsNow,
                 onWatchPositionsNow = onWatchPositionsNow, onResetBreaker = onResetBreaker,
                 onApproveCard = onApproveCard, onDismissCard = onDismissCard, onSendChat = onSendChat,
+                onClearChat = onClearChat,
                 onOpenControlCenter = { expanded = false; onOpenControlCenter() },
                 onCollapse = { expanded = false; lastTouchMs = System.currentTimeMillis() },
                 onHideOverlay = { expanded = false; onHideOverlay() },
-                onOpenFullLogs = { expanded = false; onOpenFullLogs() }
+                onOpenFullLogs = { expanded = false; onOpenFullLogs() },
+                panelState = panelState
             )
         }
 

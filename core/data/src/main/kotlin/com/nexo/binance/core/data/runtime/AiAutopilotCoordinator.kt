@@ -77,7 +77,8 @@ internal class AiAutopilotCoordinator(
         newsStatus: AiNewsGateStatus?,
         fundingRate: Double?,
         spreadPct: Double?,
-        orderflow: OrderflowSnapshot? = null
+        orderflow: OrderflowSnapshot? = null,
+        failOpen: Boolean = true
     ): AiEntryDecision {
         if (!gemini.isConfigured()) {
             onLog(LogLevel.INFO, "AI-ENTRY", "Bỏ qua lọc AI cho $symbol ${side.id} (chưa có Gemini key) → cho phép")
@@ -85,8 +86,9 @@ internal class AiAutopilotCoordinator(
         }
         val br = gemini.quota.breakerStatus()
         if (br.tripped) {
-            onLog(LogLevel.WARN, "AI-GUARD", "AI đang tạm ngắt (${br.reason}) → chạy BOT THUẦN cho $symbol ${side.id}")
-            return AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "Circuit Breaker → PURE_BOT")
+            val modeTxt = if (failOpen) "cho qua (fail-open)" else "bỏ lệnh (fail-closed)"
+            onLog(LogLevel.WARN, "AI-GUARD", "AI đang tạm ngắt (${br.reason}) → $modeTxt cho $symbol ${side.id}")
+            return AiEntryDecision(allow = failOpen, riskScale = 1.0, confidence = 50, reasonVi = "Circuit Breaker → $modeTxt")
         }
         val t0 = System.currentTimeMillis()
         onThought(true, "AI-ENTRY", "Đang thẩm định $symbol ${side.id}…", AiThoughtTone.THINKING)
@@ -97,9 +99,10 @@ internal class AiAutopilotCoordinator(
         }
         val ms = System.currentTimeMillis() - t0
         val decision = res?.getOrNull() ?: run {
-            onThought(false, "AI-ENTRY", "AI timeout (${ms}ms) → fail-open", AiThoughtTone.WARNING)
-            onLog(LogLevel.WARN, "AI-ENTRY", "AI timeout/lỗi sau ${ms}ms cho $symbol ${side.id} → fail-open (scale=1.0x)")
-            AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "Fail-open (${ms}ms)")
+            val tag = if (failOpen) "fail-open" else "fail-closed (bỏ lệnh)"
+            onThought(false, "AI-ENTRY", "AI timeout (${ms}ms) → $tag", AiThoughtTone.WARNING)
+            onLog(LogLevel.WARN, "AI-ENTRY", "AI timeout/lỗi sau ${ms}ms cho $symbol ${side.id} → $tag")
+            AiEntryDecision(allow = failOpen, riskScale = 1.0, confidence = 50, reasonVi = "$tag (${ms}ms)")
         }
         val tone = if (decision.allow) AiThoughtTone.POSITIVE else AiThoughtTone.WARNING
         onThought(false, "AI-ENTRY", "${if (decision.allow) "Duyệt" else "Chặn"} $symbol ${side.id} (${decision.confidence}%)", tone)

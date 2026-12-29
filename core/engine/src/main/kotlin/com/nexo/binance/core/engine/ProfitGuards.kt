@@ -24,17 +24,43 @@ object ProfitGuards {
     private const val RUNNER_ADX_THRESHOLD = 28.0
     private const val RUNNER_MIN_RR = 3.2
 
+    fun avgBarQuoteVolume(signalFrame: List<AnalyzedCandle>): Double? {
+        if (signalFrame.isEmpty()) return null
+        val slice = if (signalFrame.size > 20) signalFrame.subList(signalFrame.size - 21, signalFrame.size - 1) else signalFrame
+        val vals = slice.map { it.candle.volume * it.candle.close }.filter { it > 0.0 }
+        return if (vals.isEmpty()) null else vals.average()
+    }
+
     fun checkOrderflowGuard(
         side: PositionSide,
         flow: OrderflowSnapshot?,
-        cfg: BotConfig
+        cfg: BotConfig,
+        avgBarQuoteVolUsd: Double? = null
     ): String? {
         if (!cfg.orderflowFilterEnabled || flow == null) return null
-        if (side == PositionSide.SHORT && flow.liqShortUsd1m >= 100_000.0) {
+        val shortSqThreshold = if (cfg.antiCrowdMode && avgBarQuoteVolUsd != null && avgBarQuoteVolUsd > 0.0) {
+            maxOf(50_000.0, avgBarQuoteVolUsd * 0.015)
+        } else 100_000.0
+        val longCasThreshold = if (cfg.antiCrowdMode && avgBarQuoteVolUsd != null && avgBarQuoteVolUsd > 0.0) {
+            maxOf(75_000.0, avgBarQuoteVolUsd * 0.025)
+        } else 150_000.0
+        if (side == PositionSide.SHORT && flow.liqShortUsd1m >= shortSqThreshold) {
             return "forceOrder short squeeze cascade (${fmt1(flow.liqShortUsd1m / 1000.0)}k$/1m)"
         }
-        if (side == PositionSide.LONG && flow.liqLongUsd1m >= 150_000.0 && (flow.takerBuySellRatio ?: 1.0) < 0.85) {
+        if (side == PositionSide.LONG && flow.liqLongUsd1m >= longCasThreshold && (flow.takerBuySellRatio ?: 1.0) < 0.85) {
             return "forceOrder long cascade đang xả (${fmt1(flow.liqLongUsd1m / 1000.0)}k$/1m)"
+        }
+        if (cfg.antiCrowdMode) {
+            val topLong = flow.topTraderLongRatio
+            val f7dCheck = flow.fundingAvg7d ?: 0.0
+            if (topLong != null) {
+                if (side == PositionSide.LONG && topLong >= 0.68 && f7dCheck > 0.0002) {
+                    return "đám đông LONG quá tải (topLong=${pct2(topLong)}, f7d=${pct4(f7dCheck)})"
+                }
+                if (side == PositionSide.SHORT && topLong <= 0.32 && f7dCheck < -0.0002) {
+                    return "đám đông SHORT quá tải (topLong=${pct2(topLong)}, f7d=${pct4(f7dCheck)})"
+                }
+            }
         }
         val f7d = flow.fundingAvg7d ?: return null
         val oiChg = flow.oiChangePct ?: return null
@@ -49,12 +75,21 @@ object ProfitGuards {
         }
     }
 
-    fun liquidationBoost(side: PositionSide, strategy: StrategyId, flow: OrderflowSnapshot?, cfg: BotConfig): BigDecimal {
+    fun liquidationBoost(
+        side: PositionSide,
+        strategy: StrategyId,
+        flow: OrderflowSnapshot?,
+        cfg: BotConfig,
+        avgBarQuoteVolUsd: Double? = null
+    ): BigDecimal {
         if (!cfg.orderflowFilterEnabled || flow == null) return BigDecimal.ONE
         val isReversal = strategy in setOf(StrategyId.LIQUIDITY_SWEEP, StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION)
         if (!isReversal) return BigDecimal.ONE
-        val flushOk = (side == PositionSide.LONG && flow.liqLongUsd1m >= 50_000.0) ||
-            (side == PositionSide.SHORT && flow.liqShortUsd1m >= 50_000.0)
+        val flushThreshold = if (cfg.antiCrowdMode && avgBarQuoteVolUsd != null && avgBarQuoteVolUsd > 0.0) {
+            maxOf(30_000.0, avgBarQuoteVolUsd * 0.010)
+        } else 50_000.0
+        val flushOk = (side == PositionSide.LONG && flow.liqLongUsd1m >= flushThreshold) ||
+            (side == PositionSide.SHORT && flow.liqShortUsd1m >= flushThreshold)
         return if (flushOk) BigDecimal("1.12") else BigDecimal.ONE
     }
 
@@ -122,6 +157,14 @@ object ProfitGuards {
         if (altStart <= 0.0 || btcStart <= 0.0) return null
         val altRet = (altEnd - altStart) / altStart
         val btcRet = (btcEnd - btcStart) / btcStart
+        if (cfg.antiCrowdMode) {
+            if (side == PositionSide.LONG && btcRet <= -0.012) {
+                return "BTC đang xả gắt (${pct2(btcRet)}) -> chặn alt LONG"
+            }
+            if (side == PositionSide.SHORT && btcRet >= 0.012) {
+                return "BTC đang kéo gắt (${pct2(btcRet)}) -> chặn alt SHORT"
+            }
+        }
         return when {
             side == PositionSide.LONG && btcRet > 0.008 && altRet < btcRet * 0.25 ->
                 "RS yếu hơn BTC (BTC=${pct2(btcRet)} vs alt=${pct2(altRet)})"
@@ -129,6 +172,50 @@ object ProfitGuards {
                 "RS cứng hơn BTC (BTC=${pct2(btcRet)} vs alt=${pct2(altRet)})"
             else -> null
         }
+    }
+
+    /**
+     * Anti-Crowd structural entry filter:
+     * 1) Reject chasing candles overextended > 1.8 ATR from fast EMA.
+     * 2) Reject buying right under 30-bar resistance / shorting right above 30-bar support (< 0.90R clearance).
+     */
+    fun checkAntiCrowdStructureGuard(
+        side: PositionSide,
+        signalFrame: List<AnalyzedCandle>,
+        plan: ExitPlan,
+        cfg: BotConfig
+    ): String? {
+        if (!cfg.antiCrowdMode || signalFrame.size < 12 || plan.slPct <= 0.0) return null
+        val cur = signalFrame.last()
+        val close = cur.candle.close
+        if (close <= 0.0) return null
+        val fastEma = cur.fastEma
+        val atr = cur.atr
+        if (fastEma != null && atr != null && atr > 0.0) {
+            val stretch = kotlin.math.abs(close - fastEma) / atr
+            if (stretch > 1.8) {
+                return "giá giãn xa EMA (${fmt2(stretch)} ATR > 1.8) -> tránh đu đỉnh/đáy"
+            }
+        }
+        val lookbackStart = maxOf(0, signalFrame.size - 31)
+        val window = signalFrame.subList(lookbackStart, signalFrame.size - 1)
+        if (window.isEmpty()) return null
+        val swingHigh = window.maxOf { it.candle.high }
+        val swingLow = window.minOf { it.candle.low }
+        val minRoom = plan.slPct * 0.90
+        if (side == PositionSide.LONG && swingHigh > close) {
+            val roomPct = (swingHigh - close) / close
+            if (roomPct < minRoom) {
+                return "thiếu khoảng trống tới cản trên (${pct2(roomPct)} < ${pct2(minRoom)})"
+            }
+        }
+        if (side == PositionSide.SHORT && swingLow < close) {
+            val roomPct = (close - swingLow) / close
+            if (roomPct < minRoom) {
+                return "thiếu khoảng trống tới cản dưới (${pct2(roomPct)} < ${pct2(minRoom)})"
+            }
+        }
+        return null
     }
 
     fun checkPreEntryGuards(
@@ -142,12 +229,14 @@ object ProfitGuards {
         nowMs: Long,
         cfg: BotConfig,
         nextFundingTimeMs: Long? = null
-    ): String? =
-        checkMacroEventBlackout(nowMs, cfg)
+    ): String? {
+        val avgQuoteVol = if (cfg.antiCrowdMode) avgBarQuoteVolume(signalFrame) else null
+        return checkMacroEventBlackout(nowMs, cfg)
             ?: checkTelemetryGuard(side, fundingRate, spreadPct, cfg)
-            ?: checkOrderflowGuard(side, flow, cfg)
+            ?: checkOrderflowGuard(side, flow, cfg, avgQuoteVol)
             ?: checkFundingWindowGuard(side, fundingRate, nowMs, cfg, nextFundingTimeMs)
             ?: checkRelativeStrengthGuard(symbol, side, signalFrame, btcTrend, cfg)
+    }
 
     /**
      * Tracks positive percentage excursions from entry:

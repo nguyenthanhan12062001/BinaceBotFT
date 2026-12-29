@@ -375,9 +375,9 @@ internal fun applyAiRiskScale(
     cfg: BotConfig,
     riskMgr: PortfolioRiskManager
 ): SizedEntryMetrics {
-    val aiScale = aiScaleRaw.coerceIn(0.5, 1.25)
+    val aiScale = aiScaleRaw.coerceIn(0.5, 1.0)
     if (abs(aiScale - 1.0) < 0.05) return current
-    val candMult = current.mult.multiply(BigDecimal.valueOf(aiScale)).coerceIn(BigDecimal("0.25"), BigDecimal("1.50"))
+    val candMult = current.mult.multiply(BigDecimal.valueOf(aiScale)).coerceIn(BigDecimal("0.25"), current.mult)
     val candQty = DecimalMath.roundStep(baseQty.multiply(candMult), filter.stepSize, RoundingMode.DOWN)
     if (candQty < floorQty || candQty > filter.maxQty) return current
     val candNotional = candQty * price

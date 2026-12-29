@@ -30,6 +30,7 @@ sealed interface HistoryUiEvent {
     data class SelectSymbol(val symbol: String?) : HistoryUiEvent
     data class SelectStrategy(val strategy: StrategyId?) : HistoryUiEvent
     data object ExportCsv : HistoryUiEvent
+    data object ExportSignalAuditsCsv : HistoryUiEvent
     data object AuditTradesWithAi : HistoryUiEvent
     data object ApplyAuditAdvice : HistoryUiEvent
     data class DeleteMemory(val id: Long) : HistoryUiEvent

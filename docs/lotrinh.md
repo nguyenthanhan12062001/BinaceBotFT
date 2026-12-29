@@ -141,3 +141,21 @@ Nguồn: `dexuatbot__2__c2acd44e.md` (lập ngày 29/12/2026, bao gồm cả đ�
 - Drawdown Monte Carlo p95 nằm trong mức chấp nhận được.
 - Testnet/Paper chạy liên tục `>= 4–8 tuần`, kết quả nằm trong biên backtest dự báo.
 - Live bắt đầu bằng vốn nhỏ chấp nhận mất được, rủi ro `<= 0.25%`/lệnh; chỉ tăng sau `>= 100` lệnh thật đạt kỳ vọng.
+
+---
+
+## 7. Đã hoàn thiện bổ sung từ `dexuatcaitien.md`
+
+- [x] Preset **Vốn nhỏ (`SMALL_CAPITAL`)** kèm xem trước diff cũ/mới, xác nhận, nút **Khôi phục cũ**, tự xóa `activeScenarioPreset` khi sửa tay.
+- [x] Bổ sung khung thời gian **30m → 4h**, mở chọn đầy đủ `1m / 5m / 15m / 30m / 1h / 4h`, thêm `maxCostROverride` (`0.15` cho vốn nhỏ) và `skipIfSlExceedsCap`.
+- [x] Khóa cứng hệ số `riskScale` của LLM trong khoảng `0.5..1.0` (không bao giờ tăng vốn quá 1.0x) và fallback `0.5x` khi `AiContextBiasCache` stale/chưa có dữ liệu.
+- [x] Hỗ trợ cặp hợp đồng `USDC` bên cạnh `USDT` trong webhook parser và bộ nhớ AI.
+- [x] Mở rộng `SignalAuditRecord` (ATR, ADX, RSI, costR, SL/TP, funding, spread, OI, taker ratio, AI allowed/latency/reason), xuất CSV từ Lịch sử (`Journal`), và thẻ tổng hợp nghiên cứu tuần (`AiResearchDigest`, ngưỡng `>= 30` mẫu).
+- [x] Thiết kế lại **Floating AI Overlay** thành Bottom Sheet 2 nấc (`60%` / `92%`, Side Panel khi màn hình rộng/ngang), nền đặc `0.96f`, chữ `13sp/11sp`, menu `⋮` kèm xác nhận trước khi ẩn, banner Reset Breaker chỉ hiện khi ngắt, tự mở tab Đề xuất khi có thẻ chờ duyệt, chat smart-scroll + `↓ Tin mới` + multiline Send + xóa chat + tap copy + retry + markdown bold/code.
+
+## 8. Mục để sau (Chưa triển khai ngay — Mục 4)
+
+- [ ] **ML chấm điểm tín hiệu (LightGBM / ONNX):** Chỉ xem xét khi đã thu thập đủ dữ liệu journal sạch (`>= 500–1.000` tín hiệu đã gán nhãn) để tránh overfitting trên mẫu nhỏ.
+- [ ] **Thử nghiệm Shadow 20–30 nến chuẩn hóa ATR (200 tín hiệu):** Để sau khi dữ liệu `SignalAuditRecord` tích lũy đủ chu kỳ đa chế độ thị trường.
+- [ ] **Tách dịch vụ chạy 24/7 lên VPS:** Chỉ làm khi đã vượt cổng kiểm định Testnet/Paper 4–8 tuần và cần độ sẵn sàng máy chủ độc lập với Android.
+

@@ -187,9 +187,10 @@ class AiRuntimeCoordinator(
         newsStatus: AiNewsGateStatus?,
         fundingRate: Double?,
         spreadPct: Double?,
-        orderflow: OrderflowSnapshot? = null
+        orderflow: OrderflowSnapshot? = null,
+        failOpen: Boolean = true
     ): AiEntryDecision = autopilot.evaluatePreEntry(
-        symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, orderflow
+        symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, orderflow, failOpen
     )
 
     fun evaluateShadowEntryAsync(

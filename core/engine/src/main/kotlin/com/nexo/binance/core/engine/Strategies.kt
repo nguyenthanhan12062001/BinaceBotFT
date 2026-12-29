@@ -81,12 +81,14 @@ class TrendStrategy : TradingStrategy {
             curFast > curSlow &&
             prev.candle.low <= prevFast &&
             cur.candle.close > curFast &&
-            cur.candle.close > prev.candle.close
+            cur.candle.close > prev.candle.close &&
+            (!config.antiCrowdMode || closeLocationRatio(cur.candle) >= 0.55)
         val pullbackShort = config.trendPullbackEnabled &&
             curFast < curSlow &&
             prev.candle.high >= prevFast &&
             cur.candle.close < curFast &&
-            cur.candle.close < prev.candle.close
+            cur.candle.close < prev.candle.close &&
+            (!config.antiCrowdMode || closeLocationRatio(cur.candle) <= 0.45)
         val triggerLong = crossUp || pullbackLong
         val triggerShort = crossDown || pullbackShort
         if (!triggerLong && !triggerShort) return null
@@ -196,6 +198,11 @@ class MeanReversionStrategy : TradingStrategy {
             if (curW != null && prevW != null && prevW > 0.0 && curW > prevW * 1.15) return null
         }
 
+        if (config.antiCrowdMode && !trend.isNullOrEmpty()) {
+            val (trendSide, slopeOk) = hasAlignedSlope(trend)
+            if (trendSide != null && slopeOk && rawSide != trendSide) return null
+        }
+
         return rawSide
     }
 
@@ -205,8 +212,8 @@ class MeanReversionStrategy : TradingStrategy {
         config: BotConfig
     ): ExitPlan? = SizingUtils.buildExitPlan(
         last.atrPct,
-        config.slAtrOverride ?: 2.0,
-        config.rrOverride ?: 1.5,
+        config.slAtrOverride ?: maxOf(1.4, profile.slAtr * 0.78),
+        config.rrOverride ?: maxOf(1.2, profile.rr * 0.85),
         config
     )
 }
@@ -275,8 +282,8 @@ class MomentumStrategy : TradingStrategy {
         config: BotConfig
     ): ExitPlan? = SizingUtils.buildExitPlan(
         last.atrPct,
-        config.slAtrOverride ?: 2.5,
-        config.rrOverride ?: 2.0,
+        config.slAtrOverride ?: maxOf(1.5, profile.slAtr * 0.90),
+        config.rrOverride ?: maxOf(1.2, profile.rr * 1.10),
         config
     )
 }

@@ -20,14 +20,15 @@ object TradingViewWebhookParser {
         val strMap = FIELD_STR.findAll(trimmed).associate { it.groupValues[1] to it.groupValues[2].trim() }
         val numMap = FIELD_NUM.findAll(trimmed).associate { it.groupValues[1] to it.groupValues[2].toDoubleOrNull() }
 
-        if (expectedToken.isNotBlank()) {
-            val given = strMap["token"].orEmpty()
-            val match = MessageDigest.isEqual(given.toByteArray(Charsets.UTF_8), expectedToken.toByteArray(Charsets.UTF_8))
-            require(match) { "Sai webhook token" }
-        }
+        require(expectedToken.isNotBlank()) { "Chưa cấu hình webhook token" }
+        val given = strMap["token"].orEmpty()
+        val match = MessageDigest.isEqual(given.toByteArray(Charsets.UTF_8), expectedToken.toByteArray(Charsets.UTF_8))
+        require(match) { "Sai webhook token" }
 
         val symbol = (strMap["symbol"] ?: strMap["ticker"].orEmpty()).uppercase().replace(".P", "")
-        require(SYMBOL_REGEX.matches(symbol) && symbol.endsWith("USDT")) { "Symbol USDT không hợp lệ: $symbol" }
+        require(SYMBOL_REGEX.matches(symbol) && (symbol.endsWith("USDT") || symbol.endsWith("USDC"))) {
+            "Symbol USDT/USDC không hợp lệ: $symbol"
+        }
 
         val rawSide = (strMap["side"] ?: strMap["action"].orEmpty()).uppercase()
         val side = when (rawSide) {

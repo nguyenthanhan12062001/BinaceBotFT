@@ -25,7 +25,7 @@ class LocalWebhookServer(
     private var serverSocket: ServerSocket? = null
     private var job: Job? = null
 
-    fun start(port: Int, secretToken: String) {
+    fun start(port: Int, tokenProvider: () -> String) {
         stop()
         val safePort = port.coerceIn(1024, 65535)
         job = scope.launch(Dispatchers.IO) {
@@ -37,35 +37,40 @@ class LocalWebhookServer(
                 while (isActive && !ss.isClosed) {
                     val sock = try { ss.accept() } catch (_: SocketTimeoutException) { continue }
                     sock.use { client ->
-                        val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
-                        var contentLen = 0
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            if (line.isBlank()) break
-                            if (line.startsWith("Content-Length:", true)) {
-                                contentLen = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                        try {
+                            client.soTimeout = 5_000
+                            val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
+                            var contentLen = 0
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isBlank()) break
+                                if (line.startsWith("Content-Length:", true)) {
+                                    contentLen = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                                }
                             }
+                            val buf = CharArray(contentLen.coerceIn(0, 8192))
+                            var read = 0
+                            while (read < buf.size) {
+                                val r = reader.read(buf, read, buf.size - read)
+                                if (r <= 0) break
+                                read += r
+                            }
+                            val body = String(buf, 0, read)
+                            val parsed = TradingViewWebhookParser.parseAndValidate(body, tokenProvider())
+                            val out = client.getOutputStream()
+                            parsed.onSuccess { sig ->
+                                onSignal(sig)
+                                val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}"
+                                out.write(resp.toByteArray(Charsets.UTF_8))
+                            }.onFailure { err ->
+                                onLog(LogLevel.WARN, "HOOK", "Webhook từ chối: ${err.message}")
+                                val resp = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"ok\":false}"
+                                out.write(resp.toByteArray(Charsets.UTF_8))
+                            }
+                            out.flush()
+                        } catch (_: SocketTimeoutException) {
+                            onLog(LogLevel.WARN, "HOOK", "Webhook client timeout (5s) — đã đóng kết nối")
                         }
-                        val buf = CharArray(contentLen.coerceIn(0, 8192))
-                        var read = 0
-                        while (read < buf.size) {
-                            val r = reader.read(buf, read, buf.size - read)
-                            if (r <= 0) break
-                            read += r
-                        }
-                        val body = String(buf, 0, read)
-                        val parsed = TradingViewWebhookParser.parseAndValidate(body, secretToken)
-                        val out = client.getOutputStream()
-                        parsed.onSuccess { sig ->
-                            onSignal(sig)
-                            val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}"
-                            out.write(resp.toByteArray(Charsets.UTF_8))
-                        }.onFailure { err ->
-                            onLog(LogLevel.WARN, "HOOK", "Webhook từ chối: ${err.message}")
-                            val resp = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"ok\":false}"
-                            out.write(resp.toByteArray(Charsets.UTF_8))
-                        }
-                        out.flush()
                     }
                 }
             }.onFailure { err ->

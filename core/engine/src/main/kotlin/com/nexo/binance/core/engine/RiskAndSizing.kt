@@ -92,16 +92,32 @@ object SizingUtils {
         return entryCost + exitCost
     }
 
-    /** Conservative loss-case round-trip cost: STOP_MARKET always pays taker fee + slippage. */
-    fun lossRoundTripCost(config: BotConfig): BigDecimal {
-        val isMakerEntry = config.entryOrderType == com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER
-        val entryCost = effectiveFeeRate(config) + if (isMakerEntry) BigDecimal.ZERO else config.slippageRate
+    private val TAKER_FALLBACK_STRATEGIES = setOf(
+        com.nexo.binance.core.model.StrategyId.MOMENTUM,
+        com.nexo.binance.core.model.StrategyId.VOLATILITY_SPIKE,
+        com.nexo.binance.core.model.StrategyId.SQUEEZE
+    )
+
+    /** Conservative loss-case round-trip cost: accounts for taker fallback on Momentum/breakout or timeout fallback. */
+    fun lossRoundTripCost(config: BotConfig, strategy: com.nexo.binance.core.model.StrategyId? = null): BigDecimal {
+        val likelyTakerEntry = config.entryOrderType != com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER ||
+            config.marketFallbackOnTimeoutEnabled ||
+            (strategy != null && strategy in TAKER_FALLBACK_STRATEGIES)
+        val entryCost = if (likelyTakerEntry) config.feeRate + config.slippageRate else config.makerFeeRate
         val exitStopCost = config.feeRate + config.slippageRate
         return entryCost + exitStopCost
     }
 
     /** Uses lossRoundTripCost conservatively for risk sizing, breakeven buffer, and costR guard (3.1). */
-    fun effectiveRoundTripCost(config: BotConfig): BigDecimal = lossRoundTripCost(config)
+    fun effectiveRoundTripCost(config: BotConfig, strategy: com.nexo.binance.core.model.StrategyId? = null): BigDecimal =
+        lossRoundTripCost(config, strategy)
+
+    /** Effective SL cap per timeframe so 1h/4h are not artificially choked to 1.2%–1.8%. */
+    fun effectiveMaxSlPct(config: BotConfig): Double {
+        val tfCap = config.activeProfile.maxSlPctCap
+        val base = if (config.activeProfile.intervalMinutes >= 60) maxOf(config.maxSlPct, tfCap) else config.maxSlPct
+        return if (config.dangerMarketMode) maxOf(base, 0.025) else base
+    }
 
     /** Effective risk % after applying per-slot margin cap, leverage, and hard USDT cap (P3). */
     fun effectiveRiskAfterCapsPct(equity: BigDecimal, slPct: Double, config: BotConfig): Double {
@@ -122,8 +138,10 @@ object SizingUtils {
         adx: Double? = null
     ): ExitPlan? {
         if (atrPct == null || atrPct.isNaN() || atrPct <= 0.0) return null
-        val slCap = if (config.dangerMarketMode) maxOf(config.maxSlPct, 0.025) else config.maxSlPct
-        val sl = (atrPct * slAtr).coerceIn(config.minSlPct, slCap)
+        val slCap = effectiveMaxSlPct(config)
+        val rawSl = atrPct * slAtr * if (config.antiCrowdMode) 1.18 else 1.0
+        if (config.skipIfSlExceedsCap && rawSl > slCap) return null
+        val sl = rawSl.coerceIn(config.minSlPct, slCap)
         val effectiveRr = if (config.runnerModeEnabled && adx != null && !adx.isNaN() && adx >= 28.0) {
             maxOf(rr, 3.2)
         } else rr
@@ -132,8 +150,10 @@ object SizingUtils {
         return ExitPlan(slPct = sl, tpPct = tp, breakevenMoved = false)
     }
 
-    fun effectiveMaxCostR(config: BotConfig): Double =
-        if (config.dangerMarketMode) maxOf(config.activeProfile.maxCostR, 0.42) else config.activeProfile.maxCostR
+    fun effectiveMaxCostR(config: BotConfig): Double {
+        config.maxCostROverride?.let { return it.coerceIn(0.05, 0.80) }
+        return if (config.dangerMarketMode) maxOf(config.activeProfile.maxCostR, 0.42) else config.activeProfile.maxCostR
+    }
 
     fun minAtrForFee(config: BotConfig): Double {
         val slAtr = config.slAtrOverride ?: config.activeProfile.slAtr
@@ -142,9 +162,13 @@ object SizingUtils {
         return (rtCost / maxCostR) / slAtr.coerceAtLeast(0.5)
     }
 
-    fun worthTrading(plan: ExitPlan?, config: BotConfig): Boolean {
+    fun worthTrading(
+        plan: ExitPlan?,
+        config: BotConfig,
+        strategy: com.nexo.binance.core.model.StrategyId? = null
+    ): Boolean {
         if (plan == null || plan.slPct <= 0.0) return false
-        val cost = effectiveRoundTripCost(config).toDouble()
+        val cost = effectiveRoundTripCost(config, strategy).toDouble()
         return (cost / plan.slPct) <= effectiveMaxCostR(config)
     }
 
@@ -168,7 +192,10 @@ object SizingUtils {
         config: BotConfig = BotConfig()
     ): Boolean {
         if (entry <= BigDecimal.ZERO) return false
-        val rMult = if (config.runnerModeEnabled) 1.5 else config.partialTpR.coerceIn(0.6, 1.5)
+        val rawRMult = if (config.runnerModeEnabled) 1.5 else config.partialTpR.coerceIn(0.6, 1.5)
+        // Avoid triggering partial TP at/above full TP (e.g. Mean Reversion RR 1.5 in runner mode).
+        val maxUsefulR = if (plan.slPct > 0.0) (plan.tpPct / plan.slPct) * 0.75 else rawRMult
+        val rMult = minOf(rawRMult, maxOf(0.6, maxUsefulR))
         val dir = if (side == PositionSide.LONG) 1.0 else -1.0
         return (price.toDouble() / entry.toDouble() - 1.0) * dir + 1e-12 >= plan.slPct * rMult
     }
@@ -186,7 +213,7 @@ object SizingUtils {
         val atrMult = if (config.runnerModeEnabled && adx != null && !adx.isNaN() && adx >= 28.0) {
             config.trailingAtrMult * 1.25
         } else config.trailingAtrMult
-        val trailDist = (atrPct * atrMult).coerceIn(config.minSlPct, config.maxSlPct)
+        val trailDist = (atrPct * atrMult).coerceIn(config.minSlPct, effectiveMaxSlPct(config))
         val raw = if (side == PositionSide.LONG) {
             BigDecimal.valueOf(anchorPrice * (1.0 - trailDist))
         } else {

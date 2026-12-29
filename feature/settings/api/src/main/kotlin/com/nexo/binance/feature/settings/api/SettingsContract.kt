@@ -45,6 +45,7 @@ enum class BotToggle {
     BIOMETRIC_LOCK,
     AI_NEWS_GATE,
     AI_PRE_ENTRY,
+    AI_FAIL_OPEN,
     AI_WATCHER,
     AI_AUTO_TUNER,
     AI_COACH,
@@ -52,7 +53,9 @@ enum class BotToggle {
     AI_SHADOW,
     PAPER_WICK_SIM,
     USE_DEMO_TESTNET,
-    BASIC_SETTINGS_MODE
+    BASIC_SETTINGS_MODE,
+    SKIP_IF_SL_EXCEEDS_CAP,
+    ANTI_CROWD_MODE
 }
 
 data class SettingsUiState(
@@ -78,6 +81,8 @@ data class SettingsUiState(
     val showLiveDialog: Boolean = false,
     val showResetBaselineDialog: Boolean = false,
     val showResetPaperDialog: Boolean = false,
+    val pendingPresetPreview: BotScenarioPreset? = null,
+    val hasPreviousPresetConfig: Boolean = false,
     val haltReason: String? = null,
     val cachedFiltersCount: Int = 0
 )
@@ -89,6 +94,9 @@ sealed interface SettingsUiEvent {
     data object DismissLiveDialog : SettingsUiEvent
     data object ConfirmLiveMode : SettingsUiEvent
     data class ApplyScenarioPreset(val preset: BotScenarioPreset) : SettingsUiEvent
+    data object DismissPresetPreview : SettingsUiEvent
+    data object ConfirmPresetPreview : SettingsUiEvent
+    data object RestorePreviousPreset : SettingsUiEvent
     data class UpdateSymbols(val raw: String) : SettingsUiEvent
     data class SelectInterval(val interval: String) : SettingsUiEvent
     data class ToggleStrategy(val strategy: StrategyId) : SettingsUiEvent

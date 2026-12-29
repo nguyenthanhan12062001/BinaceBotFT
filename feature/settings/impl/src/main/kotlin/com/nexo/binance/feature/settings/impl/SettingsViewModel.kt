@@ -43,9 +43,9 @@ class SettingsViewModel(
             }
         }
         viewModelScope.launch {
-            combine(runtime.languageFlow, runtime.configFlow, runtime.snapshot) { lang, cfg, snap ->
-                Triple(lang, cfg, snap)
-            }.collect { (lang, cfg, snap) ->
+            combine(runtime.languageFlow, runtime.configFlow, runtime.snapshot, runtime.hasPreviousPresetConfig) { lang, cfg, snap, hasPrev ->
+                SettingsCombined(lang, cfg, snap, hasPrev)
+            }.collect { (lang, cfg, snap, hasPrev) ->
                 _state.update { cur ->
                     cur.copy(
                         language = lang,
@@ -57,6 +57,7 @@ class SettingsViewModel(
                         dailyLossText = pctString(cfg.maxDailyLossPct),
                         maxDdText = pctString(cfg.maxDrawdownPct),
                         paperBalanceText = cfg.paperBalance.toPlainString(),
+                        hasPreviousPresetConfig = hasPrev,
                         haltReason = snap.engineState.haltReason,
                         cachedFiltersCount = snap.cachedFiltersCount
                     )
@@ -84,7 +85,17 @@ class SettingsViewModel(
                 runtime.prefs.saveConfig(_state.value.config.copy(mode = BotMode.LIVE, liveConfirmed = true))
                 setStatus("LIVE mode activated", isError = false, extra = { it.copy(showLiveDialog = false) })
             }
-            is SettingsUiEvent.ApplyScenarioPreset -> applyPreset(event.preset)
+            is SettingsUiEvent.ApplyScenarioPreset -> _state.update { it.copy(pendingPresetPreview = event.preset) }
+            SettingsUiEvent.DismissPresetPreview -> _state.update { it.copy(pendingPresetPreview = null) }
+            SettingsUiEvent.ConfirmPresetPreview -> {
+                val preset = _state.value.pendingPresetPreview ?: return
+                _state.update { it.copy(pendingPresetPreview = null) }
+                applyPreset(preset)
+            }
+            SettingsUiEvent.RestorePreviousPreset -> viewModelScope.launch {
+                val ok = runtime.restorePreviousPresetConfig()
+                setStatus(if (ok) "Đã khôi phục cấu hình trước preset" else "Không có bản lưu trước đó", isError = !ok)
+            }
             is SettingsUiEvent.UpdateSymbols -> viewModelScope.launch {
                 val parsed = event.raw.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
                 if (parsed.isNotEmpty()) runtime.prefs.saveConfig(_state.value.config.copy(symbols = parsed))
@@ -101,7 +112,9 @@ class SettingsViewModel(
                 runtime.prefs.saveConfig(cur.copy(activeStrategies = next, activeScenarioPreset = null))
             }
             is SettingsUiEvent.SelectLeverage -> viewModelScope.launch {
-                runtime.prefs.saveConfig(_state.value.config.copy(leverage = event.leverage))
+                val cur = _state.value.config
+                val nextPreset = if (cur.leverage == event.leverage) cur.activeScenarioPreset else null
+                runtime.prefs.saveConfig(cur.copy(leverage = event.leverage, activeScenarioPreset = nextPreset))
             }
             is SettingsUiEvent.SetEntryOrderType -> viewModelScope.launch {
                 runtime.prefs.saveConfig(_state.value.config.copy(entryOrderType = event.orderType, activeScenarioPreset = null))
@@ -183,6 +196,8 @@ class SettingsViewModel(
                 BotScenarioPreset.GROWTH_RUNNER -> "Tăng trưởng (Runner)"
                 BotScenarioPreset.DANGER_HUNTER -> "Biến động mạnh (Danger)"
                 BotScenarioPreset.SCALP_HIGH_WR -> "Lướt sóng 1m WR"
+                BotScenarioPreset.SMALL_CAPITAL -> "Vốn nhỏ (Small Capital)"
+                BotScenarioPreset.ANTI_CROWD -> "Chống bắt bài (Anti-Crowd)"
             }
             setStatus("Đã áp dụng: $label")
         }
@@ -201,6 +216,7 @@ class SettingsViewModel(
         BotToggle.BIOMETRIC_LOCK -> cur.copy(biometricLockEnabled = on)
         BotToggle.AI_NEWS_GATE -> cur.copy(aiAutoNewsGateEnabled = on)
         BotToggle.AI_PRE_ENTRY -> cur.copy(aiPreEntryFilterEnabled = on)
+        BotToggle.AI_FAIL_OPEN -> cur.copy(aiFailOpenOnError = on)
         BotToggle.AI_WATCHER -> cur.copy(aiPositionWatcherEnabled = on)
         BotToggle.AI_AUTO_TUNER -> cur.copy(aiAutoTunerEnabled = on)
         BotToggle.AI_COACH -> cur.copy(aiPostTradeCoachEnabled = on)
@@ -210,6 +226,8 @@ class SettingsViewModel(
         BotToggle.PAPER_WICK_SIM -> cur.copy(paperWickSimulation = on)
         BotToggle.USE_DEMO_TESTNET -> cur.copy(useDemoTestnetEndpoint = on)
         BotToggle.BASIC_SETTINGS_MODE -> cur.copy(basicSettingsMode = on)
+        BotToggle.SKIP_IF_SL_EXCEEDS_CAP -> cur.copy(skipIfSlExceedsCap = on, activeScenarioPreset = null)
+        BotToggle.ANTI_CROWD_MODE -> cur.copy(antiCrowdMode = on, activeScenarioPreset = null)
         BotToggle.DANGER_MARKET -> if (on) {
             cur.copy(
                 dangerMarketMode = true,
@@ -256,7 +274,8 @@ class SettingsViewModel(
                 riskPerTrade = parsePctFraction(e.riskPerTrade) ?: cur.riskPerTrade,
                 maxDailyLossPct = parsePctFraction(e.dailyLoss) ?: cur.maxDailyLossPct,
                 maxDrawdownPct = parsePctFraction(e.maxDd) ?: cur.maxDrawdownPct,
-                paperBalance = e.paperBalance.trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO } ?: cur.paperBalance
+                paperBalance = e.paperBalance.trim().toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO } ?: cur.paperBalance,
+                activeScenarioPreset = null
             )
             runtime.prefs.saveConfig(updated)
             setStatus("Risk settings saved")
@@ -343,3 +362,10 @@ class SettingsViewModel(
         _state.update { extra(it).copy(statusMessage = msg, statusIsError = isError) }
     }
 }
+
+private data class SettingsCombined(
+    val language: com.nexo.binance.core.model.AppLanguage,
+    val config: BotConfig,
+    val snapshot: com.nexo.binance.core.data.runtime.LiveRuntimeSnapshot,
+    val hasPreviousPreset: Boolean
+)

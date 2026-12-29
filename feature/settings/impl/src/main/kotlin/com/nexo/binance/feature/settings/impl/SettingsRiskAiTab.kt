@@ -109,6 +109,7 @@ internal fun SettingsRiskAiTab(
             SettingsSectionHeader(Icons.Filled.AutoAwesome, BotColors.Cyan, s.aiAutopilotTitle)
             SettingsToggleRow(Icons.Filled.AutoAwesome, BotColors.Cyan, s.aiAutoNewsGateToggle, cfg.aiAutoNewsGateEnabled) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.AI_NEWS_GATE, it)) }
             SettingsToggleRow(Icons.Filled.Shield, BotColors.Profit, s.aiPreEntryFilterToggle, cfg.aiPreEntryFilterEnabled) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.AI_PRE_ENTRY, it)) }
+            SettingsToggleRow(Icons.Filled.Warning, BotColors.Warning, if (s.isVi) "Cho qua lệnh khi AI lỗi/timeout (Fail-Open)" else "Allow entry on AI timeout/error (Fail-Open)", cfg.aiFailOpenOnError) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.AI_FAIL_OPEN, it)) }
             SettingsToggleRow(Icons.Filled.VerifiedUser, BotColors.Warning, s.aiPositionWatcherToggle, cfg.aiPositionWatcherEnabled) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.AI_WATCHER, it)) }
             SettingsToggleRow(Icons.Filled.Science, BotColors.Accent, s.aiAutoTunerToggle, cfg.aiAutoTunerEnabled) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.AI_AUTO_TUNER, it)) }
             SettingsToggleRow(Icons.Filled.School, BotColors.Purple, s.aiPostTradeCoachToggle, cfg.aiPostTradeCoachEnabled) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.AI_COACH, it)) }
@@ -143,6 +144,8 @@ internal fun SettingsRiskAiTab(
             SettingsToggleRow(Icons.Filled.Balance, BotColors.Profit, if (s.isVi) "Lọc RS BTC & Né Funding (20p)" else "BTC RS & Funding Guard", cfg.rsFundingGuardEnabled) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.RS_FUNDING_GUARD, it)) }
             SettingsToggleRow(Icons.Filled.Bolt, BotColors.Purple, if (s.isVi) "Runner Mode (giãn TP/Trail ADX≥28)" else "Runner Mode (ADX≥28)", cfg.runnerModeEnabled) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.RUNNER_MODE, it)) }
             SettingsToggleRow(Icons.Filled.PieChart, BotColors.Warning, if (s.isVi) "Free-Roll & EV Sizing" else "Free-Roll & EV Sizing", cfg.freeRollRiskEnabled) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.FREE_ROLL_RISK, it)) }
+            SettingsToggleRow(Icons.Filled.Shield, BotColors.Cyan, if (s.isVi) "Bỏ qua lệnh nếu ATR SL > trần SL" else "Skip trade if ATR SL > SL cap", cfg.skipIfSlExceedsCap) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.SKIP_IF_SL_EXCEEDS_CAP, it)) }
+            SettingsToggleRow(Icons.Filled.Shield, BotColors.Cyan, if (s.isVi) "Chế độ chống bắt bài (SL+18%, Room-to-TP, CHOP)" else "Anti-Crowd Mode (SL+18%, Room-to-TP, CHOP)", cfg.antiCrowdMode) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.ANTI_CROWD_MODE, it)) }
             HorizontalDivider(color = BotColors.Border, modifier = Modifier.padding(vertical = 4.dp))
             SettingsInlineInputRow(Icons.Filled.Bolt, BotColors.Accent, if (s.isVi) "ATR tối thiểu (%)" else "Min ATR (%)", minAtr, "0.025") { minAtr = it }
             SettingsInlineInputRow(Icons.Filled.Bolt, BotColors.Warning, if (s.isVi) "ATR tối đa (%)" else "Max ATR (%)", maxAtr, "1.00") { maxAtr = it }

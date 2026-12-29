@@ -41,8 +41,12 @@ internal object AiAutopilotCodec {
         val last = signalFrame.lastOrNull()
         val tail = signalFrame.takeLast(8).joinToString(" | ") { ac ->
             val c = ac.candle
-            "C=${fmt(c.close)} H=${fmt(c.high)} L=${fmt(c.low)} RSI=${ac.rsi?.let(::fmt) ?: "-"} ADX=${ac.adx?.let(::fmt) ?: "-"}"
+            "O=${fmt(c.open)} H=${fmt(c.high)} L=${fmt(c.low)} C=${fmt(c.close)} V=${fmt(c.volume)} RSI=${ac.rsi?.let(::fmt) ?: "-"} ADX=${ac.adx?.let(::fmt) ?: "-"}"
         }
+        val srWindow = signalFrame.takeLast(20)
+        val support = srWindow.minOfOrNull { it.candle.low }
+        val resistance = srWindow.maxOfOrNull { it.candle.high }
+        val srLine = if (support != null && resistance != null) "S=${fmt(support)} R=${fmt(resistance)}" else "N/A"
         val tr = trendFrame?.lastOrNull()
         val trendInfo = tr?.let {
             "Close=${fmt(it.candle.close)} EMA=${it.trendEma?.let(::fmt) ?: "-"} Slope=${it.slope?.let { s -> String.format(Locale.US, "%.4f", s) } ?: "-"}"
@@ -56,11 +60,12 @@ internal object AiAutopilotCodec {
         val skillBlock = if (skill.isNotBlank()) "$skill\n\n" else ""
 
         return """
-${skillBlock}You are BotFT Pre-Entry Risk Filter. Decide whether to ALLOW or SKIP this validated signal, and scale risk (0.5 to 1.25).
+${skillBlock}You are BotFT Pre-Entry Risk Filter. Decide whether to ALLOW or SKIP this validated signal, and scale risk down conservatively (0.5 to 1.0, never above 1.0).
 Respect MISTAKE warnings AND favor verified WIN_PATTERN edges when orderflow & fees agree.
 
 SIGNAL: $symbol ${side.id} via ${strategy.displayLabel}
 LAST METRICS: ATR=${last?.atrPct?.let { fmt(it * 100) } ?: "-"}% RSI=${last?.rsi?.let(::fmt) ?: "-"} ADX=${last?.adx?.let(::fmt) ?: "-"} VWAP=${last?.vwap?.let(::fmt) ?: "-"}
+SWING S/R (20 bars): $srLine
 TELEMETRY: Funding=${fundingRate?.let { String.format(Locale.US, "%.4f%%", it * 100) } ?: "-"}, Spread=${spreadPct?.let { String.format(Locale.US, "%.4f%%", it * 100) } ?: "-"}
 ORDERFLOW: $flowLine
 HIGHER TF TREND: $trendInfo
@@ -70,7 +75,7 @@ $memBlock
 Return STRICT JSON only:
 {
   "allow": true | false,
-  "riskScale": 0.5..1.25,
+  "riskScale": 0.5..1.0,
   "confidence": 0..100,
   "reason_vi": "1 câu ngắn tiếng Việt",
   "invalidation_thesis_vi": "Điều kiện giá/chỉ báo cụ thể làm mất hiệu lực lệnh"
@@ -80,7 +85,7 @@ Return STRICT JSON only:
 
     fun parseEntryDecision(json: JSONObject): AiEntryDecision = AiEntryDecision(
         allow = json.optBoolean("allow", true),
-        riskScale = json.optDouble("riskScale", 1.0).coerceIn(0.5, 1.25),
+        riskScale = json.optDouble("riskScale", 1.0).coerceIn(0.5, 1.0),
         confidence = json.optInt("confidence", 60).coerceIn(0, 100),
         reasonVi = json.optString("reason_vi", "OK"),
         invalidationThesisVi = json.optString("invalidation_thesis_vi", "")

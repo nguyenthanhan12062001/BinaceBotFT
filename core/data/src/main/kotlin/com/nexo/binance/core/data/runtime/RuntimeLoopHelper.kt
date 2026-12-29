@@ -59,21 +59,31 @@ internal object RuntimeLoopHelper {
     ): AiEntryDecision {
         val (fund, sp) = marketFeed.telemetryFor(sym)
         val flow = marketFeed.orderflowFor(sym)
-        val markPx = sigFrame.lastOrNull()?.candle?.close ?: 0.0
+        val lastAc = sigFrame.lastOrNull()
+        val markPx = lastAc?.candle?.close ?: 0.0
+        val realPlan = lastAc?.let { ac ->
+            com.nexo.binance.core.engine.StrategyRegistry.build(setOf(strat)).firstOrNull()
+                ?.exitPlan(ac, liveCfg.activeProfile, liveCfg)
+                ?.let { com.nexo.binance.core.engine.ProfitGuards.applyRunnerPlan(it, ac.adx, liveCfg) }
+        }
+        val slPct = realPlan?.slPct ?: liveCfg.minSlPct
+        val tpPct = realPlan?.tpPct ?: (slPct * liveCfg.activeProfile.rr)
+        val rtFeePct = com.nexo.binance.core.engine.SizingUtils.effectiveRoundTripCost(liveCfg, strat).toDouble()
+        val estRiskUsdt = (liveCfg.paperBalance.toDouble() * liveCfg.riskPerTrade.toDouble()).coerceAtLeast(1.0)
         val aiAllowed = isAiAllowed(liveCfg, ai.breakerStatus().tripped)
         if (aiAllowed && control != null && control.overlayPrefs.value.asyncBiasEnabled && liveCfg.activeProfile.intervalMinutes < 15) {
-            control.biasCache.readInstantDecision(sym, side)?.let { cached ->
+            control.biasCache.readInstantDecision(sym, side, fallbackRiskScaleOnStale = 0.5)?.let { cached ->
                 control.scorecard.recordEvaluated(cached.allow)
-                if (!cached.allow) control.scorecard.recordBlocked(sym, side, strat, markPx)
+                if (!cached.allow) control.scorecard.recordBlocked(sym, side, strat, markPx, slPct, tpPct, estRiskUsdt, rtFeePct)
                 return cached
             }
         }
         return when {
             aiAllowed -> {
-                val dec = ai.evaluatePreEntry(sym, side, strat, sigFrame, trFrame, newsGate, fund, sp, flow)
+                val dec = ai.evaluatePreEntry(sym, side, strat, sigFrame, trFrame, newsGate, fund, sp, flow, failOpen = liveCfg.aiFailOpenOnError)
                 control?.biasCache?.updateFromEntryDecision(sym, side, dec)
                 control?.scorecard?.recordEvaluated(dec.allow)
-                if (!dec.allow) control?.scorecard?.recordBlocked(sym, side, strat, markPx)
+                if (!dec.allow) control?.scorecard?.recordBlocked(sym, side, strat, markPx, slPct, tpPct, estRiskUsdt, rtFeePct)
                 dec
             }
             liveCfg.shadowAiEnabled -> {

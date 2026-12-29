@@ -58,7 +58,9 @@ enum class BotScenarioPreset(val id: String) {
     ACTIVE_OVERNIGHT("active_overnight"),
     GROWTH_RUNNER("growth_runner"),
     DANGER_HUNTER("danger_hunter"),
-    SCALP_HIGH_WR("scalp_high_wr")
+    SCALP_HIGH_WR("scalp_high_wr"),
+    SMALL_CAPITAL("small_capital"),
+    ANTI_CROWD("anti_crowd")
 }
 
 enum class AppLanguage(val code: String) {
@@ -98,7 +100,8 @@ data class TimeframeProfile(
     val loopSeconds: Double,
     val cooldownMinutes: Int,
     val maxDailyTrades: Int,
-    val recommendedStrategies: Set<StrategyId>
+    val recommendedStrategies: Set<StrategyId>,
+    val maxSlPctCap: Double = 0.018
 ) {
     val atrScale: Double get() = kotlin.math.sqrt(intervalMinutes.toDouble())
 
@@ -117,7 +120,8 @@ data class TimeframeProfile(
                 loopSeconds = 5.0,
                 cooldownMinutes = 15,
                 maxDailyTrades = 48,
-                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION, StrategyId.LIQUIDITY_SWEEP)
+                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION, StrategyId.LIQUIDITY_SWEEP),
+                maxSlPctCap = 0.012
             ),
             TimeframeProfile(
                 signalInterval = "5m",
@@ -132,7 +136,8 @@ data class TimeframeProfile(
                 loopSeconds = 15.0,
                 cooldownMinutes = 20,
                 maxDailyTrades = 18,
-                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM)
+                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM),
+                maxSlPctCap = 0.016
             ),
             TimeframeProfile(
                 signalInterval = "15m",
@@ -147,7 +152,24 @@ data class TimeframeProfile(
                 loopSeconds = 30.0,
                 cooldownMinutes = 30,
                 maxDailyTrades = 8,
-                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION)
+                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION),
+                maxSlPctCap = 0.020
+            ),
+            TimeframeProfile(
+                signalInterval = "30m",
+                trendInterval = "4h",
+                intervalMinutes = 30,
+                slAtr = 2.9,
+                rr = 2.0,
+                minAdx = 17.0,
+                mrMaxAdx = 25.0,
+                volumeMult = 1.18,
+                maxCostR = 0.20,
+                loopSeconds = 45.0,
+                cooldownMinutes = 45,
+                maxDailyTrades = 6,
+                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION),
+                maxSlPctCap = 0.028
             ),
             TimeframeProfile(
                 signalInterval = "1h",
@@ -162,7 +184,8 @@ data class TimeframeProfile(
                 loopSeconds = 60.0,
                 cooldownMinutes = 60,
                 maxDailyTrades = 4,
-                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM)
+                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM),
+                maxSlPctCap = 0.035
             ),
             TimeframeProfile(
                 signalInterval = "4h",
@@ -177,7 +200,8 @@ data class TimeframeProfile(
                 loopSeconds = 60.0,
                 cooldownMinutes = 120,
                 maxDailyTrades = 2,
-                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM)
+                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM),
+                maxSlPctCap = 0.060
             )
         )
 
@@ -191,7 +215,7 @@ data class BotConfig(
     val symbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
     val signalInterval: String = "15m",
     val activeStrategies: Set<StrategyId> = setOf(StrategyId.TREND, StrategyId.MOMENTUM),
-    val leverage: Int = 2,
+    val leverage: Int = 3,
     val breakevenEnabled: Boolean = true,
     val breakevenR: Double = 1.25,
     val paperWickSimulation: Boolean = true,
@@ -214,23 +238,24 @@ data class BotConfig(
     val partialTpEnabled: Boolean = true,
     val trailingStopEnabled: Boolean = true,
     val trailingAtrMult: Double = 1.5,
-    val maxFundingRateAbs: Double = 0.0005,
-    val maxSpreadPct: Double = 0.0008,
-    val strictEntryFiltersEnabled: Boolean = true,
-    val trendPullbackEnabled: Boolean = false,
+    val maxFundingRateAbs: Double = 0.0008,
+    val maxSpreadPct: Double = 0.0010,
+    val strictEntryFiltersEnabled: Boolean = false,
+    val trendPullbackEnabled: Boolean = true,
     val requireConsensus: Boolean = false,
     val btcMacroFilterEnabled: Boolean = false,
     val timeStopBars: Int = 14,
     val sessionFilterEnabled: Boolean = false,
     val slippageRate: BigDecimal = BigDecimal("0.0001"),
-    val maxMarginFraction: BigDecimal = BigDecimal("0.05"),
+    val maxMarginFraction: BigDecimal = BigDecimal("0.25"),
     val minSlPct: Double = 0.002,
-    val maxSlPct: Double = 0.012,
+    val maxSlPct: Double = 0.018,
     val minAtrPctBase: Double = 0.0004,
-    val maxAtrPctBase: Double = 0.004,
+    val maxAtrPctBase: Double = 0.007,
     val biometricLockEnabled: Boolean = false,
     val aiAutoNewsGateEnabled: Boolean = false,
     val aiPreEntryFilterEnabled: Boolean = false,
+    val aiFailOpenOnError: Boolean = true,
     val aiPositionWatcherEnabled: Boolean = false,
     val aiAutoTunerEnabled: Boolean = false,
     val aiPostTradeCoachEnabled: Boolean = false,
@@ -239,6 +264,9 @@ data class BotConfig(
     val dangerMarketMode: Boolean = false,
     val slAtrOverride: Double? = null,
     val rrOverride: Double? = null,
+    val maxCostROverride: Double? = null,
+    val skipIfSlExceedsCap: Boolean = false,
+    val antiCrowdMode: Boolean = false,
     val regimeRoutingEnabled: Boolean = true,
     val postOnlyMakerEnabled: Boolean = true,
     val marketFallbackOnTimeoutEnabled: Boolean = false,
@@ -518,7 +546,20 @@ data class SignalAuditRecord(
     val fundingUsdt: Double = 0.0,
     val mfePct: Double = 0.0,
     val maePct: Double = 0.0,
-    val resultR: Double? = null
+    val resultR: Double? = null,
+    val atrPct: Double? = null,
+    val adx: Double? = null,
+    val rsi: Double? = null,
+    val costR: Double? = null,
+    val slPct: Double? = null,
+    val tpPct: Double? = null,
+    val fundingRate: Double? = null,
+    val spreadPct: Double? = null,
+    val oiChangePct: Double? = null,
+    val takerRatio: Double? = null,
+    val aiAllowed: Boolean? = null,
+    val aiLatencyMs: Long? = null,
+    val aiReason: String = ""
 )
 
 enum class BacktestExitMode(val id: String, val label: String) {

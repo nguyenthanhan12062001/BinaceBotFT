@@ -85,6 +85,36 @@ internal fun SettingsGeneralTab(
         QuantCard(borderColor = BotColors.Profit.copy(alpha = 0.45f)) {
             SettingsSectionHeader(Icons.Filled.Bolt, BotColors.Profit, s.scenarioPresetsTitle)
             SettingsPillButton(
+                label = s.presetSmallCapital,
+                selected = activePreset == BotScenarioPreset.SMALL_CAPITAL,
+                accent = BotColors.Accent,
+                modifier = Modifier.fillMaxWidth(),
+                leadingIcon = Icons.Filled.Shield,
+                testTag = "preset_small_capital"
+            ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.SMALL_CAPITAL)) }
+            Text(
+                text = if (s.isVi) "15m → 1h • Rủi ro 0.5% • Tối đa 1 lệnh cùng chiều • CostR ≤ 0.15 • Bỏ qua nếu SL > trần"
+                else "15m → 1h • 0.5% risk • Max 1 same-side • CostR ≤ 0.15 • Skip if SL > cap",
+                fontSize = 11.sp,
+                color = BotColors.TextSecondary,
+                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
+            )
+            SettingsPillButton(
+                label = s.presetAntiCrowd,
+                selected = activePreset == BotScenarioPreset.ANTI_CROWD,
+                accent = BotColors.Cyan,
+                modifier = Modifier.fillMaxWidth(),
+                leadingIcon = Icons.Filled.Shield,
+                testTag = "preset_anti_crowd"
+            ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.ANTI_CROWD)) }
+            Text(
+                text = if (s.isVi) "30m → 4h • Limit Maker • SL đệm +18% • Room-to-TP • Lọc top-trader/BTC gắt • Vùng CHOP"
+                else "30m → 4h • Limit Maker • +18% SL buffer • Room-to-TP • Crowding/BTC veto • CHOP dead-zone",
+                fontSize = 11.sp,
+                color = BotColors.TextSecondary,
+                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
+            )
+            SettingsPillButton(
                 label = s.presetScalpHighWr,
                 selected = activePreset == BotScenarioPreset.SCALP_HIGH_WR,
                 accent = BotColors.Profit,
@@ -122,6 +152,17 @@ internal fun SettingsGeneralTab(
                 SettingsPillButton(s.presetDanger, activePreset == BotScenarioPreset.DANGER_HUNTER, BotColors.Warning, Modifier.weight(1f), leadingIcon = Icons.Filled.Warning, testTag = "preset_danger") {
                     onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.DANGER_HUNTER))
                 }
+            }
+            if (st.hasPreviousPresetConfig) {
+                Spacer(Modifier.height(8.dp))
+                SettingsPillButton(
+                    label = s.restorePresetBtn,
+                    selected = false,
+                    accent = BotColors.Warning,
+                    modifier = Modifier.fillMaxWidth(),
+                    leadingIcon = Icons.Filled.Schedule,
+                    testTag = "preset_restore_previous"
+                ) { onEvent(SettingsUiEvent.RestorePreviousPreset) }
             }
         }
 

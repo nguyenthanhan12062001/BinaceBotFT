@@ -470,7 +470,7 @@ class TradingEngineTest {
     fun dangerMarketMode_expandsStopLossCapAndWorthTradingFloor() {
         val normalPlan = SizingUtils.buildExitPlan(0.01, 2.8, 1.6, BotConfig(dangerMarketMode = false))!!
         val dangerPlan = SizingUtils.buildExitPlan(0.01, 2.8, 1.6, BotConfig(dangerMarketMode = true))!!
-        assertEquals(0.012, normalPlan.slPct, 0.0001)
+        assertEquals(0.018, normalPlan.slPct, 0.0001)
         assertEquals(0.025, dangerPlan.slPct, 0.0001)
     }
 

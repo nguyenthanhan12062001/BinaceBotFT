@@ -99,7 +99,7 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
             Text(s.timeframeProfile, style = MaterialTheme.typography.bodySmall, color = BotColors.TextSecondary)
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("5m" to "5m", "15m" to "15m", "1h" to "1h", "4h" to "4h").forEach { (iv, lbl) ->
+                listOf("5m" to "5m", "15m" to "15m", "30m" to "30m", "1h" to "1h", "4h" to "4h").forEach { (iv, lbl) ->
                     SegPill(lbl, st.interval == iv, Modifier.weight(1f)) {
                         viewModel.onEvent(BacktestUiEvent.SelectInterval(iv))
                     }

@@ -28,7 +28,7 @@ class ProfitGuardsTest {
             symbol = "ETHUSDT",
             oiChangePct = 4.5,
             takerBuySellRatio = 0.82,
-            fundingAvg7d = 0.0008
+            fundingAvg7d = 0.0012
         )
         assertNotNull(ProfitGuards.checkOrderflowGuard(PositionSide.LONG, flow, BotConfig(orderflowFilterEnabled = true)))
         assertNull(ProfitGuards.checkOrderflowGuard(PositionSide.LONG, flow, BotConfig(orderflowFilterEnabled = false)))

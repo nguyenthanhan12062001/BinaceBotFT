@@ -20,9 +20,18 @@ class AiScorecardTracker {
     private val _snapshot = MutableStateFlow(AiScorecardSnapshot())
     val snapshot: StateFlow<AiScorecardSnapshot> = _snapshot.asStateFlow()
 
+    private var onPersist: ((String) -> Unit)? = null
+
+    fun setPersistenceCallback(callback: (String) -> Unit) {
+        onPersist = callback
+    }
+
     fun recordEvaluated(allowed: Boolean) {
         totalEvaluated++
-        if (allowed) publish()
+        if (allowed) {
+            publish()
+            persist()
+        }
     }
 
     fun recordBlocked(
@@ -30,15 +39,18 @@ class AiScorecardTracker {
         side: PositionSide,
         strategy: StrategyId,
         entryPrice: Double,
-        slPct: Double = 0.008,
-        tpPct: Double = 0.014,
-        estRiskUsdt: Double = 10.0
+        slPct: Double,
+        tpPct: Double,
+        estRiskUsdt: Double = 10.0,
+        roundTripFeePct: Double = 0.0010
     ) {
-        if (entryPrice <= 0.0) return
+        if (entryPrice <= 0.0 || slPct <= 0.0 || tpPct <= 0.0) return
         val dir = if (side == PositionSide.LONG) 1.0 else -1.0
         val slPx = entryPrice * (1.0 - slPct * dir)
         val tpPx = entryPrice * (1.0 + tpPct * dir)
-        val rr = if (slPct > 0.0) tpPct / slPct else 1.5
+        val notional = estRiskUsdt / slPct
+        val feeCost = notional * roundTripFeePct.coerceAtLeast(0.0)
+        val rr = tpPct / slPct
         outcomes.add(
             AiVirtualOutcome(
                 id = UUID.randomUUID().toString(),
@@ -50,11 +62,13 @@ class AiScorecardTracker {
                 tpPrice = tpPx,
                 estRiskUsdt = estRiskUsdt,
                 estRewardUsdt = estRiskUsdt * rr,
-                createdAtMs = System.currentTimeMillis()
+                createdAtMs = System.currentTimeMillis(),
+                feeCostUsdt = feeCost
             )
         )
         while (outcomes.size > 120) outcomes.removeAt(0)
         publish()
+        persist()
     }
 
     fun evaluateAgainstPrices(livePrices: Map<String, Double>) {
@@ -71,15 +85,83 @@ class AiScorecardTracker {
                 changed = true
             }
         }
-        if (changed) publish()
+        if (changed) {
+            publish()
+            persist()
+        }
+    }
+
+    fun exportJson(): String {
+        val root = org.json.JSONObject()
+        root.put("totalEvaluated", totalEvaluated)
+        val arr = org.json.JSONArray()
+        for (o in outcomes) {
+            arr.put(org.json.JSONObject().apply {
+                put("id", o.id)
+                put("symbol", o.symbol)
+                put("side", o.side.id)
+                put("strategy", o.strategy.id)
+                put("entryPrice", o.entryPrice)
+                put("slPrice", o.slPrice)
+                put("tpPrice", o.tpPrice)
+                put("estRiskUsdt", o.estRiskUsdt)
+                put("estRewardUsdt", o.estRewardUsdt)
+                put("createdAtMs", o.createdAtMs)
+                put("resolved", o.resolved)
+                o.hitTp?.let { put("hitTp", it) }
+                put("resolvedAtMs", o.resolvedAtMs)
+                put("feeCostUsdt", o.feeCostUsdt)
+            })
+        }
+        root.put("outcomes", arr)
+        return root.toString()
+    }
+
+    fun importJson(raw: String) {
+        if (raw.isBlank()) return
+        runCatching {
+            val root = org.json.JSONObject(raw)
+            totalEvaluated = root.optInt("totalEvaluated", 0)
+            val arr = root.optJSONArray("outcomes") ?: return
+            outcomes.clear()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                outcomes.add(
+                    AiVirtualOutcome(
+                        id = obj.optString("id", UUID.randomUUID().toString()),
+                        symbol = obj.optString("symbol"),
+                        side = PositionSide.entries.firstOrNull {
+                            it.id.equals(obj.optString("side", PositionSide.LONG.id), ignoreCase = true)
+                        } ?: PositionSide.LONG,
+                        strategy = StrategyId.fromId(obj.optString("strategy", StrategyId.TREND.id)),
+                        entryPrice = obj.optDouble("entryPrice", 0.0),
+                        slPrice = obj.optDouble("slPrice", 0.0),
+                        tpPrice = obj.optDouble("tpPrice", 0.0),
+                        estRiskUsdt = obj.optDouble("estRiskUsdt", 0.0),
+                        estRewardUsdt = obj.optDouble("estRewardUsdt", 0.0),
+                        createdAtMs = obj.optLong("createdAtMs", 0L),
+                        resolved = obj.optBoolean("resolved", false),
+                        hitTp = if (obj.has("hitTp")) obj.optBoolean("hitTp") else null,
+                        resolvedAtMs = obj.optLong("resolvedAtMs", 0L),
+                        feeCostUsdt = obj.optDouble("feeCostUsdt", 0.0)
+                    )
+                )
+            }
+            publish()
+        }
+    }
+
+    private fun persist() {
+        onPersist?.let { cb -> runCatching { cb(exportJson()) } }
     }
 
     private fun publish() {
         val resolved = outcomes.filter { it.resolved }
         val saved = resolved.filter { it.hitTp == false }
         val missed = resolved.filter { it.hitTp == true }
-        val savedUsd = saved.sumOf { it.estRiskUsdt }
-        val missedUsd = missed.sumOf { it.estRewardUsdt }
+        // Net of round-trip fees: hitting SL loses risk + fee; hitting TP wins reward - fee.
+        val savedUsd = saved.sumOf { it.estRiskUsdt + it.feeCostUsdt }
+        val missedUsd = missed.sumOf { (it.estRewardUsdt - it.feeCostUsdt).coerceAtLeast(0.0) }
         val blockedWr = if (resolved.isEmpty()) 0.0 else (missed.size.toDouble() / resolved.size) * 100.0
         _snapshot.value = AiScorecardSnapshot(
             totalEvaluated = totalEvaluated,

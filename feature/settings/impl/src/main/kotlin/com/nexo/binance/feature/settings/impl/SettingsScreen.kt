@@ -92,6 +92,19 @@ fun SettingsScreen(
             onConfirm = { viewModel.onEvent(SettingsUiEvent.ConfirmResetPaper) }
         )
     }
+    st.pendingPresetPreview?.let { preset ->
+        val next = com.nexo.binance.core.data.runtime.mergeScenarioPreset(st.config, preset)
+        val cur = st.config
+        val diffBody = buildPresetDiffSummary(cur, next, s.isVi)
+        ConfirmActionDialog(
+            title = s.presetDiffTitle,
+            body = diffBody,
+            confirmText = s.confirm,
+            confirmColor = BotColors.Profit,
+            onDismiss = { viewModel.onEvent(SettingsUiEvent.DismissPresetPreview) },
+            onConfirm = { viewModel.onEvent(SettingsUiEvent.ConfirmPresetPreview) }
+        )
+    }
 
     val tabs = listOf(
         Triple(SettingsTab.GENERAL, s.tabGeneral, Icons.Filled.Tune),
@@ -280,6 +293,36 @@ private fun SettingsBasicContent(
                 testTag = "basic_preset_growth"
             ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.GROWTH_RUNNER)) }
         }
+        Spacer(Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SettingsPillButton(
+                label = s.presetSmallCapital,
+                selected = cfg.activeScenarioPreset == BotScenarioPreset.SMALL_CAPITAL,
+                accent = BotColors.Accent,
+                modifier = Modifier.weight(1f),
+                leadingIcon = Icons.Filled.Shield,
+                testTag = "basic_preset_small_capital"
+            ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.SMALL_CAPITAL)) }
+            SettingsPillButton(
+                label = s.presetAntiCrowd,
+                selected = cfg.activeScenarioPreset == BotScenarioPreset.ANTI_CROWD,
+                accent = BotColors.Cyan,
+                modifier = Modifier.weight(1f),
+                leadingIcon = Icons.Filled.Shield,
+                testTag = "basic_preset_anti_crowd"
+            ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.ANTI_CROWD)) }
+        }
+        if (st.hasPreviousPresetConfig) {
+            Spacer(Modifier.height(6.dp))
+            SettingsPillButton(
+                label = s.restorePresetBtn,
+                selected = false,
+                accent = BotColors.Warning,
+                modifier = Modifier.fillMaxWidth(),
+                leadingIcon = Icons.Filled.Schedule,
+                testTag = "basic_preset_restore"
+            ) { onEvent(SettingsUiEvent.RestorePreviousPreset) }
+        }
     }
 
     QuantCard {
@@ -352,4 +395,36 @@ private fun SettingsBasicContent(
         }
     }
 }
+
+private fun buildPresetDiffSummary(
+    cur: com.nexo.binance.core.model.BotConfig,
+    next: com.nexo.binance.core.model.BotConfig,
+    isVi: Boolean
+): String {
+    fun pct(bd: java.math.BigDecimal) = "${bd.multiply(java.math.BigDecimal(100)).setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()}%"
+    fun optPct(d: Double?) = d?.let { "${"%.2f".format(it * 100)}%" } ?: "auto"
+    val lines = mutableListOf<String>()
+    fun addIfDiff(label: String, oldVal: String, newVal: String) {
+        if (oldVal != newVal) lines += "• $label: $oldVal → $newVal"
+    }
+    addIfDiff(if (isVi) "Khung giờ" else "Interval", cur.signalInterval, next.signalInterval)
+    addIfDiff(if (isVi) "Rủi ro/lệnh" else "Risk/trade", pct(cur.riskPerTrade), pct(next.riskPerTrade))
+    addIfDiff(if (isVi) "Max open risk" else "Max open risk", cur.maxOpenRiskPct?.let(::pct) ?: "auto", next.maxOpenRiskPct?.let(::pct) ?: "auto")
+    addIfDiff(if (isVi) "Đòn bẩy" else "Leverage", "${cur.leverage}x", "${next.leverage}x")
+    addIfDiff(if (isVi) "Margin/lệnh" else "Slot margin", pct(cur.maxMarginFraction), pct(next.maxMarginFraction))
+    addIfDiff(if (isVi) "Cùng chiều tối đa" else "Max same-side", cur.maxSameSidePositions.toString(), next.maxSameSidePositions.toString())
+    addIfDiff(if (isVi) "Lỗ ngày" else "Daily loss", pct(cur.maxDailyLossPct), pct(next.maxDailyLossPct))
+    addIfDiff(if (isVi) "Lỗ tuần" else "Weekly loss", pct(cur.maxWeeklyLossPct), pct(next.maxWeeklyLossPct))
+    addIfDiff(if (isVi) "Drawdown" else "Drawdown", pct(cur.maxDrawdownPct), pct(next.maxDrawdownPct))
+    addIfDiff(if (isVi) "Lệnh vào" else "Order type", cur.entryOrderType.name, next.entryOrderType.name)
+    addIfDiff("Max costR", cur.maxCostROverride?.toString() ?: "profile", next.maxCostROverride?.toString() ?: "profile")
+    addIfDiff(if (isVi) "Bỏ qua SL > trần" else "Skip SL > cap", cur.skipIfSlExceedsCap.toString(), next.skipIfSlExceedsCap.toString())
+    addIfDiff(if (isVi) "Chống bắt bài" else "Anti-Crowd mode", cur.antiCrowdMode.toString(), next.antiCrowdMode.toString())
+    addIfDiff(if (isVi) "Trần SL" else "Max SL", optPct(cur.maxSlPct), optPct(next.maxSlPct))
+    addIfDiff(if (isVi) "Chiến lược" else "Strategies", cur.activeStrategies.joinToString(",") { it.shortCode }, next.activeStrategies.joinToString(",") { it.shortCode })
+    return if (lines.isEmpty()) {
+        if (isVi) "Cấu hình hiện tại đã trùng khớp với preset này." else "Current config already matches this preset."
+    } else lines.joinToString("\n")
+}
+
 

@@ -1,0 +1,142 @@
+package com.nexo.binance
+
+import com.nexo.binance.core.data.runtime.AiScorecardTracker
+import com.nexo.binance.core.data.runtime.mergeScenarioPreset
+import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotScenarioPreset
+import com.nexo.binance.core.model.PositionSide
+import com.nexo.binance.core.model.StrategyId
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.math.BigDecimal
+
+@RunWith(RobolectricTestRunner::class)
+class PresetAndScorecardTest {
+
+    @Test
+    fun switchingFromScalpHighWrToConservativeResetsAllLeakedFields() {
+        val base = BotConfig()
+        val scalp = mergeScenarioPreset(base, BotScenarioPreset.SCALP_HIGH_WR)
+        assertEquals(1.35, scalp.slAtrOverride!!, 1e-9)
+        assertEquals(1.0, scalp.rrOverride!!, 1e-9)
+        assertEquals(0.65, scalp.breakevenR, 1e-9)
+        assertEquals(0.65, scalp.partialTpR, 1e-9)
+        assertTrue(scalp.marketFallbackOnTimeoutEnabled)
+        assertEquals(0, scalp.maxDailyLossPct.compareTo(BigDecimal("0.025")))
+        assertEquals(0, scalp.correlationPenalty.compareTo(BigDecimal("0.85")))
+
+        val conservative = mergeScenarioPreset(scalp, BotScenarioPreset.CONSERVATIVE)
+        assertNull(conservative.slAtrOverride)
+        assertNull(conservative.rrOverride)
+        assertEquals(1.25, conservative.breakevenR, 1e-9)
+        assertEquals(1.0, conservative.partialTpR, 1e-9)
+        assertFalse(conservative.marketFallbackOnTimeoutEnabled)
+        assertEquals(0, conservative.maxDailyLossPct.compareTo(BigDecimal("0.01")))
+        assertEquals(0, conservative.correlationPenalty.compareTo(BigDecimal("0.6")))
+        assertTrue(conservative.strictEntryFiltersEnabled)
+        assertTrue(conservative.btcMacroFilterEnabled)
+        assertTrue(conservative.rsFundingGuardEnabled)
+    }
+
+    @Test
+    fun scorecardUsesRealSlTpFeesAndPersistsViaJson() {
+        val tracker = AiScorecardTracker()
+        tracker.recordEvaluated(allowed = false)
+        // entry=100, sl=2%, tp=4%, risk=10 -> notional=500, rtFee=0.0012 -> feeCost=0.60
+        tracker.recordBlocked(
+            symbol = "BTCUSDT",
+            side = PositionSide.LONG,
+            strategy = StrategyId.TREND,
+            entryPrice = 100.0,
+            slPct = 0.02,
+            tpPct = 0.04,
+            estRiskUsdt = 10.0,
+            roundTripFeePct = 0.0012
+        )
+        // Hits SL at 97.5 -> saved loss = risk (10) + fee (0.60) = 10.60
+        tracker.evaluateAgainstPrices(mapOf("BTCUSDT" to 97.5))
+        val snap = tracker.snapshot.value
+        assertEquals(1, snap.savedCount)
+        assertEquals(10.60, snap.savedUsdt, 1e-6)
+        assertEquals(10.60, snap.netValueAddedUsdt, 1e-6)
+
+        val restored = AiScorecardTracker()
+        restored.importJson(tracker.exportJson())
+        assertEquals(1, restored.snapshot.value.savedCount)
+        assertEquals(10.60, restored.snapshot.value.savedUsdt, 1e-6)
+        assertEquals(1, restored.snapshot.value.totalEvaluated)
+    }
+
+    @Test
+    fun smallCapitalPresetConfiguresGuardsAndBiasCacheClampsRiskScale() {
+        val scalp = mergeScenarioPreset(BotConfig(), BotScenarioPreset.SCALP_HIGH_WR)
+        val small = mergeScenarioPreset(scalp, BotScenarioPreset.SMALL_CAPITAL)
+        assertEquals("15m", small.signalInterval)
+        assertEquals(0.15, small.maxCostROverride!!, 1e-9)
+        assertTrue(small.skipIfSlExceedsCap)
+        assertEquals(1, small.maxSameSidePositions)
+        assertEquals(0, small.maxDailyLossPct.compareTo(BigDecimal("0.03")))
+        assertEquals(0, small.maxWeeklyLossPct.compareTo(BigDecimal("0.07")))
+        assertEquals(0, small.maxDrawdownPct.compareTo(BigDecimal("0.15")))
+        assertEquals(0, small.maxMarginFraction.compareTo(BigDecimal("0.30")))
+        assertEquals(0, small.maxPortfolioMarginPct!!.compareTo(BigDecimal("0.60")))
+        assertEquals(setOf(StrategyId.TREND, StrategyId.LIQUIDITY_SWEEP), small.activeStrategies)
+        assertNull(small.slAtrOverride)
+        assertNull(small.rrOverride)
+        assertFalse(small.marketFallbackOnTimeoutEnabled)
+        assertFalse(small.runnerModeEnabled)
+        assertFalse(small.freeRollRiskEnabled)
+
+        val cache = com.nexo.binance.core.data.runtime.AiContextBiasCache(ttlMs = 0L)
+        val staleFallback = cache.readInstantDecision("BTCUSDT", PositionSide.LONG, fallbackRiskScaleOnStale = 0.5)
+        assertEquals(0.5, staleFallback!!.riskScale, 1e-9)
+
+        val freshCache = com.nexo.binance.core.data.runtime.AiContextBiasCache(ttlMs = 60_000L)
+        freshCache.updateFromEntryDecision(
+            "BTCUSDT",
+            PositionSide.LONG,
+            com.nexo.binance.core.model.AiEntryDecision(allow = true, riskScale = 1.8, confidence = 90, reasonVi = "boost")
+        )
+        val clamped = freshCache.readInstantDecision("BTCUSDT", PositionSide.LONG)
+        assertEquals(1.0, clamped!!.riskScale, 1e-9)
+    }
+
+    @Test
+    fun antiCrowdPresetConfiguresAntiHuntGuardsAndResetsCleanly() {
+        val danger = mergeScenarioPreset(BotConfig(), BotScenarioPreset.DANGER_HUNTER)
+        val anti = mergeScenarioPreset(danger, BotScenarioPreset.ANTI_CROWD)
+        assertEquals(BotScenarioPreset.ANTI_CROWD, anti.activeScenarioPreset)
+        assertEquals("30m", anti.signalInterval)
+        assertTrue(anti.antiCrowdMode)
+        assertTrue(anti.strictEntryFiltersEnabled)
+        assertTrue(anti.btcMacroFilterEnabled)
+        assertTrue(anti.skipIfSlExceedsCap)
+        assertFalse(anti.dangerMarketMode)
+        assertFalse(anti.marketFallbackOnTimeoutEnabled)
+        assertFalse(anti.runnerModeEnabled)
+        assertEquals(0.15, anti.maxCostROverride!!, 1e-9)
+        assertEquals(1, anti.maxSameSidePositions)
+        assertEquals(1.15, anti.breakevenR, 1e-9)
+        assertEquals(1.40, anti.partialTpR, 1e-9)
+        assertEquals(
+            setOf(
+                StrategyId.LIQUIDITY_SWEEP,
+                StrategyId.VWAP_REVERSION,
+                StrategyId.TREND,
+                StrategyId.MEAN_REVERSION
+            ),
+            anti.activeStrategies
+        )
+        assertTrue(anti.validateConstraints().isEmpty())
+
+        val safe = mergeScenarioPreset(anti, BotScenarioPreset.CONSERVATIVE)
+        assertFalse(safe.antiCrowdMode)
+        assertEquals(BotScenarioPreset.CONSERVATIVE, safe.activeScenarioPreset)
+    }
+}
+

@@ -30,23 +30,37 @@ internal data class WeightedVoteOutcome(
  */
 object RegimeRouter {
 
-    private var lastRegime: MarketRegime = MarketRegime.WAIT
+    /** Isolated hysteresis tracker keyed by symbol and signal interval. */
+    class State {
+        private val byKey = java.util.concurrent.ConcurrentHashMap<String, MarketRegime>()
+        fun get(key: String): MarketRegime = byKey[key] ?: MarketRegime.WAIT
+        fun set(key: String, regime: MarketRegime) { byKey[key] = regime }
+        fun clear() = byKey.clear()
+    }
+
+    private val defaultState = State()
+
+    fun resetGlobal() = defaultState.clear()
 
     /**
-     * Explicit regime detection with hysteresis to avoid flipping between TRENDING/SIDEWAY
-     * on borderline ADX ticks (3.3).
+     * Explicit regime detection with per-(symbol, interval) hysteresis to avoid flipping between
+     * TRENDING/SIDEWAY on borderline ADX ticks without cross-symbol contamination (3.3).
      */
     fun detectRegime(
         last: AnalyzedCandle?,
         trend: TrendCandle?,
-        cfg: BotConfig
+        cfg: BotConfig,
+        symbol: String = "GLOBAL",
+        state: State = defaultState
     ): MarketRegime {
         val atr = last?.atrPct ?: return MarketRegime.WAIT
         val profile = cfg.activeProfile
+        val key = "${symbol.uppercase()}:${profile.signalInterval}"
+        val prevRegime = state.get(key)
         val scale = profile.atrScale
         val highVolFloor = cfg.maxAtrPctBase * scale * if (cfg.dangerMarketMode) 1.35 else 1.0
         if (atr >= highVolFloor) {
-            lastRegime = MarketRegime.HIGH_VOL
+            state.set(key, MarketRegime.HIGH_VOL)
             return MarketRegime.HIGH_VOL
         }
 
@@ -57,28 +71,35 @@ object RegimeRouter {
         } ?: false
 
         val next = when {
-            lastRegime == MarketRegime.TRENDING && adx >= maxOf(18.0, profile.minAdx - 2.0) -> MarketRegime.TRENDING
-            lastRegime == MarketRegime.SIDEWAY && adx <= 23.0 -> MarketRegime.SIDEWAY
+            prevRegime == MarketRegime.TRENDING && adx >= maxOf(18.0, profile.minAdx - 2.0) -> MarketRegime.TRENDING
+            prevRegime == MarketRegime.SIDEWAY && adx <= if (cfg.antiCrowdMode) 19.5 else 23.0 -> MarketRegime.SIDEWAY
             adx >= maxOf(22.0, profile.minAdx) || (adx >= 20.0 && clearTrendSlope) -> MarketRegime.TRENDING
+            cfg.antiCrowdMode && adx in 18.0..22.0 && !clearTrendSlope -> MarketRegime.WAIT
             adx < 20.0 -> MarketRegime.SIDEWAY
             else -> MarketRegime.SIDEWAY
         }
-        lastRegime = next
+        state.set(key, next)
         return next
     }
 
     /** Explicit allow-matrix: strategies outside allowed list get weight 0.0 in that regime (3.3). */
-    fun strategyWeightForRegime(strategy: StrategyId, regime: MarketRegime, dangerMode: Boolean = false): Double = when (regime) {
+    fun strategyWeightForRegime(
+        strategy: StrategyId,
+        regime: MarketRegime,
+        dangerMode: Boolean = false,
+        antiCrowdMode: Boolean = false
+    ): Double = when (regime) {
         MarketRegime.TRENDING -> when (strategy) {
             StrategyId.TREND -> 1.35
             StrategyId.MOMENTUM -> 1.25
             StrategyId.SQUEEZE -> 1.05
+            StrategyId.LIQUIDITY_SWEEP -> if (antiCrowdMode) 1.15 else 0.0
             else -> 0.0
         }
         MarketRegime.SIDEWAY -> when (strategy) {
-            StrategyId.MEAN_REVERSION -> 1.35
+            StrategyId.MEAN_REVERSION -> if (antiCrowdMode) 1.15 else 1.35
             StrategyId.VWAP_REVERSION -> 1.25
-            StrategyId.LIQUIDITY_SWEEP -> 1.15
+            StrategyId.LIQUIDITY_SWEEP -> if (antiCrowdMode) 1.30 else 1.15
             else -> 0.0
         }
         MarketRegime.HIGH_VOL -> if (dangerMode) {
@@ -98,9 +119,11 @@ object RegimeRouter {
         last: AnalyzedCandle?,
         trend: TrendCandle?,
         cfg: BotConfig,
+        symbol: String = "GLOBAL",
+        state: State = defaultState,
         memoryWeightProvider: (StrategyId) -> Double = { 1.0 }
     ): WeightedVoteOutcome {
-        val regime = detectRegime(last, trend, cfg)
+        val regime = detectRegime(last, trend, cfg, symbol = symbol, state = state)
         if (regime == MarketRegime.HIGH_VOL && !cfg.dangerMarketMode) {
             return WeightedVoteOutcome(
                 vote = null,
@@ -116,7 +139,7 @@ object RegimeRouter {
 
         for ((strat, side) in found) {
             if (side == null) continue
-            val regimeW = strategyWeightForRegime(strat.id, regime, cfg.dangerMarketMode)
+            val regimeW = strategyWeightForRegime(strat.id, regime, cfg.dangerMarketMode, cfg.antiCrowdMode)
             if (regimeW <= 0.0) continue
             val memW = memoryWeightProvider(strat.id).coerceIn(0.45, 1.45)
             val w = regimeW * memW

@@ -496,7 +496,9 @@ class TradingEngine(
 
         val found = strategies.associateWith { it.generateSignal(signalFrame, trendFrame, profile, cfg) }
         val (vote, skipReason) = if (cfg.regimeRoutingEnabled) {
-            val weighted = RegimeRouter.resolveWeightedVote(found, signalFrame.last(), trendFrame?.lastOrNull(), cfg) { stratId ->
+            val weighted = RegimeRouter.resolveWeightedVote(
+                found, signalFrame.last(), trendFrame?.lastOrNull(), cfg, symbol = symbol
+            ) { stratId ->
                 strategyWeightProvider(symbol, stratId)
             }
             if (weighted.vote != null) {
@@ -535,16 +537,8 @@ class TradingEngine(
         val plan = owner.exitPlan(signalFrame.last(), profile, cfg)?.let {
             ProfitGuards.applyRunnerPlan(it, signalFrame.last().adx, cfg)
         }
-        if (plan == null || !SizingUtils.worthTrading(plan, cfg)) {
-            val cost = SizingUtils.effectiveRoundTripCost(cfg).toDouble()
-            val maxCostR = SizingUtils.effectiveMaxCostR(cfg)
-            val reason = if (plan == null || plan.slPct <= 0.0) {
-                "thiếu ATR/kế hoạch SL"
-            } else {
-                val costR = cost / plan.slPct
-                "phí/SL quá cao (costR=${String.format(Locale.US, "%.2f", costR)} > max ${String.format(Locale.US, "%.2f", maxCostR)} | phí=${String.format(Locale.US, "%.3f%%", cost * 100)} | SL=${String.format(Locale.US, "%.2f%%", plan.slPct * 100)})"
-            }
-            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
+        if (plan == null || !SizingUtils.worthTrading(plan, cfg, owner.id)) {
+            logWorthTradingSkip(symbol, side, owner.id, plan, cfg, signalFrame, trendFrame)
             return
         }
 
@@ -561,6 +555,11 @@ class TradingEngine(
         }
         val (fundingRate, spreadPct) = telemetryProvider(symbol)
         val flow = orderflowProvider(symbol)
+        ProfitGuards.checkAntiCrowdStructureGuard(side, signalFrame, plan, cfg)?.let { reason ->
+            emitSignalAudit(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), false, reason, signalFrame, plan, fundingRate, spreadPct, flow, cfg)
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
+            return
+        }
         ProfitGuards.checkPreEntryGuards(symbol, side, fundingRate, spreadPct, flow, signalFrame, btcTrendProvider(), now, cfg, nextFundingTimeProvider(symbol))?.let { reason ->
             onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), false, reason))
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
@@ -603,7 +602,7 @@ class TradingEngine(
         val eqHist = if (state.closedTradeEquities.size >= 10) state.closedTradeEquities else equityHistoryProvider()
         val eqCurveMult = InstitutionalRisk.equityCurveMultiplier(eqHist)
         val ddTierMult = drawdownSizeMultiplier(equity)
-        val liqMult = ProfitGuards.liquidationBoost(side, owner.id, flow, cfg)
+        val liqMult = ProfitGuards.liquidationBoost(side, owner.id, flow, cfg, if (cfg.antiCrowdMode) ProfitGuards.avgBarQuoteVolume(signalFrame) else null)
         var mult = ProfitGuards.applyEvBoost(
             riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
                 .multiply(liqMult)
@@ -642,10 +641,18 @@ class TradingEngine(
 
         var sizing = SizedEntryMetrics(mult, qty, notional, risk, margin)
         val advisor = entryAdvisor
+        var aiAllowedVal: Boolean? = null
+        var aiLatencyVal: Long? = null
+        var aiReasonVal = ""
         if (cfg.aiPreEntryFilterEnabled && advisor != null) {
+            val aiStartMs = nowMs()
             val aiDecision = runCatching { advisor.invoke(symbol, side, owner.id, signalFrame, trendFrame) }.getOrNull()
+            aiLatencyVal = (nowMs() - aiStartMs).coerceAtLeast(0L)
             if (aiDecision != null) {
+                aiAllowedVal = aiDecision.allow
+                aiReasonVal = aiDecision.reasonVi
                 if (!aiDecision.allow) {
+                    emitSignalAudit(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), false, "ai_blocked", signalFrame, plan, fundingRate, spreadPct, flow, cfg, aiAllowed = false, aiLatencyMs = aiLatencyVal, aiReason = aiReasonVal)
                     onLog(LogLevel.INFO, "AI-ENTRY", "CHẶN $symbol ${side.id} [${owner.id.shortCode}] (conf=${aiDecision.confidence}%): ${aiDecision.reasonVi}", false)
                     return
                 }
@@ -654,7 +661,7 @@ class TradingEngine(
                     price = price, slPct = plan.slPct, equity = equity, currentRisk = currentRisk,
                     currentMargin = currentMargin, sameSideCount = sameSideCount, filter = filter, cfg = cfg, riskMgr = riskMgr
                 )
-                onLog(LogLevel.INFO, "AI-ENTRY", "DUYỆT $symbol ${side.id} (scale=${aiDecision.riskScale}x, qty=${DecimalMath.formatQty(sizing.qty)}, conf=${aiDecision.confidence}%): ${aiDecision.reasonVi}", false)
+                onLog(LogLevel.INFO, "AI-ENTRY", "DUYỆT $symbol ${side.id} (scale=${aiDecision.riskScale.coerceIn(0.5, 1.0)}x, qty=${DecimalMath.formatQty(sizing.qty)}, conf=${aiDecision.confidence}%): ${aiDecision.reasonVi}", false)
             }
         }
 
@@ -668,7 +675,11 @@ class TradingEngine(
             stopPrice = levels.first, targetPrice = levels.second
         )
         commit(state.copy(slots = state.slots + (key to openingSlot)))
-        onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), true, "entered", expectedPrice = price.toDouble()))
+        emitSignalAudit(
+            now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), true, "entered",
+            signalFrame, plan, fundingRate, spreadPct, flow, cfg,
+            expectedPrice = price.toDouble(), aiAllowed = aiAllowedVal, aiLatencyMs = aiLatencyVal, aiReason = aiReasonVal
+        )
         val execOutcome = EntryExecutor.execute(
             exchange, symbol, side, sizing.qty, price, filter, cid, cfg, onLog,
             strategy = owner.id, ufrWarning = ufrWarningProvider(), spreadPct = spreadPct,
@@ -699,7 +710,9 @@ class TradingEngine(
 
         val found = strategies.associateWith { it.generateSignal(signalFrame, trendFrame, profile, cfg) }
         val (vote, skipReason) = if (cfg.regimeRoutingEnabled) {
-            val weighted = RegimeRouter.resolveWeightedVote(found, signalFrame.last(), trendFrame?.lastOrNull(), cfg) { stratId ->
+            val weighted = RegimeRouter.resolveWeightedVote(
+                found, signalFrame.last(), trendFrame?.lastOrNull(), cfg, symbol = symbol
+            ) { stratId ->
                 strategyWeightProvider(symbol, stratId)
             }
             if (weighted.vote != null) {
@@ -717,8 +730,8 @@ class TradingEngine(
         val owner = vote.agreeing.first()
         val consensus = vote.consensusCount
         val now = nowMs()
-        if (cfg.sessionFilterEnabled && isWeekendUtc(now)) return
-        if (cfg.btcMacroFilterEnabled && checkBtcMacroConflict(symbol, side, btcTrendProvider()) != null) return
+        val regimeLabel = currentRegimeLabel(symbol, signalFrame, trendFrame, cfg)
+        if (checkSessionAndMacroSkip(symbol, side, owner.id, now, regimeLabel, cfg)) return
 
         val otherKey = "$symbol:${side.opposite().id}"
         val key = "$symbol:${side.id}"
@@ -729,15 +742,25 @@ class TradingEngine(
                 true
             } else key in state.slots
         }
-        if (blockedBySlot) return
+        if (blockedBySlot) {
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: đang giữ vị thế cùng cặp", false)
+            return
+        }
 
         val plan = owner.exitPlan(signalFrame.last(), profile, cfg)?.let {
             ProfitGuards.applyRunnerPlan(it, signalFrame.last().adx, cfg)
         }
-        if (plan == null || !SizingUtils.worthTrading(plan, cfg)) return
+        if (plan == null || !SizingUtils.worthTrading(plan, cfg, owner.id)) {
+            logWorthTradingSkip(symbol, side, owner.id, plan, cfg, signalFrame, trendFrame)
+            return
+        }
         val (fundingRate, spreadPct) = telemetryProvider(symbol)
         val flow = orderflowProvider(symbol)
-        val regimeLabel = currentRegimeLabel(signalFrame, trendFrame, cfg)
+        ProfitGuards.checkAntiCrowdStructureGuard(side, signalFrame, plan, cfg)?.let { reason ->
+            emitSignalAudit(now, symbol, side, owner.id, regimeLabel, false, reason, signalFrame, plan, fundingRate, spreadPct, flow, cfg)
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
+            return
+        }
         ProfitGuards.checkPreEntryGuards(symbol, side, fundingRate, spreadPct, flow, signalFrame, btcTrendProvider(), now, cfg, nextFundingTimeProvider(symbol))?.let { reason ->
             onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, reason))
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
@@ -751,11 +774,13 @@ class TradingEngine(
 
         // Phase 1: AI advisor runs OUTSIDE stateMutex (no blocking Position Guard!)
         val advisor = entryAdvisor
+        val aiStartMs = nowMs()
         val aiDecision = if (cfg.aiPreEntryFilterEnabled && advisor != null) {
             runCatching { advisor(symbol, side, owner.id, signalFrame, trendFrame) }.getOrNull()
         } else null
+        val aiLatencyVal = if (cfg.aiPreEntryFilterEnabled && advisor != null) (nowMs() - aiStartMs).coerceAtLeast(0L) else null
         if (aiDecision != null && !aiDecision.allow) {
-            onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, "ai_blocked: ${aiDecision.reasonVi}"))
+            emitSignalAudit(now, symbol, side, owner.id, regimeLabel, false, "ai_blocked", signalFrame, plan, fundingRate, spreadPct, flow, cfg, aiAllowed = false, aiLatencyMs = aiLatencyVal, aiReason = aiDecision.reasonVi)
             onLog(LogLevel.INFO, "AI-ENTRY", "CHẶN $symbol ${side.id} [${owner.id.shortCode}]: ${aiDecision.reasonVi}", false)
             return
         }
@@ -784,7 +809,7 @@ class TradingEngine(
             val eqHist = if (state.closedTradeEquities.size >= 10) state.closedTradeEquities else equityHistoryProvider()
             val eqCurveMult = InstitutionalRisk.equityCurveMultiplier(eqHist)
             val ddTierMult = drawdownSizeMultiplier(equity)
-            val liqMult = ProfitGuards.liquidationBoost(side, owner.id, flow, cfg)
+            val liqMult = ProfitGuards.liquidationBoost(side, owner.id, flow, cfg, if (cfg.antiCrowdMode) ProfitGuards.avgBarQuoteVolume(signalFrame) else null)
             val mult = ProfitGuards.applyEvBoost(
                 riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx).multiply(liqMult).multiply(ddTierMult).multiply(BigDecimal.valueOf(corrScale * eqCurveMult)),
                 strategyWeightProvider(symbol, owner.id), cfg
@@ -824,7 +849,11 @@ class TradingEngine(
                 stopPrice = levels.first, targetPrice = levels.second
             )
             commit(state.copy(slots = state.slots + (key to openingSlot)))
-            onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, true, "entered", expectedPrice = freshPrice.toDouble()))
+            emitSignalAudit(
+                now, symbol, side, owner.id, regimeLabel, true, "entered",
+                signalFrame, plan, fundingRate, spreadPct, flow, cfg,
+                expectedPrice = freshPrice.toDouble(), aiAllowed = aiDecision?.allow, aiLatencyMs = aiLatencyVal, aiReason = aiDecision?.reasonVi.orEmpty()
+            )
             Triple(cid, sizing.qty, freshPrice to filter)
         } ?: return
 
@@ -840,6 +869,106 @@ class TradingEngine(
             else if (execOutcome.shouldManage) manage()
         }
     }
+
+    private fun checkSessionAndMacroSkip(
+        symbol: String,
+        side: PositionSide,
+        strategy: StrategyId,
+        now: Long,
+        regimeLabel: String,
+        cfg: BotConfig
+    ): Boolean {
+        if (cfg.sessionFilterEnabled && isWeekendUtc(now)) {
+            onSignalAudit(SignalAuditRecord(now, symbol, side, strategy, regimeLabel, false, "weekend_session"))
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: lọc phiên cuối tuần (UTC)", false)
+            return true
+        }
+        if (cfg.btcMacroFilterEnabled) {
+            checkBtcMacroConflict(symbol, side, btcTrendProvider())?.let { btcSide ->
+                onSignalAudit(SignalAuditRecord(now, symbol, side, strategy, regimeLabel, false, "btc_macro_conflict"))
+                onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: ngược xu hướng vĩ mô BTC (${btcSide.id})", false)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun logWorthTradingSkip(
+        symbol: String,
+        side: PositionSide,
+        strategy: StrategyId,
+        plan: ExitPlan?,
+        cfg: BotConfig,
+        signalFrame: List<AnalyzedCandle>,
+        trendFrame: List<TrendCandle>?
+    ) {
+        val cost = SizingUtils.effectiveRoundTripCost(cfg, strategy).toDouble()
+        val maxCostR = SizingUtils.effectiveMaxCostR(cfg)
+        val reason = if (plan == null || plan.slPct <= 0.0) {
+            "thiếu ATR/kế hoạch SL"
+        } else {
+            val costR = cost / plan.slPct
+            "phí/SL quá cao (costR=${String.format(Locale.US, "%.2f", costR)} > max ${String.format(Locale.US, "%.2f", maxCostR)} | phí=${String.format(Locale.US, "%.3f%%", cost * 100)} | SL=${String.format(Locale.US, "%.2f%%", plan.slPct * 100)})"
+        }
+        emitSignalAudit(nowMs(), symbol, side, strategy, currentRegimeLabel(symbol, signalFrame, trendFrame, cfg), false, if (plan == null) "no_sl_plan" else "cost_r", signalFrame, plan, null, null, null, cfg)
+        onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
+    }
+
+    private fun emitSignalAudit(
+        timestampMs: Long,
+        symbol: String,
+        side: PositionSide?,
+        strategy: StrategyId?,
+        regime: String,
+        taken: Boolean,
+        reason: String,
+        signalFrame: List<AnalyzedCandle>,
+        plan: ExitPlan?,
+        fundingRate: Double?,
+        spreadPct: Double?,
+        flow: OrderflowSnapshot?,
+        cfg: BotConfig,
+        expectedPrice: Double = 0.0,
+        aiAllowed: Boolean? = null,
+        aiLatencyMs: Long? = null,
+        aiReason: String = ""
+    ) {
+        val last = signalFrame.lastOrNull()
+        val rtCost = SizingUtils.effectiveRoundTripCost(cfg, strategy).toDouble()
+        val costR = plan?.slPct?.takeIf { it > 0.0 }?.let { rtCost / it }
+        onSignalAudit(
+            SignalAuditRecord(
+                timestampMs = timestampMs,
+                symbol = symbol,
+                side = side,
+                strategy = strategy,
+                regime = regime,
+                taken = taken,
+                reason = reason,
+                expectedPrice = expectedPrice,
+                atrPct = last?.atrPct,
+                adx = last?.adx,
+                rsi = last?.rsi,
+                costR = costR,
+                slPct = plan?.slPct,
+                tpPct = plan?.tpPct,
+                fundingRate = fundingRate,
+                spreadPct = spreadPct,
+                oiChangePct = flow?.oiChangePct,
+                takerRatio = flow?.takerBuySellRatio,
+                aiAllowed = aiAllowed,
+                aiLatencyMs = aiLatencyMs,
+                aiReason = aiReason
+            )
+        )
+    }
+
+    private fun currentRegimeLabel(
+        symbol: String,
+        signalFrame: List<AnalyzedCandle>,
+        trendFrame: List<TrendCandle>?,
+        cfg: BotConfig
+    ): String = RegimeRouter.detectRegime(signalFrame.lastOrNull(), trendFrame?.lastOrNull(), cfg, symbol = symbol).name
 
     private fun currentRegimeLabel(
         signalFrame: List<AnalyzedCandle>,

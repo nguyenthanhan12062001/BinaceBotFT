@@ -189,7 +189,7 @@ class AiMemoryManager(
         val rawRule = audit.learnedRuleVi?.trim().orEmpty()
         if (rawRule.isBlank()) return
         val scopeParts = audit.learnedRuleScope?.split(":", "/")?.map { it.trim().uppercase() }.orEmpty()
-        val sym = scopeParts.getOrNull(0)?.takeIf { it.isNotBlank() && (it == "ALL" || it.endsWith("USDT")) } ?: "ALL"
+        val sym = scopeParts.getOrNull(0)?.takeIf { it.isNotBlank() && (it == "ALL" || it.endsWith("USDT") || it.endsWith("USDC")) } ?: "ALL"
         val strat = scopeParts.getOrNull(1)?.let { raw ->
             StrategyId.entries.firstOrNull { it.name.equals(raw, true) || it.shortCode.equals(raw, true) }?.name
         } ?: "ALL"

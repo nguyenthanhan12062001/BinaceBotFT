@@ -243,94 +243,210 @@ internal fun mergePostTradeAuditConfig(cur: BotConfig, audit: AiPostTradeAudit):
     entryOrderType = audit.suggestedMaker?.let { if (it) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET } ?: cur.entryOrderType
 )
 
-internal fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig = when (preset) {
-    BotScenarioPreset.CONSERVATIVE -> cur.copy(
-        activeScenarioPreset = preset,
-        dangerMarketMode = false, signalInterval = "15m", leverage = 3,
-        riskPerTrade = java.math.BigDecimal("0.0025"), maxOpenRiskPct = java.math.BigDecimal("0.015"),
-        maxPortfolioMarginPct = java.math.BigDecimal("0.20"), maxMarginFraction = java.math.BigDecimal("0.20"),
-        maxSameSidePositions = 2,
-        activeStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE, StrategyId.VWAP_REVERSION),
-        entryOrderType = EntryOrderType.LIMIT_MAKER, postOnlyMakerEnabled = true, regimeRoutingEnabled = true,
-        strictEntryFiltersEnabled = true, trendPullbackEnabled = true, requireConsensus = false,
-        btcMacroFilterEnabled = true, sessionFilterEnabled = false, timeStopBars = 14,
-        breakevenEnabled = true, partialTpEnabled = true, trailingStopEnabled = true, smartScannerEnabled = false,
-        makerTpEnabled = true, orderflowFilterEnabled = true, rsFundingGuardEnabled = true,
-        runnerModeEnabled = false, freeRollRiskEnabled = false,
-        minAtrPctBase = 0.0005, maxAtrPctBase = 0.005, maxSlPct = 0.016, maxSpreadPct = 0.0008, maxFundingRateAbs = 0.0005
-    )
-    BotScenarioPreset.ACTIVE_OVERNIGHT -> cur.copy(
-        activeScenarioPreset = preset,
-        dangerMarketMode = false, signalInterval = "15m", leverage = 3,
-        riskPerTrade = java.math.BigDecimal("0.0035"), maxOpenRiskPct = java.math.BigDecimal("0.020"),
-        maxPortfolioMarginPct = java.math.BigDecimal("0.30"), maxMarginFraction = java.math.BigDecimal("0.30"),
-        maxSameSidePositions = 2,
-        activeStrategies = setOf(
-            StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION,
-            StrategyId.SQUEEZE, StrategyId.LIQUIDITY_SWEEP, StrategyId.VWAP_REVERSION
-        ),
-        entryOrderType = EntryOrderType.LIMIT_MAKER, postOnlyMakerEnabled = true, regimeRoutingEnabled = true,
-        strictEntryFiltersEnabled = false, trendPullbackEnabled = true, requireConsensus = false,
-        btcMacroFilterEnabled = false, sessionFilterEnabled = false, timeStopBars = 14,
-        breakevenEnabled = true, partialTpEnabled = true, trailingStopEnabled = true, smartScannerEnabled = true,
-        makerTpEnabled = true, orderflowFilterEnabled = true, rsFundingGuardEnabled = true,
-        runnerModeEnabled = false, freeRollRiskEnabled = false,
-        minAtrPctBase = 0.0005, maxAtrPctBase = 0.007, maxSlPct = 0.018, maxSpreadPct = 0.0012, maxFundingRateAbs = 0.0008
-    )
-    BotScenarioPreset.GROWTH_RUNNER -> cur.copy(
-        activeScenarioPreset = preset,
-        dangerMarketMode = false, signalInterval = "15m", leverage = 3,
-        riskPerTrade = java.math.BigDecimal("0.0035"), maxOpenRiskPct = java.math.BigDecimal("0.025"),
-        maxPortfolioMarginPct = java.math.BigDecimal("0.30"), maxMarginFraction = java.math.BigDecimal("0.30"),
-        maxSameSidePositions = 3,
-        activeStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE, StrategyId.LIQUIDITY_SWEEP),
-        entryOrderType = EntryOrderType.LIMIT_MAKER, postOnlyMakerEnabled = true, regimeRoutingEnabled = true,
-        strictEntryFiltersEnabled = true, trendPullbackEnabled = true, requireConsensus = false,
-        btcMacroFilterEnabled = true, sessionFilterEnabled = false, timeStopBars = 16,
-        breakevenEnabled = true, partialTpEnabled = true, trailingStopEnabled = true, smartScannerEnabled = true,
-        makerTpEnabled = true, orderflowFilterEnabled = true, rsFundingGuardEnabled = true,
-        runnerModeEnabled = true, freeRollRiskEnabled = true,
-        minAtrPctBase = 0.0005, maxAtrPctBase = 0.008, maxSlPct = 0.018, maxSpreadPct = 0.0010, maxFundingRateAbs = 0.0006
-    )
-    BotScenarioPreset.DANGER_HUNTER -> cur.copy(
-        activeScenarioPreset = preset,
-        dangerMarketMode = true, signalInterval = "5m", leverage = 3,
-        riskPerTrade = java.math.BigDecimal("0.0030"), maxOpenRiskPct = java.math.BigDecimal("0.020"),
-        maxPortfolioMarginPct = java.math.BigDecimal("0.25"), maxMarginFraction = java.math.BigDecimal("0.25"),
-        maxSameSidePositions = 2,
-        activeStrategies = setOf(
-            StrategyId.VOLATILITY_SPIKE, StrategyId.LIQUIDITY_SWEEP,
-            StrategyId.SQUEEZE, StrategyId.MOMENTUM, StrategyId.VWAP_REVERSION
-        ),
-        entryOrderType = EntryOrderType.LIMIT_MAKER, postOnlyMakerEnabled = true, regimeRoutingEnabled = true,
-        strictEntryFiltersEnabled = false, trendPullbackEnabled = true, requireConsensus = false,
-        btcMacroFilterEnabled = false, sessionFilterEnabled = false, timeStopBars = 12,
-        breakevenEnabled = true, partialTpEnabled = true, trailingStopEnabled = true, smartScannerEnabled = true,
-        makerTpEnabled = true, orderflowFilterEnabled = true, rsFundingGuardEnabled = true,
-        runnerModeEnabled = false, freeRollRiskEnabled = false,
-        minAtrPctBase = 0.0006, maxAtrPctBase = 0.018, maxSlPct = 0.025, maxSpreadPct = 0.0018, maxFundingRateAbs = 0.0012
-    )
-    BotScenarioPreset.SCALP_HIGH_WR -> cur.copy(
-        activeScenarioPreset = preset,
-        fullAutoManageEnabled = false,
-        dangerMarketMode = false, signalInterval = "1m", leverage = 3,
-        riskPerTrade = java.math.BigDecimal("0.0045"), maxOpenRiskPct = java.math.BigDecimal("0.030"),
-        maxPortfolioMarginPct = java.math.BigDecimal("0.35"), maxMarginFraction = java.math.BigDecimal("0.20"),
-        maxDailyLossPct = java.math.BigDecimal("0.025"), maxDrawdownPct = java.math.BigDecimal("0.06"),
-        maxSameSidePositions = 3, correlationPenalty = java.math.BigDecimal("0.85"),
-        activeStrategies = setOf(
-            StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE,
-            StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP
-        ),
-        entryOrderType = EntryOrderType.LIMIT_MAKER, postOnlyMakerEnabled = true, marketFallbackOnTimeoutEnabled = true,
-        regimeRoutingEnabled = true, strictEntryFiltersEnabled = false, trendPullbackEnabled = true,
-        requireConsensus = false, btcMacroFilterEnabled = false, sessionFilterEnabled = false, timeStopBars = 15,
-        breakevenEnabled = true, breakevenR = 0.65, partialTpEnabled = true, partialTpR = 0.65,
-        trailingStopEnabled = true, smartScannerEnabled = true, makerTpEnabled = true,
-        orderflowFilterEnabled = true, rsFundingGuardEnabled = false, runnerModeEnabled = false, freeRollRiskEnabled = false,
-        slAtrOverride = 1.35, rrOverride = 1.0,
-        minAtrPctBase = 0.00025, maxAtrPctBase = 0.010, maxSlPct = 0.018, maxSpreadPct = 0.0012, maxFundingRateAbs = 0.0010
-    )
+private fun resetPresetBaseline(cur: BotConfig, preset: BotScenarioPreset): BotConfig = cur.copy(
+    activeScenarioPreset = preset,
+    fullAutoManageEnabled = false,
+    dangerMarketMode = false,
+    signalInterval = "15m",
+    leverage = 3,
+    riskPerTrade = java.math.BigDecimal("0.005"),
+    maxOpenRiskPct = java.math.BigDecimal("0.020"),
+    maxPortfolioMarginPct = java.math.BigDecimal("0.25"),
+    maxMarginFraction = java.math.BigDecimal("0.25"),
+    maxDailyLossPct = java.math.BigDecimal("0.01"),
+    maxDrawdownPct = java.math.BigDecimal("0.06"),
+    maxSameSidePositions = 2,
+    correlationPenalty = java.math.BigDecimal("0.6"),
+    entryOrderType = EntryOrderType.LIMIT_MAKER,
+    postOnlyMakerEnabled = true,
+    marketFallbackOnTimeoutEnabled = false,
+    regimeRoutingEnabled = true,
+    strictEntryFiltersEnabled = false,
+    trendPullbackEnabled = true,
+    requireConsensus = false,
+    btcMacroFilterEnabled = false,
+    sessionFilterEnabled = false,
+    timeStopBars = 14,
+    breakevenEnabled = true,
+    breakevenR = 1.25,
+    partialTpEnabled = true,
+    partialTpR = 1.0,
+    trailingStopEnabled = true,
+    smartScannerEnabled = true,
+    makerTpEnabled = true,
+    orderflowFilterEnabled = true,
+    rsFundingGuardEnabled = true,
+    runnerModeEnabled = false,
+    freeRollRiskEnabled = false,
+    slAtrOverride = null,
+    rrOverride = null,
+    maxCostROverride = null,
+    skipIfSlExceedsCap = false,
+    antiCrowdMode = false,
+    minAtrPctBase = 0.0004,
+    maxAtrPctBase = 0.007,
+    maxSlPct = 0.018,
+    maxSpreadPct = 0.0010,
+    maxFundingRateAbs = 0.0008
+)
+
+fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
+    val base = resetPresetBaseline(cur, preset)
+    return when (preset) {
+        BotScenarioPreset.CONSERVATIVE -> base.copy(
+            riskPerTrade = java.math.BigDecimal("0.0025"),
+            maxOpenRiskPct = java.math.BigDecimal("0.015"),
+            maxPortfolioMarginPct = java.math.BigDecimal("0.20"),
+            maxMarginFraction = java.math.BigDecimal("0.20"),
+            activeStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE, StrategyId.VWAP_REVERSION),
+            strictEntryFiltersEnabled = true,
+            btcMacroFilterEnabled = true,
+            smartScannerEnabled = false,
+            minAtrPctBase = 0.0005,
+            maxAtrPctBase = 0.005,
+            maxSlPct = 0.016,
+            maxSpreadPct = 0.0008,
+            maxFundingRateAbs = 0.0005
+        )
+        BotScenarioPreset.ACTIVE_OVERNIGHT -> base.copy(
+            riskPerTrade = java.math.BigDecimal("0.0035"),
+            maxPortfolioMarginPct = java.math.BigDecimal("0.30"),
+            maxMarginFraction = java.math.BigDecimal("0.30"),
+            activeStrategies = setOf(
+                StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION,
+                StrategyId.SQUEEZE, StrategyId.LIQUIDITY_SWEEP, StrategyId.VWAP_REVERSION
+            ),
+            minAtrPctBase = 0.0005,
+            maxSpreadPct = 0.0012
+        )
+        BotScenarioPreset.GROWTH_RUNNER -> base.copy(
+            riskPerTrade = java.math.BigDecimal("0.0035"),
+            maxOpenRiskPct = java.math.BigDecimal("0.025"),
+            maxPortfolioMarginPct = java.math.BigDecimal("0.30"),
+            maxMarginFraction = java.math.BigDecimal("0.30"),
+            maxSameSidePositions = 3,
+            activeStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE, StrategyId.LIQUIDITY_SWEEP),
+            strictEntryFiltersEnabled = true,
+            btcMacroFilterEnabled = true,
+            timeStopBars = 16,
+            runnerModeEnabled = true,
+            freeRollRiskEnabled = true,
+            minAtrPctBase = 0.0005,
+            maxAtrPctBase = 0.008,
+            maxFundingRateAbs = 0.0006
+        )
+        BotScenarioPreset.DANGER_HUNTER -> base.copy(
+            dangerMarketMode = true,
+            signalInterval = "5m",
+            riskPerTrade = java.math.BigDecimal("0.0030"),
+            activeStrategies = setOf(
+                StrategyId.VOLATILITY_SPIKE, StrategyId.LIQUIDITY_SWEEP,
+                StrategyId.SQUEEZE, StrategyId.MOMENTUM, StrategyId.VWAP_REVERSION
+            ),
+            timeStopBars = 12,
+            minAtrPctBase = 0.0006,
+            maxAtrPctBase = 0.018,
+            maxSlPct = 0.025,
+            maxSpreadPct = 0.0018,
+            maxFundingRateAbs = 0.0012
+        )
+        BotScenarioPreset.SCALP_HIGH_WR -> base.copy(
+            signalInterval = "1m",
+            riskPerTrade = java.math.BigDecimal("0.0045"),
+            maxOpenRiskPct = java.math.BigDecimal("0.030"),
+            maxPortfolioMarginPct = java.math.BigDecimal("0.35"),
+            maxMarginFraction = java.math.BigDecimal("0.20"),
+            maxDailyLossPct = java.math.BigDecimal("0.025"),
+            maxSameSidePositions = 3,
+            correlationPenalty = java.math.BigDecimal("0.85"),
+            activeStrategies = setOf(
+                StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE,
+                StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP
+            ),
+            marketFallbackOnTimeoutEnabled = true,
+            timeStopBars = 15,
+            breakevenR = 0.65,
+            partialTpR = 0.65,
+            rsFundingGuardEnabled = false,
+            slAtrOverride = 1.35,
+            rrOverride = 1.0,
+            minAtrPctBase = 0.00025,
+            maxAtrPctBase = 0.010,
+            maxSpreadPct = 0.0012,
+            maxFundingRateAbs = 0.0010
+        )
+        BotScenarioPreset.SMALL_CAPITAL -> base.copy(
+            signalInterval = "15m",
+            riskPerTrade = java.math.BigDecimal("0.005"),
+            maxOpenRiskPct = java.math.BigDecimal("0.01"),
+            leverage = 3,
+            maxMarginFraction = java.math.BigDecimal("0.30"),
+            maxPortfolioMarginPct = java.math.BigDecimal("0.60"),
+            maxSameSidePositions = 1,
+            maxDailyLossPct = java.math.BigDecimal("0.03"),
+            maxWeeklyLossPct = java.math.BigDecimal("0.07"),
+            maxDrawdownPct = java.math.BigDecimal("0.15"),
+            activeStrategies = setOf(StrategyId.TREND, StrategyId.LIQUIDITY_SWEEP),
+            trendPullbackEnabled = true,
+            strictEntryFiltersEnabled = true,
+            regimeRoutingEnabled = true,
+            entryOrderType = EntryOrderType.LIMIT_MAKER,
+            marketFallbackOnTimeoutEnabled = false,
+            maxCostROverride = 0.15,
+            skipIfSlExceedsCap = true,
+            slAtrOverride = null,
+            rrOverride = null,
+            breakevenR = 1.25,
+            timeStopBars = 14,
+            dangerMarketMode = false,
+            runnerModeEnabled = false,
+            freeRollRiskEnabled = false
+        )
+        BotScenarioPreset.ANTI_CROWD -> base.copy(
+            signalInterval = "30m",
+            leverage = 3,
+            riskPerTrade = java.math.BigDecimal("0.0040"),
+            maxOpenRiskPct = java.math.BigDecimal("0.015"),
+            maxPortfolioMarginPct = java.math.BigDecimal("0.25"),
+            maxMarginFraction = java.math.BigDecimal("0.25"),
+            maxSameSidePositions = 1,
+            maxDailyLossPct = java.math.BigDecimal("0.015"),
+            maxWeeklyLossPct = java.math.BigDecimal("0.04"),
+            maxDrawdownPct = java.math.BigDecimal("0.08"),
+            activeStrategies = setOf(
+                StrategyId.LIQUIDITY_SWEEP,
+                StrategyId.VWAP_REVERSION,
+                StrategyId.TREND,
+                StrategyId.MEAN_REVERSION
+            ),
+            antiCrowdMode = true,
+            strictEntryFiltersEnabled = true,
+            trendPullbackEnabled = true,
+            btcMacroFilterEnabled = true,
+            regimeRoutingEnabled = true,
+            entryOrderType = EntryOrderType.LIMIT_MAKER,
+            postOnlyMakerEnabled = true,
+            marketFallbackOnTimeoutEnabled = false,
+            makerTpEnabled = true,
+            orderflowFilterEnabled = true,
+            rsFundingGuardEnabled = true,
+            maxCostROverride = 0.15,
+            skipIfSlExceedsCap = true,
+            breakevenEnabled = true,
+            breakevenR = 1.15,
+            partialTpEnabled = true,
+            partialTpR = 1.40,
+            runnerModeEnabled = false,
+            freeRollRiskEnabled = false,
+            timeStopBars = 12,
+            minAtrPctBase = 0.0005,
+            maxAtrPctBase = 0.0075,
+            maxSlPct = 0.028,
+            maxSpreadPct = 0.0008,
+            maxFundingRateAbs = 0.0005,
+            dangerMarketMode = false
+        )
+    }
 }
 
 

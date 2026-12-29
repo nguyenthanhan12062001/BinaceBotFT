@@ -53,6 +53,17 @@ object BacktestEngine {
         var barsHeld: Int = 0
     )
 
+    private data class PendingLimitOrder(
+        val side: PositionSide,
+        val limitPrice: Double,
+        val slPct: Double,
+        val tpPct: Double,
+        val riskFraction: Double,
+        val notionalUsdt: Double,
+        val placedAtIdx: Int,
+        val expiresAtIdx: Int
+    )
+
     suspend fun run(
         config: BacktestConfig,
         candlesBySymbol: Map<String, List<Candle>>,
@@ -225,7 +236,9 @@ object BacktestEngine {
         var equity = config.startBalance
         var peak = equity
         var dayStartEquity = equity
+        val regimeState = RegimeRouter.State()
         val openPositions = mutableMapOf<String, SimTrade>()
+        val pendingLimits = mutableMapOf<String, PendingLimitOrder>()
         val allPnls = mutableListOf<Pair<Int, Double>>()
         val equityCurve = ArrayList<EquityPoint>(n / 2 + 4)
         val buyAndHoldCurve = ArrayList<EquityPoint>(n / 2 + 4)
@@ -250,6 +263,36 @@ object BacktestEngine {
                 currentDay = day
                 dayStartEquity = equity
                 tradesToday = 0
+            }
+
+            // 0. Process pending post-only maker limit orders: fill strictly if price trades THROUGH limit
+            for (sym in pendingLimits.keys.toList()) {
+                val pending = pendingLimits[sym] ?: continue
+                if (i > pending.expiresAtIdx || sym in openPositions) {
+                    pendingLimits.remove(sym)
+                    continue
+                }
+                val series = signalSeriesBySym[sym] ?: continue
+                val symIdx = signalIndexBySymTime[sym]?.get(barTime) ?: continue
+                val bar = series[symIdx].candle
+                val filled = if (pending.side == PositionSide.LONG) bar.low < pending.limitPrice else bar.high > pending.limitPrice
+                if (filled) {
+                    val dir = if (pending.side == PositionSide.LONG) 1.0 else -1.0
+                    val stop = pending.limitPrice * (1.0 - pending.slPct * dir)
+                    val target = if (config.exitMode == BacktestExitMode.TRAILING_ONLY) {
+                        pending.limitPrice * (1.0 + pending.slPct * 10.0 * dir)
+                    } else {
+                        pending.limitPrice * (1.0 + pending.tpPct * dir)
+                    }
+                    openPositions[sym] = SimTrade(
+                        side = pending.side, entry = pending.limitPrice, stop = stop, target = target,
+                        slPct = pending.slPct, riskFraction = pending.riskFraction, notionalUsdt = pending.notionalUsdt,
+                        breakevenMoved = false, partialTaken = false, sizeFraction = 1.0,
+                        anchorPrice = pending.limitPrice, openTimeMs = bar.closeTimeMs, openBarMs = barTime
+                    )
+                    tradesToday++
+                    pendingLimits.remove(sym)
+                }
             }
 
             // 1. Check exits on all open positions using timestamp-aligned bars (2.4)
@@ -330,7 +373,7 @@ object BacktestEngine {
                     val atr = ac.atrPct
                     if (atr != null && atr > 0.0) {
                         val mult = if (config.botConfig.runnerModeEnabled && (ac.adx ?: 0.0) >= 28.0) config.botConfig.trailingAtrMult * 1.25 else config.botConfig.trailingAtrMult
-                        val trailDist = (atr * mult).coerceIn(config.botConfig.minSlPct, config.botConfig.maxSlPct)
+                        val trailDist = (atr * mult).coerceIn(config.botConfig.minSlPct, SizingUtils.effectiveMaxSlPct(config.botConfig))
                         val cand = t.anchorPrice * (1.0 - trailDist * dir)
                         t.stop = if (t.side == PositionSide.LONG) max(t.stop, cand) else min(t.stop, cand)
                     }
@@ -343,7 +386,7 @@ object BacktestEngine {
             val canEnter = i >= cooldownUntilIdx && tradesToday < maxDailyTrades && !dailyLossHit && !ddHit
             if (canEnter) {
                 for (sym in activeSymbols) {
-                    if (sym in openPositions) continue
+                    if (sym in openPositions || sym in pendingLimits) continue
                     val sigList = signalSeriesBySym[sym] ?: continue
                     val symIdx = signalIndexBySymTime[sym]?.get(barTime) ?: continue
                     if (symIdx < 30) continue
@@ -355,7 +398,10 @@ object BacktestEngine {
                         it.generateSignal(slice, trendSlice, profile, config.botConfig)
                     }
                     val vote = if (useRegime) {
-                        RegimeRouter.resolveWeightedVote(found, slice.last(), trendSlice?.lastOrNull(), config.botConfig).vote
+                        RegimeRouter.resolveWeightedVote(
+                            found, slice.last(), trendSlice?.lastOrNull(), config.botConfig,
+                            symbol = sym, state = regimeState
+                        ).vote
                     } else {
                         resolveStrategyVote(found, config.botConfig.requireConsensus, activeStrats.size).first
                     }
@@ -408,7 +454,24 @@ object BacktestEngine {
                         owner.exitPlan(slice.last(), profile, config.botConfig)
                     } ?: continue
                     val plan = ProfitGuards.applyRunnerPlan(basePlan, slice.last().adx, config.botConfig)
-                    if (useCostR && !SizingUtils.worthTrading(plan, config.botConfig)) {
+                    if (useCostR && !SizingUtils.worthTrading(plan, config.botConfig, owner.id)) {
+                        skippedCount++
+                        continue
+                    }
+                    if (config.botConfig.antiCrowdMode) {
+                        if (ProfitGuards.checkAntiCrowdStructureGuard(side, slice, plan, config.botConfig) != null) {
+                            skippedCount++
+                            continue
+                        }
+                        val btcTrendList = trendSeriesBySym["BTCUSDT"]?.filter {
+                            it.candle.closeTimeMs <= sigList[symIdx].candle.closeTimeMs
+                        }?.takeLast(10)
+                        if (ProfitGuards.checkRelativeStrengthGuard(sym, side, slice, btcTrendList, config.botConfig) != null) {
+                            skippedCount++
+                            continue
+                        }
+                    }
+                    if (InstitutionalRisk.checkLiquidationBuffer(plan.slPct, config.botConfig.leverage, config.botConfig.minLiquidationBufferRatio) != null) {
                         skippedCount++
                         continue
                     }
@@ -428,20 +491,35 @@ object BacktestEngine {
                     }
 
                     val entryPx = slice.last().candle.close
-                    val dir = if (side == PositionSide.LONG) 1.0 else -1.0
-                    val stop = entryPx * (1.0 - plan.slPct * dir)
-                    val target = if (config.exitMode == BacktestExitMode.TRAILING_ONLY) {
-                        entryPx * (1.0 + plan.slPct * 10.0 * dir)
+                    val useMakerPending = config.useMakerFee && config.botConfig.entryOrderType == EntryOrderType.LIMIT_MAKER
+                    if (useMakerPending) {
+                        pendingLimits[sym] = PendingLimitOrder(
+                            side = side,
+                            limitPrice = entryPx,
+                            slPct = plan.slPct,
+                            tpPct = plan.tpPct,
+                            riskFraction = unitRisk,
+                            notionalUsdt = notional,
+                            placedAtIdx = i,
+                            expiresAtIdx = i + 2
+                        )
                     } else {
-                        entryPx * (1.0 + plan.tpPct * dir)
+                        val dir = if (side == PositionSide.LONG) 1.0 else -1.0
+                        val slipPx = entryPx * (1.0 + config.botConfig.slippageRate.toDouble() * dir)
+                        val stop = slipPx * (1.0 - plan.slPct * dir)
+                        val target = if (config.exitMode == BacktestExitMode.TRAILING_ONLY) {
+                            slipPx * (1.0 + plan.slPct * 10.0 * dir)
+                        } else {
+                            slipPx * (1.0 + plan.tpPct * dir)
+                        }
+                        openPositions[sym] = SimTrade(
+                            side = side, entry = slipPx, stop = stop, target = target, slPct = plan.slPct,
+                            riskFraction = unitRisk, notionalUsdt = notional, breakevenMoved = false, partialTaken = false,
+                            sizeFraction = 1.0, anchorPrice = slipPx, openTimeMs = slice.last().candle.closeTimeMs,
+                            openBarMs = barTime
+                        )
+                        tradesToday++
                     }
-                    openPositions[sym] = SimTrade(
-                        side = side, entry = entryPx, stop = stop, target = target, slPct = plan.slPct,
-                        riskFraction = unitRisk, notionalUsdt = notional, breakevenMoved = false, partialTaken = false,
-                        sizeFraction = 1.0, anchorPrice = entryPx, openTimeMs = slice.last().candle.closeTimeMs,
-                        openBarMs = barTime
-                    )
-                    tradesToday++
                 }
             }
 

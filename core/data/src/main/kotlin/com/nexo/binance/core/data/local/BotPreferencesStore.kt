@@ -74,6 +74,7 @@ class BotPreferencesStore(private val context: Context) {
             biometricLockEnabled = prefs[KEY_BIOMETRIC] ?: false,
             aiAutoNewsGateEnabled = prefs[KEY_AI_AUTO_NEWS_GATE] ?: false,
             aiPreEntryFilterEnabled = prefs[KEY_AI_PRE_ENTRY] ?: false,
+            aiFailOpenOnError = prefs[KEY_AI_FAIL_OPEN] ?: true,
             aiPositionWatcherEnabled = prefs[KEY_AI_POSITION_WATCHER] ?: false,
             aiAutoTunerEnabled = prefs[KEY_AI_AUTO_TUNER] ?: false,
             aiPostTradeCoachEnabled = prefs[KEY_AI_POST_TRADE_COACH] ?: false,
@@ -87,6 +88,9 @@ class BotPreferencesStore(private val context: Context) {
             maxFundingRateAbs = prefs[KEY_MAX_FUNDING_ABS]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0008,
             slAtrOverride = prefs[KEY_SL_ATR_OVERRIDE]?.toDoubleOrNull()?.takeIf { it > 0.0 },
             rrOverride = prefs[KEY_RR_OVERRIDE]?.toDoubleOrNull()?.takeIf { it > 0.0 },
+            maxCostROverride = prefs[KEY_MAX_COST_R_OVERRIDE]?.toDoubleOrNull()?.takeIf { it in 0.05..0.80 },
+            skipIfSlExceedsCap = prefs[KEY_SKIP_IF_SL_EXCEEDS_CAP] ?: false,
+            antiCrowdMode = prefs[KEY_ANTI_CROWD_MODE] ?: false,
             regimeRoutingEnabled = prefs[KEY_REGIME_ROUTING] ?: true,
             postOnlyMakerEnabled = prefs[KEY_POST_ONLY_MAKER] ?: true,
             marketFallbackOnTimeoutEnabled = prefs[KEY_MARKET_FALLBACK_TIMEOUT] ?: false,
@@ -243,6 +247,9 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_MAX_FUNDING_ABS] = config.maxFundingRateAbs.toString()
             p[KEY_SL_ATR_OVERRIDE] = config.slAtrOverride?.toString().orEmpty()
             p[KEY_RR_OVERRIDE] = config.rrOverride?.toString().orEmpty()
+            p[KEY_MAX_COST_R_OVERRIDE] = config.maxCostROverride?.toString().orEmpty()
+            p[KEY_SKIP_IF_SL_EXCEEDS_CAP] = config.skipIfSlExceedsCap
+            p[KEY_ANTI_CROWD_MODE] = config.antiCrowdMode
             p[KEY_MAX_SAME_SIDE] = config.maxSameSidePositions
             p[KEY_CORR_PENALTY] = config.correlationPenalty.toPlainString()
             p[KEY_MAX_MARGIN_FRACTION] = config.maxMarginFraction.toPlainString()
@@ -269,9 +276,17 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_MACRO_BLACKOUT] = config.macroBlackoutWindowsUtc
             p[KEY_MAX_BETA_RISK] = config.maxPortfolioBetaRiskPct.toPlainString()
             p[KEY_MIN_LIQ_BUFFER] = config.minLiquidationBufferRatio.toString()
+            p[KEY_AI_FAIL_OPEN] = config.aiFailOpenOnError
             p[KEY_BASIC_SETTINGS_MODE] = config.basicSettingsMode
             p[KEY_SCENARIO_PRESET] = config.activeScenarioPreset?.id.orEmpty()
         }
+    }
+
+    suspend fun loadScorecardJson(): String =
+        context.botPrefsDataStore.data.first()[KEY_AI_SCORECARD_JSON].orEmpty()
+
+    suspend fun saveScorecardJson(json: String) {
+        context.botPrefsDataStore.edit { it[KEY_AI_SCORECARD_JSON] = json }
     }
 
     companion object {
@@ -318,6 +333,9 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_MAX_FUNDING_ABS = stringPreferencesKey("max_funding_abs")
         private val KEY_SL_ATR_OVERRIDE = stringPreferencesKey("sl_atr_override")
         private val KEY_RR_OVERRIDE = stringPreferencesKey("rr_override")
+        private val KEY_MAX_COST_R_OVERRIDE = stringPreferencesKey("max_cost_r_override")
+        private val KEY_SKIP_IF_SL_EXCEEDS_CAP = booleanPreferencesKey("skip_if_sl_exceeds_cap")
+        private val KEY_ANTI_CROWD_MODE = booleanPreferencesKey("anti_crowd_mode")
         private val KEY_MAX_SAME_SIDE = intPreferencesKey("max_same_side_positions")
         private val KEY_CORR_PENALTY = stringPreferencesKey("correlation_penalty")
         private val KEY_MAX_MARGIN_FRACTION = stringPreferencesKey("max_margin_fraction")
@@ -363,5 +381,7 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_MIN_LIQ_BUFFER = stringPreferencesKey("min_liq_buffer_ratio")
         private val KEY_BASIC_SETTINGS_MODE = booleanPreferencesKey("basic_settings_mode")
         private val KEY_SCENARIO_PRESET = stringPreferencesKey("active_scenario_preset")
+        private val KEY_AI_FAIL_OPEN = booleanPreferencesKey("ai_fail_open_on_error")
+        private val KEY_AI_SCORECARD_JSON = stringPreferencesKey("ai_scorecard_json")
     }
 }

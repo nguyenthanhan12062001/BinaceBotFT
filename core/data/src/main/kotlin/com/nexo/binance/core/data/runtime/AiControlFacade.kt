@@ -82,12 +82,22 @@ class AiControlFacade(
     )
 
     init {
+        scorecard.setPersistenceCallback { json ->
+            scope.launch { prefs.saveScorecardJson(json) }
+        }
+        scope.launch {
+            scorecard.importJson(prefs.loadScorecardJson())
+        }
         scope.launch {
             prefs.aiOverlayPrefsFlow.collect { next ->
                 val prev = _overlayPrefs.value
                 _overlayPrefs.value = next
                 if (next.webhookEnabled && (!prev.webhookEnabled || prev.webhookPort != next.webhookPort)) {
-                    webhookServer.start(next.webhookPort, vault.webhookToken)
+                    if (vault.webhookToken.isBlank()) {
+                        onLog(LogLevel.WARN, "HOOK", "Không thể bật webhook khi chưa đặt token bảo mật", false)
+                    } else {
+                        webhookServer.start(next.webhookPort) { vault.webhookToken }
+                    }
                 } else if (!next.webhookEnabled && prev.webhookEnabled) {
                     webhookServer.stop()
                 }
@@ -124,7 +134,15 @@ class AiControlFacade(
 
     fun setFallbackApiKey(key: String) { vault.fallbackApiKey = key.trim() }
     fun hasFallbackApiKey(): Boolean = vault.hasSecret(SecureCredentialVault.KEY_FALLBACK_AI_API)
-    fun setWebhookToken(token: String) { vault.webhookToken = token.trim() }
+    fun setWebhookToken(token: String) {
+        val clean = token.trim()
+        vault.webhookToken = clean
+        val cur = _overlayPrefs.value
+        if (cur.webhookEnabled) {
+            if (clean.isBlank()) webhookServer.stop()
+            else webhookServer.start(cur.webhookPort) { vault.webhookToken }
+        }
+    }
 
     fun testWebhookPayload(rawJson: String): Result<WebhookSignal> =
         TradingViewWebhookParser.parseAndValidate(rawJson, vault.webhookToken).onSuccess { sig ->
