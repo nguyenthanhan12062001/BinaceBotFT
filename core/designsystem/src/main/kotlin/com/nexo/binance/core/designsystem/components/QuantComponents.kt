@@ -287,3 +287,113 @@ fun ConfirmActionDialog(
         }
     }
 }
+
+/**
+ * Visualizes an open position's live price along the [SL -> Entry -> TP] range (8.4),
+ * with trailing stop indicator and live R multiple readout.
+ */
+@Composable
+fun PositionRangeBar(
+    sideLabel: String,
+    entryPrice: Double,
+    currentPrice: Double,
+    stopPrice: Double?,
+    targetPrice: Double?,
+    isBreakeven: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (entryPrice <= 0.0) return
+    val isLong = sideLabel.equals("LONG", ignoreCase = true)
+    val riskDist = if (stopPrice != null && stopPrice > 0.0) {
+        kotlin.math.abs(entryPrice - stopPrice).takeIf { it > 0.0 }
+    } else null
+    val rNow = if (riskDist != null) {
+        val diff = if (isLong) currentPrice - entryPrice else entryPrice - currentPrice
+        diff / riskDist
+    } else null
+
+    val loPrice = listOfNotNull(stopPrice, entryPrice, targetPrice, currentPrice).minOrNull() ?: entryPrice
+    val hiPrice = listOfNotNull(stopPrice, entryPrice, targetPrice, currentPrice).maxOrNull() ?: entryPrice
+    val span = (hiPrice - loPrice).coerceAtLeast(entryPrice * 0.0005)
+    fun frac(p: Double): Float = ((p - loPrice) / span).toFloat().coerceIn(0f, 1f)
+
+    val rColor = when {
+        rNow == null -> BotColors.TextSecondary
+        rNow >= 0.0 -> BotColors.Profit
+        else -> BotColors.Loss
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                text = if (isBreakeven) "BE" else "SL",
+                fontSize = 11.sp,
+                fontFamily = MonoFontFamily,
+                color = if (isBreakeven) BotColors.Warning else BotColors.Loss
+            )
+            Text(
+                text = rNow?.let { String.format(java.util.Locale.US, "%+.2fR", it) } ?: "—",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = MonoFontFamily,
+                color = rColor
+            )
+            Text(
+                text = "TP",
+                fontSize = 11.sp,
+                fontFamily = MonoFontFamily,
+                color = BotColors.Profit
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(10.dp)
+                .clip(RoundedCornerShape(50))
+                .background(BotColors.Border)
+        ) {
+            val w = maxWidth
+            val entryF = frac(entryPrice)
+            val curF = frac(currentPrice)
+            val slF = stopPrice?.let { frac(it) }
+            val startF = minOf(entryF, curF)
+            val endF = maxOf(entryF, curF)
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier
+                    .padding(start = w * startF)
+                    .width((w * (endF - startF)).coerceAtLeast(3.dp))
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(rColor.copy(alpha = 0.75f))
+            )
+            // Entry marker
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier
+                    .padding(start = (w * entryF - 1.dp).coerceAtLeast(0.dp))
+                    .width(2.dp)
+                    .height(10.dp)
+                    .background(BotColors.TextPrimary)
+            )
+            // Stop / trailing marker
+            if (slF != null) {
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .padding(start = (w * slF - 1.dp).coerceAtLeast(0.dp))
+                        .width(2.dp)
+                        .height(10.dp)
+                        .background(if (isBreakeven) BotColors.Warning else BotColors.Loss)
+                )
+            }
+            // Current price dot
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier
+                    .padding(start = (w * curF - 4.dp).coerceIn(0.dp, (w - 8.dp).coerceAtLeast(0.dp)))
+                    .size(8.dp)
+                    .align(Alignment.CenterStart)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White)
+            )
+        }
+    }
+}

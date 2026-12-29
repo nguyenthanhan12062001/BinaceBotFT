@@ -39,6 +39,7 @@ class BotForegroundService : Service() {
     private lateinit var runtime: BotRuntimeManager
     private var connectivityManager: ConnectivityManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var preTimeoutWarned = false
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             runtime.onNetworkAvailable()
@@ -137,10 +138,19 @@ class BotForegroundService : Service() {
         if (observerJob?.isActive == true) return
         observerJob = scope.launch {
             runtime.snapshot.collect { snap ->
-                updateNotification()
-                if (!snap.isServiceRunning && snap.status.name == "STOPPED") {
-                    // Keep idle notification only while service is being started; loop stopped explicitly via ACTION_STOP.
+                if (snap.isServiceRunning && snap.serviceStartedAtMs > 0L && !preTimeoutWarned) {
+                    val elapsed = System.currentTimeMillis() - snap.serviceStartedAtMs
+                    if (elapsed >= PRE_TIMEOUT_WARN_MS) {
+                        preTimeoutWarned = true
+                        runtime.logEvent(
+                            LogLevel.WARN,
+                            "SYS",
+                            "Bot đã chạy nền gần 5h45m (sắp chạm giới hạn 6h dataSync của Android). Vui lòng mở app kiểm tra hoặc khởi động lại khi cần.",
+                            isTradeEvent = true
+                        )
+                    }
                 }
+                updateNotification()
             }
         }
     }
@@ -218,6 +228,7 @@ class BotForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "botft_runtime_channel"
         private const val NOTIFICATION_ID = 7102
+        private const val PRE_TIMEOUT_WARN_MS = 5L * 3_600_000L + 45L * 60_000L
         const val ACTION_START = "com.nexo.binance.action.START_BOT"
         const val ACTION_STOP = "com.nexo.binance.action.STOP_BOT"
         const val ACTION_TOGGLE_PAUSE = "com.nexo.binance.action.TOGGLE_PAUSE"

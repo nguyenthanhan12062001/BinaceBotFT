@@ -76,6 +76,16 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
             }
         }
 
+        // Fast Runner vs Unified TradingEngine toggle
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SegPill(s.fastRunnerLabel, !st.useUnifiedEngine, Modifier.weight(1f).testTag("backtest_fast_runner")) {
+                viewModel.onEvent(BacktestUiEvent.SetUseUnifiedEngine(false))
+            }
+            SegPill(s.unifiedEngineLabel, st.useUnifiedEngine, Modifier.weight(1f).testTag("backtest_unified_engine")) {
+                viewModel.onEvent(BacktestUiEvent.SetUseUnifiedEngine(true))
+            }
+        }
+
         // Days selector
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(7, 14, 30, 90).forEach { d ->
@@ -171,6 +181,30 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
             }
         }
 
+        if (st.slippageSampleCount > 0 || st.makerFillRatePct != null) {
+            QuantCard(containerColor = BotColors.SurfaceTerminal) {
+                Text(s.executionFeedbackTitle, style = MaterialTheme.typography.titleSmall, color = BotColors.Accent, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                val fillTxt = st.makerFillRatePct?.let { String.format(Locale.US, " • Maker %.0f%%", it) }.orEmpty()
+                Text(
+                    "n=${st.slippageSampleCount} • p50 ${String.format(Locale.US, "%.3f%%", st.slippageP50Pct)} • p75 ${String.format(Locale.US, "%.3f%%", st.slippageP75Pct)} • p90 ${String.format(Locale.US, "%.3f%%", st.slippageP90Pct)}$fillTxt",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.sp,
+                    color = BotColors.TextSecondary
+                )
+                if (st.recommendedSlippageRate != null) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.onEvent(BacktestUiEvent.ApplyCalibratedSlippage) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("backtest_apply_slippage_btn"),
+                        border = BorderStroke(1.dp, BotColors.Accent)
+                    ) {
+                        Text(s.applySlippageBtn, fontSize = 12.sp, color = BotColors.Accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
         BacktestAiAdviceCard(s = s, st = st)
 
         st.result?.let { res ->
@@ -257,6 +291,18 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                     "Quant: Sharpe ${String.format(Locale.US, "%.2f", q.sharpeRatio)} • Sortino ${String.format(Locale.US, "%.2f", q.sortinoRatio)} • Calmar ${String.format(Locale.US, "%.2f", q.calmarRatio)} | MC(500x) Med ${DecimalMath.formatPct(q.monteCarloMedianRetPct, true)} • P95 DD -${DecimalMath.formatPct(q.monteCarloP95DdPct)} • Ruin ${String.format(Locale.US, "%.1f%%", q.monteCarloRuinProbPct)}",
                     fontFamily = MonoFontFamily, fontSize = 10.sp, color = BotColors.TextSecondary
                 )
+            }
+            if (st.skipReasonBreakdown.isNotEmpty()) {
+                QuantCard(containerColor = BotColors.SurfaceTerminal) {
+                    Text(s.skipReasonsTitle, style = MaterialTheme.typography.titleSmall, color = BotColors.Warning, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    st.skipReasonBreakdown.forEach { (reason, count) ->
+                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(reason, fontSize = 11.sp, color = BotColors.TextPrimary, modifier = Modifier.weight(1f))
+                            Text("${count}x", fontFamily = MonoFontFamily, fontSize = 11.sp, color = BotColors.Warning)
+                        }
+                    }
+                }
             }
             if (res.walkForwardWindows.isNotEmpty()) {
                 QuantCard(containerColor = BotColors.SurfaceTerminal) {

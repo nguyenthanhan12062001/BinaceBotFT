@@ -209,6 +209,7 @@ class SettingsViewModel(
         BotToggle.SMART_SCANNER -> cur.copy(smartScannerEnabled = on)
         BotToggle.PAPER_WICK_SIM -> cur.copy(paperWickSimulation = on)
         BotToggle.USE_DEMO_TESTNET -> cur.copy(useDemoTestnetEndpoint = on)
+        BotToggle.BASIC_SETTINGS_MODE -> cur.copy(basicSettingsMode = on)
         BotToggle.DANGER_MARKET -> if (on) {
             cur.copy(
                 dangerMarketMode = true,

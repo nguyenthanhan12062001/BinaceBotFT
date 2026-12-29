@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -36,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,7 +68,8 @@ fun DashboardScreen(
     onOpenPositions: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenChart: (String) -> Unit
+    onOpenChart: (String) -> Unit,
+    onOpenAiCenter: (() -> Unit)? = null
 ) {
     val s = LocalBotStrings.current
     val st by viewModel.state.collectAsStateWithLifecycle()
@@ -160,6 +163,14 @@ fun DashboardScreen(
                     )
                 }
                 Row {
+                    if (onOpenAiCenter != null) {
+                        IconButton(
+                            onClick = onOpenAiCenter,
+                            modifier = Modifier.testTag("dashboard_ai_center_button")
+                        ) {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = "AI Control Center", tint = BotColors.Accent)
+                        }
+                    }
                     IconButton(onClick = { viewModel.onEvent(DashboardUiEvent.RefreshMarket) }) {
                         Icon(Icons.Filled.Refresh, contentDescription = s.refresh, tint = BotColors.TextSecondary)
                     }

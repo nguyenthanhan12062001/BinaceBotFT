@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,7 +49,8 @@ import com.nexo.binance.feature.settings.api.SettingsUiState
 internal fun SettingsApiSafetyTab(
     s: BotStrings,
     st: SettingsUiState,
-    onEvent: (SettingsUiEvent) -> Unit
+    onEvent: (SettingsUiEvent) -> Unit,
+    onOpenPermissions: (() -> Unit)? = null
 ) {
     var apiKeyDraft by remember(st.apiKey) { mutableStateOf(st.apiKey) }
     var apiSecretDraft by remember(st.apiSecret) { mutableStateOf(st.apiSecret) }
@@ -140,6 +142,17 @@ internal fun SettingsApiSafetyTab(
             Spacer(Modifier.height(8.dp))
             SettingsOutlinePillAction(s.resetPaperAccount, Icons.Filled.AccountBalanceWallet, BotColors.Accent, Modifier.fillMaxWidth(), enabled = st.config.mode == BotMode.PAPER) {
                 onEvent(SettingsUiEvent.RequestResetPaper)
+            }
+            if (onOpenPermissions != null) {
+                Spacer(Modifier.height(8.dp))
+                SettingsOutlinePillAction(
+                    label = s.navPermissions,
+                    icon = Icons.Filled.Security,
+                    color = BotColors.Profit,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "settings_permissions_btn",
+                    onClick = onOpenPermissions
+                )
             }
         }
     }

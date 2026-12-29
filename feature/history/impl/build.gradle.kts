@@ -10,6 +10,7 @@ dependencies {
   api(project(":feature:history:api"))
   implementation(project(":core:designsystem"))
   implementation(project(":core:data"))
+  implementation(project(":core:engine"))
   implementation(libs.androidx.lifecycle.viewmodel.compose)
   implementation(libs.androidx.lifecycle.runtime.compose)
 }

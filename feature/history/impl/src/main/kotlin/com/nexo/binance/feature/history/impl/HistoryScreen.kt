@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -131,6 +132,7 @@ class HistoryViewModel(
             }
             is HistoryUiEvent.DeleteMemory -> viewModelScope.launch { runtime.deleteAiMemory(event.id) }
             HistoryUiEvent.ClearMemories -> viewModelScope.launch { runtime.clearAiMemories() }
+            is HistoryUiEvent.DisableStrategy -> viewModelScope.launch { runtime.disableStrategy(event.strategy) }
         }
     }
 }
@@ -138,7 +140,9 @@ class HistoryViewModel(
 @Composable
 fun HistoryScreen(
     viewModel: HistoryViewModel,
-    onExportText: (String, String) -> Unit
+    onExportText: (String, String) -> Unit,
+    onOpenBacktest: (() -> Unit)? = null,
+    onOpenLogs: (() -> Unit)? = null
 ) {
     val s = LocalBotStrings.current
     val st = viewModel.state.collectAsStateWithLifecycle().value
@@ -147,6 +151,10 @@ fun HistoryScreen(
         viewModel.effects.collect { eff ->
             if (eff is HistoryEffect.ShareCsv) onExportText(eff.filename, eff.content)
         }
+    }
+
+    val screened = remember(st.trades) {
+        com.nexo.binance.core.engine.PerformanceScreener.screenTrades(st.trades)
     }
 
     LazyColumn(
@@ -166,7 +174,30 @@ fun HistoryScreen(
                 ) {
                     Icon(Icons.Filled.Download, null, tint = BotColors.Accent, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(s.exportCsv, fontSize = 11.sp, color = BotColors.Accent)
+                    Text(s.exportCsv, fontSize = 12.sp, color = BotColors.Accent)
+                }
+            }
+            if (onOpenBacktest != null || onOpenLogs != null) {
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onOpenBacktest != null) {
+                        OutlinedButton(
+                            onClick = onOpenBacktest,
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, BotColors.BorderStrong)
+                        ) {
+                            Text(s.navBacktest, fontSize = 12.sp, color = BotColors.TextPrimary, maxLines = 1)
+                        }
+                    }
+                    if (onOpenLogs != null) {
+                        OutlinedButton(
+                            onClick = onOpenLogs,
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, BotColors.BorderStrong)
+                        ) {
+                            Text(s.navLogs, fontSize = 12.sp, color = BotColors.TextPrimary, maxLines = 1)
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -295,6 +326,57 @@ fun HistoryScreen(
                                 color = BotColors.TextMuted,
                                 modifier = Modifier.padding(start = 82.dp, top = 2.dp)
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Strategy x Symbol x Interval x Regime screening report with 95% CI (3.4 & 3.7)
+        if (screened.isNotEmpty()) {
+            item {
+                QuantCard {
+                    Text(
+                        s.screeningTitle,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    screened.take(8).forEach { row ->
+                        val badgeColor = when (row.recommendation) {
+                            "GIỮ" -> BotColors.Profit
+                            "TẮT" -> BotColors.Loss
+                            "THEO DÕI" -> BotColors.Warning
+                            else -> BotColors.TextSecondary
+                        }
+                        val matchedStrat = if (row.recommendation == "TẮT") {
+                            val code = row.key.substringBefore(" • ").trim()
+                            StrategyId.entries.firstOrNull { it.shortCode.equals(code, ignoreCase = true) }
+                        } else null
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(row.key, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = BotColors.TextPrimary)
+                                Text(
+                                    "${row.trades}t • WR ${DecimalMath.formatPct(row.winRatePct)} • PF ${String.format(java.util.Locale.US, "%.2f", row.profitFactor)} • R ${String.format(java.util.Locale.US, "%+.2f [%.2f..%.2f]", row.avgR, row.ci95LowR, row.ci95HighR)}",
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = BotColors.TextSecondary
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                StatusPill(row.recommendation, badgeColor)
+                                if (matchedStrat != null) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.onEvent(HistoryUiEvent.DisableStrategy(matchedStrat)) },
+                                        border = BorderStroke(1.dp, BotColors.Loss)
+                                    ) {
+                                        Text(s.disableStrategyBtn, fontSize = 11.sp, color = BotColors.Loss)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

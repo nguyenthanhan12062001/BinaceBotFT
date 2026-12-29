@@ -38,7 +38,7 @@ Nguồn: `dexuatbot__2__c2acd44e.md` (lập ngày 29/12/2026, bao gồm cả đ�
   - Trong `TradingEngine.manage()` và `manageSlot()`: lỗi mạng tạm thời (`exchange.positions()` hoặc quản lý slot) → thử lại với counter; chỉ `halt()` khi lỗi lặp lại 3 lần liên tiếp hoặc vị thế xác nhận **không có SL**.
   - Gửi cảnh báo Telegram ngay khi halt (`RoadmapSafetyTest.p0_5_transientReconcileErrorsOnlyHaltOnThirdConsecutiveFailure`).
 
-- [ ] **P0-6. Ngoài phạm vi** (Android 6h FGS — đã có hướng xử lý riêng; đã bổ sung heartbeat & cảnh báo halt).
+- [x] **P0-6. Cảnh báo trước giới hạn FGS 6 giờ của Android** *(đã bổ sung cảnh báo critical lúc 5h45m `PRE_TIMEOUT_WARN_MS`, heartbeat định kỳ, và action `Pause`/`Resume`/`Stop` trong thông báo).*
 
 - [x] **P0-7. Không trộn nến khi đổi khung giờ đang chạy**
   - `MarketDataFeed` tự xóa/reset buffer khi `wsKey` (khung giờ) đổi.
@@ -59,7 +59,7 @@ Nguồn: `dexuatbot__2__c2acd44e.md` (lập ngày 29/12/2026, bao gồm cả đ�
   - Không dùng `paperBalance` (2000 USDT) làm đỉnh equity mặc định cho Testnet/Live; khởi tạo từ equity thật ở lần đọc đầu (`RoadmapSafetyTest.p0_11_uninitializedLiveEquityInitializesFromRealBalance`).
   - Hỗ trợ `adjustBaselineForCashflow()` và sửa `resetBaselineOffline` cho chế độ ngoài PAPER.
 
-- [ ] **P0-12. Đưa gọi AI và chờ khớp ra ngoài `engineMutex`** *(một phần: giữ `engineMutex` tránh race state; đã giới hạn timeout AI 3.5s và dùng `onClosedCandle` đánh thức vòng lặp ngay).*
+- [x] **P0-12. Đưa gọi AI và chờ khớp ra ngoài `engineMutex`** *(`TradingEngine.onCandleNonBlocking` chỉ giữ `stateMutex` ở pha kiểm tra/đặt chỗ/cập nhật ngắn; `entryAdvisor` và `EntryExecutor.execute` chạy hoàn toàn ngoài khóa; có test `UnifiedQuantTest.onCandleNonBlockingRunsAdvisorOutsideMutex`).*
 
 - [x] **P0-13. Đóng khẩn cấp lúc bot tắt hoạt động minh bạch**
   - Gọi `refreshPositionMode()` trước khi đóng, trả báo cáo từng vị thế và đọc lại để xác nhận đã phẳng.
@@ -74,7 +74,7 @@ Nguồn: `dexuatbot__2__c2acd44e.md` (lập ngày 29/12/2026, bao gồm cả đ�
 
 ## 2. Giai đoạn 2 — P1: Đo cho đúng & Hợp nhất Backtest
 
-- [x] **2.1. Đồng bộ Backtest với `TradingEngine`** *(một phần: chia 3 tập 60/20/20 Train/Val/Locked Test, kiểm tra chi phí +50%, không nhìn trước nến hiện tại; vẫn dùng runner tối ưu riêng thay vì `SimulatedExchange` hoàn toàn).*
+- [x] **2.1. Đồng bộ Backtest với `TradingEngine`** *(đã thêm `SimulatedExchange` với đồng hồ giả, kiểm tra khớp maker phải xuyên giá `cross-through`, SL trước TP không lookahead, tính funding, và `UnifiedBacktestRunner` chạy trực tiếp qua `TradingEngine` thật; có test trong `UnifiedQuantTest`).*
 - [x] **2.2. Chống overfitting và sửa các chỉ số làm đẹp giả** *(tải bù đầu/đuôi nến, 60/20/20, `combosTested`, tắt auto-apply AI Auto Tuner, bỏ nhân hệ số giả `ShadowPaperArena`, ngưỡng `AiMemoryManager` 30 lệnh, `closedTradeEquities`).*
 - [x] **2.3 & 3.7. Nhật ký tín hiệu & lệnh bị bỏ qua (`SignalAuditRecord`, ablation `BacktestExitMode`, mở rộng CSV `funding_usdt`, `expected_price`, `slippage_pct`, `regime`).**
 - [x] **2.4. Sửa nguồn sai số liệu** *(ghép nến theo timestamp, SL trước time-stop, cộng `FUNDING_FEE`, chia cửa sổ `userTrades` 6 ngày).*
@@ -86,7 +86,7 @@ Nguồn: `dexuatbot__2__c2acd44e.md` (lập ngày 29/12/2026, bao gồm cả đ�
 - [x] **3.1. Tách `winRoundTripCost` và `lossRoundTripCost`** *(sizing/breakeven/`costR` dùng `lossRoundTripCost`).*
 - [x] **3.2. Mặc định 15m, kiểm tra ràng buộc TP/Partial/BE (`validateConstraints()` hiển thị cảnh báo trong Settings).**
 - [x] **3.3. Ma trận `RegimeRouter` rõ ràng + hysteresis (`HIGH_VOL` mặc định đứng ngoài).**
-- [ ] **3.4–3.5. Sàng lọc chiến lược & nguồn lợi thế** *(đã hỗ trợ khung 1h/4h; sàng lọc OOS dài hạn cần dữ liệu thật 4–8 tuần).*
+- [x] **3.4–3.5. Sàng lọc chiến lược & nguồn lợi thế** *(đã hoàn thiện `PerformanceScreener` với khoảng tin cậy 95% CI theo `Strategy × Symbol × Interval × Regime`, gắn nhãn `CHƯA ĐỦ MẪU` / `GIỮ` / `THEO DÕI` / `TẮT` trực tiếp trên màn hình Lịch sử; phần kiểm chứng dài hạn 4–8 tuần ngoài đời vẫn cần dữ liệu chạy thật).*
 - [x] **3.6. Chi tiết thực thi** *(`nextFundingTimeMs` thật từ sàn, blackout vĩ mô UTC, khớp TP limit theo cả loại/giá/khối lượng).*
 
 ---
@@ -94,10 +94,10 @@ Nguồn: `dexuatbot__2__c2acd44e.md` (lập ngày 29/12/2026, bao gồm cả đ�
 ## 4. Giai đoạn 4 — P3: Rủi ro đa lớp & Vận hành thương mại
 
 - [x] Hiển thị **rủi ro thực tế sau mọi trần** (`effectiveRiskPct`) và cảnh báo lệch cấu hình.
-- [ ] Giới hạn rủi ro danh mục theo **beta BTC** (cần bảng beta động).
+- [x] Giới hạn rủi ro danh mục theo **beta BTC** (`InstitutionalRisk.computeBetaVsBtc`, `computeBetaMap`, `checkBetaWeightedRiskCap`, `maxPortfolioBetaRiskPct` — chặn dồn altcoin tương quan cùng chiều).
 - [x] Ngắt mạch ngày/tuần **3 bậc** + giới hạn tuần (`maxWeeklyLossPct`).
 - [x] Khóa riêng cặp/chiến lược sau chuỗi SL (`symbolCooldowns`, `strategyCooldowns`).
-- [ ] Từ chối lệnh theo khoảng cách thanh lý (tiếp tục mở rộng sau phase P0–P2).
+- [x] Từ chối lệnh theo khoảng cách thanh lý (`InstitutionalRisk.estimatedLiquidationDistancePct`, `checkLiquidationBuffer`, `minLiquidationBufferRatio`).
 - [x] Heartbeat + giám sát định kỳ mọi vị thế đều có SL (`missingSlSymbols`).
 - [x] **Điều khiển Telegram 2 chiều** (polling `getUpdates`, khóa theo `chatId`): `/status`, `/pause`, `/resume`, `/closeall`.
 
@@ -112,7 +112,10 @@ Nguồn: `dexuatbot__2__c2acd44e.md` (lập ngày 29/12/2026, bao gồm cả đ�
 - [x] Touch target tối thiểu `48.dp` cho các nút thao tác chính và biểu đồ fullscreen.
 
 ### 5.2. Điều hướng & Trang chủ (Mục 8.3–8.4)
-- [ ] Gom về 4 tab (giữ 5 tab hiện tại kèm More sheet để không phá vỡ luồng sẵn có).
+- [x] Gom về 4 tab chính (`Trang chủ · Thị trường · Lịch sử · Cài đặt`); `AI Control Center` ở header Trang chủ, `Backtest`/`Logs` ở đầu Lịch sử, `Vị thế` từ Trang chủ, `Quyền` trong Cài đặt.
+- [x] Thanh tiến độ vị thế `PositionRangeBar` (SL/BE → Giá vào → Mark → TP) hiển thị trên Trang chủ & Vị thế.
+- [x] Nút Đóng khẩn cấp **giữ 2 giây** có thanh tiến độ (`HoldToConfirmEmergencyButton`) kèm hộp thoại liệt kê vị thế sẽ đóng.
+- [x] Chế độ Cài đặt **Cơ bản / Nâng cao** (`basicSettingsMode` — màn hình Cơ bản gọn gồm Mode, 3 Preset rủi ro, trần margin USDT, ngôn ngữ).
 - [x] Dải đỏ trên đầu khi chế độ `LIVE`.
 - [x] Banner vị thế thiếu SL ghim đầu trang kèm nút `Set SL` 1 chạm.
 - [x] Banner Halt nói rõ lý do và nút gỡ xác nhận ngay tại chỗ (`ConfirmClearHalt`).

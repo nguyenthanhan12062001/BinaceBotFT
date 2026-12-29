@@ -65,7 +65,10 @@ class BotRuntimeManager(
         onUpdate = { ufr, fills, att ->
             _snapshot.value = _snapshot.value.copy(ufrWarning = ufr, makerFills = fills, makerAttempts = att)
         },
-        onRealtimeEvent = { maintenance.wakeGuard() }
+        onRealtimeEvent = { _ ->
+            maintenance.wakeGuard()
+            if (_snapshot.value.isServiceRunning) networkWakeChannel.trySend(Unit)
+        }
     )
     val ai = AiRuntimeCoordinator(scope, geminiClient, newsAggregator, localStore, ::handleAiNewsGate) { lvl, tag, msg ->
         logEvent(lvl, tag, msg)
@@ -74,6 +77,8 @@ class BotRuntimeManager(
     val aiMemoriesFlow = localStore.observeAiMemories()
     private var recentEquityValues: List<Double> = emptyList()
     private var correlationMatrix: Map<String, Map<String, Double>> = emptyMap()
+    @Volatile private var betaBySymbol: Map<String, Double> = emptyMap()
+    private val recentAudits = java.util.Collections.synchronizedList(mutableListOf<com.nexo.binance.core.model.SignalAuditRecord>())
     private var loopJob: Job? = null
     private var tgPollJob: Job? = null
     private var uiMarketActive: Boolean = false
@@ -269,10 +274,15 @@ class BotRuntimeManager(
                         scope.launch { telegram.notifyEvent(LogLevel.CRITICAL, "[HALT] $reason", true) }
                     },
                     onSignalAudit = { audit ->
+                        synchronized(recentAudits) {
+                            recentAudits.add(audit)
+                            if (recentAudits.size > 500) recentAudits.removeAt(0)
+                        }
                         val tag = if (audit.taken) "SIGNAL_OK" else "SIGNAL_SKIP"
                         logEvent(LogLevel.INFO, tag, "${audit.symbol} ${audit.side?.id ?: "-"} [${audit.strategy?.shortCode ?: "-"}] (${audit.regime}): ${audit.reason}")
                     },
-                    nextFundingTimeProvider = { sym -> marketFeed.nextFundingTimeMs(sym) }
+                    nextFundingTimeProvider = { sym -> marketFeed.nextFundingTimeMs(sym) },
+                    betaMapProvider = { betaBySymbol }
                 )
                 engine = eng
                 activeClient = restClient
@@ -362,7 +372,7 @@ class BotRuntimeManager(
                 snaps.forEach { maintenance.recordSkip(it.skipHint) }
                 maintenance.markLoopAlive()
                 RuntimeLoopHelper.processClosedCandles(liveCfg, analyzedMap, trendMap, snaps, marketFeed, _snapshot.value.pauseNewEntries, ::logEvent) { sym, sig, tr ->
-                    engineMutex.withLock { eng.onCandle(sym, sig, tr, _snapshot.value.pauseNewEntries) }
+                    eng.onCandleNonBlocking(sym, sig, tr, _snapshot.value.pauseNewEntries, engineMutex)
                 }
                 val st = eng.currentState()
                 val (nextEqHist, nextCorr) = RuntimeLoopHelper.updateQuantTelemetry(
@@ -370,6 +380,9 @@ class BotRuntimeManager(
                 )
                 recentEquityValues = nextEqHist
                 correlationMatrix = nextCorr
+                betaBySymbol = com.nexo.binance.core.engine.InstitutionalRisk.computeBetaMap(
+                    analyzedMap.mapValues { (_, series) -> series.map { it.candle } }
+                )
                 ai.runAutopilotCycle(
                     cfg = liveCfg, slots = st.slots, consecutiveLosses = st.consecutiveLosses,
                     analyzedMap = analyzedMap, snaps = snaps, newsGate = _snapshot.value.aiNewsGate,
@@ -618,8 +631,26 @@ class BotRuntimeManager(
 
     suspend fun runBacktest(btConfig: BacktestConfig, onProgress: (Float, String) -> Unit): BacktestResult =
         runBacktestWithFunding(localStore, buildClient(prefs.getConfig()), btConfig, onProgress)
+    suspend fun runUnifiedBacktest(btConfig: BacktestConfig, onProgress: (Float, String) -> Unit): Pair<BacktestResult, List<com.nexo.binance.core.model.SignalAuditRecord>> =
+        runUnifiedBacktestWithFunding(localStore, buildClient(prefs.getConfig()), btConfig, onProgress)
     suspend fun runBacktestGridSearch(btConfig: BacktestConfig, onProgress: (Float, String) -> Unit): List<BacktestGridCandidate> =
         runGridSearchWithCache(localStore, btConfig, onProgress)
+    suspend fun applyCalibratedSlippage(rate: java.math.BigDecimal) {
+        val cur = prefs.getConfig()
+        prefs.saveConfig(cur.copy(slippageRate = rate))
+        logEvent(LogLevel.INFO, "BT", "Cập nhật giả định trượt giá từ dữ liệu khớp thật: ${rate.multiply(java.math.BigDecimal(100)).stripTrailingZeros().toPlainString()}%")
+    }
+    suspend fun disableStrategy(strategy: StrategyId): Boolean {
+        val cur = prefs.getConfig()
+        if (strategy !in cur.activeStrategies || cur.activeStrategies.size <= 1) return false
+        prefs.saveConfig(cur.copy(activeStrategies = cur.activeStrategies - strategy, activeScenarioPreset = null))
+        logEvent(LogLevel.WARN, "RISK", "Đã tắt chiến lược ${strategy.displayLabel} theo báo cáo sàng lọc 95% CI")
+        return true
+    }
+    fun summarizeExecutionFeedback(trades: List<ClosedTradeRecord>): com.nexo.binance.core.engine.ExecutionSlippageReport {
+        val snap = _snapshot.value
+        return com.nexo.binance.core.engine.ExecutionFeedback.summarize(trades, snap.makerFills, snap.makerAttempts)
+    }
     private fun handleAiNewsGate(status: AiNewsGateStatus) {
         val snap = _snapshot.value
         control.biasCache.updateFromNewsGate(status, _configState.value.symbols)

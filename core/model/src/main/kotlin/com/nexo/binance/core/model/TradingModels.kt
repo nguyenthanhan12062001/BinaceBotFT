@@ -259,6 +259,9 @@ data class BotConfig(
     val fullAutoManageEnabled: Boolean = false,
     val useDemoTestnetEndpoint: Boolean = true,
     val macroBlackoutWindowsUtc: String = "",
+    val maxPortfolioBetaRiskPct: BigDecimal = BigDecimal("0.03"),
+    val minLiquidationBufferRatio: Double = 2.0,
+    val basicSettingsMode: Boolean = false,
     val activeScenarioPreset: BotScenarioPreset? = null,
     val version: String = "7.7.0"
 ) {

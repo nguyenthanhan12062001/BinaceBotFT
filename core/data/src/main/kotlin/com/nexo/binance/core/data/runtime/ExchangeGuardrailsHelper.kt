@@ -25,7 +25,7 @@ internal class ExchangeGuardrailsHelper(
     private val prefs: BotPreferencesStore,
     private val onLog: (LogLevel, String, String, Boolean) -> Unit,
     private val onUpdate: (ufrWarning: String?, makerFills: Int, makerAttempts: Int) -> Unit,
-    private val onRealtimeEvent: () -> Unit = {}
+    private val onRealtimeEvent: (UserDataStreamEvent) -> Unit = {}
 ) {
     private val userStream = BinanceUserDataStream(
         scope = scope,
@@ -57,14 +57,24 @@ internal class ExchangeGuardrailsHelper(
                                 false
                             )
                         }
-                        if (ev.status.uppercase(Locale.US) in setOf("FILLED", "PARTIALLY_FILLED", "CANCELED", "EXPIRED")) {
-                            onRealtimeEvent()
+                        val upperStatus = ev.status.uppercase(Locale.US)
+                        val isProtType = ev.orderType.uppercase(Locale.US) in setOf("STOP_MARKET", "TAKE_PROFIT_MARKET", "STOP", "TAKE_PROFIT")
+                        if (isProtType && upperStatus in setOf("CANCELED", "EXPIRED")) {
+                            onLog(
+                                LogLevel.WARN,
+                                "USER-WS",
+                                "Lệnh bảo vệ ${ev.symbol} ${ev.orderType} đã $upperStatus — kích hoạt đối soát ngay!",
+                                false
+                            )
+                        }
+                        if (upperStatus in setOf("FILLED", "PARTIALLY_FILLED", "CANCELED", "EXPIRED")) {
+                            onRealtimeEvent(ev)
                         }
                         onUpdate(lastUfrWarning, makerFills.get(), makerAttempts.get())
                     }
                     is UserDataStreamEvent.AccountUpdate -> {
                         onLog(LogLevel.INFO, "USER-WS", "Cập nhật tài khoản real-time (${ev.reason.ifBlank { "ORDER" }})", false)
-                        onRealtimeEvent()
+                        onRealtimeEvent(ev)
                     }
                 }
             }

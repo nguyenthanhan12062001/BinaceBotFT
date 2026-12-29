@@ -37,6 +37,21 @@ class BacktestViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            runtime.tradesFlow.collect { trades ->
+                val report = runtime.summarizeExecutionFeedback(trades)
+                _state.update {
+                    it.copy(
+                        slippageSampleCount = report.sampleCount,
+                        slippageP50Pct = report.p50SlippagePct,
+                        slippageP75Pct = report.p75SlippagePct,
+                        slippageP90Pct = report.p90SlippagePct,
+                        makerFillRatePct = report.makerFillRatePct,
+                        recommendedSlippageRate = report.recommendedSlippageRate()
+                    )
+                }
+            }
+        }
     }
 
     fun onEvent(event: BacktestUiEvent) {
@@ -68,6 +83,8 @@ class BacktestViewModel(
             BacktestUiEvent.ReviewBacktestWithAi -> reviewWithAi()
             BacktestUiEvent.ApplyCurrentToBot -> applyCurrentToBot()
             is BacktestUiEvent.ApplyGridCandidateToBot -> applyGridCandidateToBot(event.candidate)
+            is BacktestUiEvent.SetUseUnifiedEngine -> _state.update { it.copy(useUnifiedEngine = event.enabled) }
+            BacktestUiEvent.ApplyCalibratedSlippage -> applyCalibratedSlippage()
         }
     }
 
@@ -89,27 +106,66 @@ class BacktestViewModel(
                     signalInterval = cur.interval,
                     activeStrategies = cur.selectedStrategies
                 )
-                val res = runtime.runBacktest(
-                    BacktestConfig(
-                        mode = cur.mode,
-                        days = cur.days,
-                        symbols = cur.selectedSymbols.toList(),
-                        signalInterval = cur.interval,
-                        strategies = cur.selectedStrategies,
-                        startBalance = baseCfg.paperBalance.toDouble(),
-                        useMakerFee = cur.useMakerFee,
-                        botConfig = baseCfg,
-                        exitMode = cur.exitMode
-                    )
-                ) { pct, msg ->
-                    _state.update { it.copy(progress = pct, statusText = msg) }
+                val btCfg = BacktestConfig(
+                    mode = cur.mode,
+                    days = cur.days,
+                    symbols = cur.selectedSymbols.toList(),
+                    signalInterval = cur.interval,
+                    strategies = cur.selectedStrategies,
+                    startBalance = baseCfg.paperBalance.toDouble(),
+                    useMakerFee = cur.useMakerFee,
+                    botConfig = baseCfg,
+                    exitMode = cur.exitMode
+                )
+                if (cur.useUnifiedEngine) {
+                    val (res, audits) = runtime.runUnifiedBacktest(btCfg) { pct, msg ->
+                        _state.update { it.copy(progress = pct, statusText = msg) }
+                    }
+                    val breakdown = audits.asSequence()
+                        .filter { !it.taken && it.reason.isNotBlank() }
+                        .groupingBy { it.reason.substringBefore(':').trim() }
+                        .eachCount()
+                        .entries
+                        .sortedByDescending { it.value }
+                        .take(6)
+                        .map { it.key to it.value }
+                    _state.update {
+                        it.copy(
+                            isRunning = false,
+                            progress = 1f,
+                            result = res,
+                            cachedCandleCount = res.cachedCandleCount,
+                            skipReasonBreakdown = breakdown
+                        )
+                    }
+                } else {
+                    val res = runtime.runBacktest(btCfg) { pct, msg ->
+                        _state.update { it.copy(progress = pct, statusText = msg) }
+                    }
+                    _state.update {
+                        it.copy(
+                            isRunning = false,
+                            progress = 1f,
+                            result = res,
+                            cachedCandleCount = res.cachedCandleCount,
+                            skipReasonBreakdown = emptyList()
+                        )
+                    }
                 }
-                _state.update { it.copy(isRunning = false, progress = 1f, result = res, cachedCandleCount = res.cachedCandleCount) }
             } catch (_: CancellationException) {
                 _state.update { it.copy(isRunning = false, statusText = "Canceled") }
             } catch (err: Exception) {
                 _state.update { it.copy(isRunning = false, errorText = err.message ?: "Backtest error") }
             }
+        }
+    }
+
+    private fun applyCalibratedSlippage() {
+        val rate = _state.value.recommendedSlippageRate ?: return
+        viewModelScope.launch {
+            runtime.applyCalibratedSlippage(rate)
+            val pctTxt = rate.multiply(java.math.BigDecimal(100)).stripTrailingZeros().toPlainString()
+            _state.update { it.copy(appliedBanner = "Slippage p75 → $pctTxt%") }
         }
     }
 

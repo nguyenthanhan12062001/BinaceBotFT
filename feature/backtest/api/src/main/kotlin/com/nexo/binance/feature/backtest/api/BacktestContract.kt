@@ -32,7 +32,15 @@ data class BacktestUiState(
     val aiAdvice: AiBacktestAdvice? = null,
     val appliedBanner: String? = null,
     val aiBotConfigOverride: BotConfig? = null,
-    val exitMode: com.nexo.binance.core.model.BacktestExitMode = com.nexo.binance.core.model.BacktestExitMode.DEFAULT
+    val exitMode: com.nexo.binance.core.model.BacktestExitMode = com.nexo.binance.core.model.BacktestExitMode.DEFAULT,
+    val useUnifiedEngine: Boolean = false,
+    val skipReasonBreakdown: List<Pair<String, Int>> = emptyList(),
+    val slippageSampleCount: Int = 0,
+    val slippageP50Pct: Double = 0.0,
+    val slippageP75Pct: Double = 0.0,
+    val slippageP90Pct: Double = 0.0,
+    val makerFillRatePct: Double? = null,
+    val recommendedSlippageRate: java.math.BigDecimal? = null
 )
 
 sealed interface BacktestUiEvent {
@@ -51,4 +59,6 @@ sealed interface BacktestUiEvent {
     data object ApplyCurrentToBot : BacktestUiEvent
     data class ApplyGridCandidateToBot(val candidate: BacktestGridCandidate) : BacktestUiEvent
     data class SelectExitMode(val exitMode: com.nexo.binance.core.model.BacktestExitMode) : BacktestUiEvent
+    data class SetUseUnifiedEngine(val enabled: Boolean) : BacktestUiEvent
+    data object ApplyCalibratedSlippage : BacktestUiEvent
 }

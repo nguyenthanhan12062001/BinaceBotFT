@@ -238,7 +238,17 @@ data class BotStrings(
     val tabGeneral: String,
     val tabStrategy: String,
     val tabRiskAi: String,
-    val tabApiSafety: String
+    val tabApiSafety: String,
+    val fastRunnerLabel: String,
+    val unifiedEngineLabel: String,
+    val skipReasonsTitle: String,
+    val executionFeedbackTitle: String,
+    val applySlippageBtn: String,
+    val screeningTitle: String,
+    val disableStrategyBtn: String,
+    val basicModeLabel: String,
+    val advancedModeLabel: String,
+    val holdToCloseLabel: String
 )
 
 fun stringsFor(language: AppLanguage): BotStrings {

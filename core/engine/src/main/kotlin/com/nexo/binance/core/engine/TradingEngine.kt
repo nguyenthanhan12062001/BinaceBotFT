@@ -2,6 +2,8 @@ package com.nexo.binance.core.engine
 
 import com.nexo.binance.core.common.DecimalMath
 import com.nexo.binance.core.model.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.SimpleDateFormat
@@ -38,7 +40,8 @@ class TradingEngine(
     private val scaledExitProvider: () -> Boolean = { false },
     private val onHaltAlert: (String) -> Unit = {},
     private val onSignalAudit: (SignalAuditRecord) -> Unit = {},
-    private val nextFundingTimeProvider: (String) -> Long? = { null }
+    private val nextFundingTimeProvider: (String) -> Long? = { null },
+    private val betaMapProvider: () -> Map<String, Double> = { emptyMap() }
 ) {
     private var state: EngineState = initialState
     private val scaledTierProgress = mutableMapOf<String, Int>()
@@ -207,8 +210,7 @@ class TradingEngine(
         }
         for (key in state.slots.keys.toList()) {
             val slot = state.slots[key] ?: continue
-            val parts = key.split(":")
-            val posPair = livePositions[parts[0] to PositionSide.valueOf(parts[1])]
+            val posPair = livePositions[slot.symbol to slot.side]
             try {
                 manageSlot(key, slot, posPair)
                 if (key in state.consecutiveReconcileErrors) {
@@ -564,6 +566,12 @@ class TradingEngine(
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
             return
         }
+        // P3: Reject entries where SL is dangerously close to estimated liquidation price.
+        InstitutionalRisk.checkLiquidationBuffer(plan.slPct, cfg.leverage, cfg.minLiquidationBufferRatio)?.let { liqReason ->
+            onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), false, liqReason))
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $liqReason", false)
+            return
+        }
 
         val equity = account()
         blockReason(equity, pauseNewEntries)?.let { block ->
@@ -617,6 +625,20 @@ class TradingEngine(
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $why", false)
             return
         }
+        // P3: BTC-beta weighted portfolio risk cap.
+        InstitutionalRisk.checkBetaWeightedRiskCap(
+            candidateSymbol = symbol,
+            candidateSide = side,
+            candidateRiskUsdt = risk,
+            openSlots = state.slots.values.map { Triple(it.symbol, it.side, it.riskUsdt) },
+            betaBySymbol = betaMapProvider(),
+            equity = equity,
+            maxPortfolioBetaRiskPct = cfg.maxPortfolioBetaRiskPct
+        )?.let { betaWhy ->
+            onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), false, betaWhy))
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $betaWhy", false)
+            return
+        }
 
         var sizing = SizedEntryMetrics(mult, qty, notional, risk, margin)
         val advisor = entryAdvisor
@@ -657,6 +679,166 @@ class TradingEngine(
             return
         }
         if (execOutcome.shouldManage) manage()
+    }
+
+    /**
+     * P0-12: Non-blocking entry flow keeping AI advisor calls and EntryExecutor fill waits
+     * strictly OUTSIDE [stateMutex] so PositionGuardLoop (trailing/SL/time-stop) is never blocked.
+     */
+    suspend fun onCandleNonBlocking(
+        symbol: String,
+        signalFrame: List<AnalyzedCandle>,
+        trendFrame: List<TrendCandle>?,
+        pauseNewEntries: Boolean,
+        stateMutex: Mutex
+    ) {
+        val cfg = configProvider()
+        val profile = cfg.activeProfile
+        val strategies = StrategyRegistry.build(cfg.activeStrategies)
+        if (strategies.isEmpty() || signalFrame.isEmpty()) return
+
+        val found = strategies.associateWith { it.generateSignal(signalFrame, trendFrame, profile, cfg) }
+        val (vote, skipReason) = if (cfg.regimeRoutingEnabled) {
+            val weighted = RegimeRouter.resolveWeightedVote(found, signalFrame.last(), trendFrame?.lastOrNull(), cfg) { stratId ->
+                strategyWeightProvider(symbol, stratId)
+            }
+            if (weighted.vote != null) {
+                onLog(LogLevel.INFO, "SIGNAL", "$symbol ${weighted.vote.side.id} đạt ngưỡng | ${weighted.detail}", false)
+            }
+            weighted.vote to weighted.skipReason
+        } else {
+            resolveStrategyVote(found, cfg.requireConsensus, strategies.size)
+        }
+        if (vote == null) {
+            if (skipReason != null) onLog(LogLevel.INFO, "SIGNAL", "Bỏ qua $symbol: $skipReason", false)
+            return
+        }
+        val side = vote.side
+        val owner = vote.agreeing.first()
+        val consensus = vote.consensusCount
+        val now = nowMs()
+        if (cfg.sessionFilterEnabled && isWeekendUtc(now)) return
+        if (cfg.btcMacroFilterEnabled && checkBtcMacroConflict(symbol, side, btcTrendProvider()) != null) return
+
+        val otherKey = "$symbol:${side.opposite().id}"
+        val key = "$symbol:${side.id}"
+        val blockedBySlot = stateMutex.withLock {
+            val opp = state.slots[otherKey]
+            if (opp != null) {
+                if (opp.status == SlotStatus.OPEN && opp.strategy == owner.id) closeSlot(otherKey, "reversal")
+                true
+            } else key in state.slots
+        }
+        if (blockedBySlot) return
+
+        val plan = owner.exitPlan(signalFrame.last(), profile, cfg)?.let {
+            ProfitGuards.applyRunnerPlan(it, signalFrame.last().adx, cfg)
+        }
+        if (plan == null || !SizingUtils.worthTrading(plan, cfg)) return
+        val (fundingRate, spreadPct) = telemetryProvider(symbol)
+        val flow = orderflowProvider(symbol)
+        val regimeLabel = currentRegimeLabel(signalFrame, trendFrame, cfg)
+        ProfitGuards.checkPreEntryGuards(symbol, side, fundingRate, spreadPct, flow, signalFrame, btcTrendProvider(), now, cfg, nextFundingTimeProvider(symbol))?.let { reason ->
+            onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, reason))
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
+            return
+        }
+        InstitutionalRisk.checkLiquidationBuffer(plan.slPct, cfg.leverage, cfg.minLiquidationBufferRatio)?.let { liqReason ->
+            onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, liqReason))
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $liqReason", false)
+            return
+        }
+
+        // Phase 1: AI advisor runs OUTSIDE stateMutex (no blocking Position Guard!)
+        val advisor = entryAdvisor
+        val aiDecision = if (cfg.aiPreEntryFilterEnabled && advisor != null) {
+            runCatching { advisor(symbol, side, owner.id, signalFrame, trendFrame) }.getOrNull()
+        } else null
+        if (aiDecision != null && !aiDecision.allow) {
+            onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, "ai_blocked: ${aiDecision.reasonVi}"))
+            onLog(LogLevel.INFO, "AI-ENTRY", "CHẶN $symbol ${side.id} [${owner.id.shortCode}]: ${aiDecision.reasonVi}", false)
+            return
+        }
+
+        // Phase 2: Re-check fresh price, risk caps, beta cap & reserve OPENING slot under short lock.
+        val reserved = stateMutex.withLock {
+            if (key in state.slots) return@withLock null
+            if ((state.symbolCooldowns[symbol] ?: 0L) > nowMs()) return@withLock null
+            if ((state.strategyCooldowns[owner.id.id] ?: 0L) > nowMs()) return@withLock null
+            val equity = account()
+            val blk = blockReason(equity, pauseNewEntries)
+            if (blk != null) {
+                onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, blk))
+                onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $blk", false)
+                return@withLock null
+            }
+            val filter = filtersProvider()[symbol] ?: return@withLock null
+            val currentRisk = ProfitGuards.computeEffectiveOpenRisk(state.slots.values, cfg)
+            val currentMargin = state.slots.values.fold(BigDecimal.ZERO) { acc, s -> acc + s.marginUsdt }
+            val freshPrice = exchange.price(symbol)
+            val baseQty = SizingUtils.calcBaseQty(freshPrice, filter, equity, plan.slPct, cfg, currentMargin).getOrNull() ?: return@withLock null
+            val riskMgr = PortfolioRiskManager(cfg.maxOpenRiskPct, cfg.maxPortfolioMarginPct, cfg.maxSameSidePositions, cfg.correlationPenalty)
+            val sameSideCount = state.slots.keys.count { it.endsWith(":${side.id}") }
+            val (corrScale, _) = InstitutionalRisk.correlationSizePenalty(symbol, side, state.slots.values.map { it.symbol to it.side }, correlationMatrixProvider())
+            if (corrScale <= 0.0) return@withLock null
+            val eqHist = if (state.closedTradeEquities.size >= 10) state.closedTradeEquities else equityHistoryProvider()
+            val eqCurveMult = InstitutionalRisk.equityCurveMultiplier(eqHist)
+            val ddTierMult = drawdownSizeMultiplier(equity)
+            val liqMult = ProfitGuards.liquidationBoost(side, owner.id, flow, cfg)
+            val mult = ProfitGuards.applyEvBoost(
+                riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx).multiply(liqMult).multiply(ddTierMult).multiply(BigDecimal.valueOf(corrScale * eqCurveMult)),
+                strategyWeightProvider(symbol, owner.id), cfg
+            )
+            var qty = DecimalMath.roundStep(baseQty.multiply(mult), filter.stepSize, RoundingMode.DOWN)
+            val floorQty = filter.minQty.max(DecimalMath.roundStep(filter.minNotional.divide(freshPrice, 10, RoundingMode.UP), filter.stepSize, RoundingMode.UP))
+            qty = SizingUtils.clampQtyToHeadroom(qty, floorQty, freshPrice, plan.slPct, equity, currentRisk, currentMargin, filter, cfg) ?: return@withLock null
+            var sizing = SizedEntryMetrics(
+                mult, qty, qty * freshPrice,
+                qty * freshPrice * (BigDecimal.valueOf(plan.slPct) + SizingUtils.effectiveRoundTripCost(cfg)),
+                (qty * freshPrice).divide(BigDecimal.valueOf(cfg.leverage.toLong()), 8, RoundingMode.HALF_UP)
+            )
+            if (aiDecision != null) {
+                sizing = applyAiRiskScale(sizing, aiDecision.riskScale, baseQty, floorQty, freshPrice, plan.slPct, equity, currentRisk, currentMargin, sameSideCount, filter, cfg, riskMgr)
+            }
+            val (ok, why) = riskMgr.authorize(equity, currentRisk, sizing.risk, currentMargin, sizing.margin, sameSideCount)
+            if (!ok) {
+                onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $why", false)
+                return@withLock null
+            }
+            val betaWhy = InstitutionalRisk.checkBetaWeightedRiskCap(
+                symbol, side, sizing.risk, state.slots.values.map { Triple(it.symbol, it.side, it.riskUsdt) },
+                betaMapProvider(), equity, cfg.maxPortfolioBetaRiskPct
+            )
+            if (betaWhy != null) {
+                onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, betaWhy))
+                onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $betaWhy", false)
+                return@withLock null
+            }
+            val cid = newEngineOrderId("EN")
+            val levels = SizingUtils.protectionLevels(side, freshPrice, filter.tickSize, plan, cfg)
+            val openingSlot = PositionSlot(
+                key = key, symbol = symbol, side = side, status = SlotStatus.OPENING,
+                strategy = owner.id, consensusCount = consensus, totalStrategies = strategies.size,
+                clientOrderId = cid, openTimeMs = nowMs(), qty = sizing.qty, entryPrice = freshPrice, markPrice = freshPrice,
+                plan = plan, riskUsdt = sizing.risk, marginUsdt = sizing.margin, riskMult = sizing.mult,
+                stopPrice = levels.first, targetPrice = levels.second
+            )
+            commit(state.copy(slots = state.slots + (key to openingSlot)))
+            onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, true, "entered", expectedPrice = freshPrice.toDouble()))
+            Triple(cid, sizing.qty, freshPrice to filter)
+        } ?: return
+
+        // Phase 3: Network order execution & maker fill wait happen OUTSIDE stateMutex!
+        val (cid, qty, priceAndFilter) = reserved
+        val execOutcome = EntryExecutor.execute(
+            exchange, symbol, side, qty, priceAndFilter.first, priceAndFilter.second, cid, cfg, onLog,
+            strategy = owner.id, ufrWarning = ufrWarningProvider(), spreadPct = spreadPct,
+            chasingEnabled = chasingLimitProvider(), twapSlices = twapSlicesProvider()
+        )
+        stateMutex.withLock {
+            if (execOutcome.dropSlot) dropSlot(key)
+            else if (execOutcome.shouldManage) manage()
+        }
     }
 
     private fun currentRegimeLabel(

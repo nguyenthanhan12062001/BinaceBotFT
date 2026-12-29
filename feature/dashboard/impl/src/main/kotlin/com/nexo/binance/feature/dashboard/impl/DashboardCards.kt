@@ -4,11 +4,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -28,13 +30,28 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.nexo.binance.core.common.DecimalMath
 import com.nexo.binance.core.designsystem.components.GuardMeter
 import com.nexo.binance.core.designsystem.components.PositionRangeBar
@@ -260,15 +277,12 @@ internal fun DashboardControlBar(
                     maxLines = 1
                 )
             }
-            OutlinedButton(
-                onClick = { onEvent(DashboardUiEvent.RequestEmergencyClose) },
-                modifier = Modifier.weight(1f).height(48.dp),
-                border = BorderStroke(1.dp, BotColors.Loss)
-            ) {
-                Icon(Icons.Filled.Warning, null, tint = BotColors.Loss, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(s.emergencyClose, fontSize = 10.sp, color = BotColors.Loss, maxLines = 1)
-            }
+            HoldToConfirmEmergencyButton(
+                label = s.holdToCloseLabel,
+                contentDesc = s.emergencyClose,
+                modifier = Modifier.weight(1f),
+                onConfirmed = { onEvent(DashboardUiEvent.RequestEmergencyClose) }
+            )
         }
         val hintText = when {
             !st.isServiceRunning -> s.controlHintStopped
@@ -371,3 +385,81 @@ internal fun DashboardPositionsPeekCard(
     }
 }
 
+@Composable
+private fun HoldToConfirmEmergencyButton(
+    label: String,
+    contentDesc: String,
+    modifier: Modifier = Modifier,
+    holdDurationMs: Long = 2_000L,
+    onConfirmed: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var progress by remember { mutableFloatStateOf(0f) }
+    val shape = RoundedCornerShape(999.dp)
+
+    Box(
+        modifier = modifier
+            .height(48.dp)
+            .clip(shape)
+            .background(BotColors.LossSoft)
+            .border(1.dp, BotColors.Loss, shape)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = contentDesc
+                onClick(label = contentDesc) {
+                    onConfirmed()
+                    true
+                }
+            }
+            .pointerInput(holdDurationMs) {
+                detectTapGestures(
+                    onPress = {
+                        val stepMs = 40L
+                        val steps = (holdDurationMs / stepMs).toInt().coerceAtLeast(1)
+                        val job = scope.launch {
+                            for (i in 1..steps) {
+                                delay(stepMs)
+                                progress = i.toFloat() / steps.toFloat()
+                            }
+                            progress = 0f
+                            onConfirmed()
+                        }
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            job.cancel()
+                            progress = 0f
+                        }
+                    }
+                )
+            }
+            .testTag("emergency_close_hold"),
+        contentAlignment = Alignment.Center
+    ) {
+        if (progress > 0f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxWidth(progress.coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .background(BotColors.Loss.copy(alpha = 0.55f))
+            )
+        }
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(Icons.Filled.Warning, contentDescription = null, tint = if (progress > 0.45f) Color.White else BotColors.Loss, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = if (progress > 0f) "${((1f - progress) * 2f).let { "%.1f".format(it.coerceAtLeast(0f)) }}s" else label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (progress > 0.45f) Color.White else BotColors.Loss,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}

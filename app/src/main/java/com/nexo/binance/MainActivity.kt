@@ -28,23 +28,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.Science
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Work
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -79,7 +69,6 @@ import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.service.BotForegroundService
 import com.nexo.binance.ui.overlay.AiControlCenterSheet
 import com.nexo.binance.ui.overlay.AiOverlayShellHost
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.Lifecycle
@@ -168,7 +157,6 @@ private inline fun <reified VM : ViewModel> runtimeFactory(
     override fun <T : ViewModel> create(modelClass: Class<T>): T = create(runtime) as T
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BotFTRootShell(
     runtime: BotRuntimeManager,
@@ -180,7 +168,6 @@ private fun BotFTRootShell(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    var showMoreSheet by remember { mutableStateOf(false) }
     var showAiCenter by remember { mutableStateOf(false) }
     val chartVm: ChartViewModel = viewModel(factory = runtimeFactory(runtime) { ChartViewModel(it) })
     val cfg by runtime.configFlow.collectAsStateWithLifecycle(initialValue = BotConfig())
@@ -215,11 +202,6 @@ private fun BotFTRootShell(
         }
     }
 
-    val isSecondaryMoreRoute = currentRoute in setOf(
-        BacktestRoute.ROUTE,
-        LogsRoute.ROUTE,
-        SettingsRoute.ROUTE
-    )
     val showBottomBar = currentRoute != null && currentRoute != OnboardingRoute.ROUTE
 
     Scaffold(
@@ -242,7 +224,7 @@ private fun BotFTRootShell(
                     )
 
                     NavigationBarItem(
-                        selected = currentRoute == DashboardRoute.ROUTE,
+                        selected = currentRoute == DashboardRoute.ROUTE || currentRoute == PositionsRoute.ROUTE,
                         onClick = { navigateTab(DashboardRoute.ROUTE) },
                         icon = { Icon(Icons.Filled.Dashboard, contentDescription = s.navDashboard) },
                         label = { Text(s.navDashboard, fontSize = 11.sp, maxLines = 1) },
@@ -258,15 +240,7 @@ private fun BotFTRootShell(
                         modifier = Modifier.testTag("nav_chart")
                     )
                     NavigationBarItem(
-                        selected = currentRoute == PositionsRoute.ROUTE,
-                        onClick = { navigateTab(PositionsRoute.ROUTE) },
-                        icon = { Icon(Icons.Filled.Work, contentDescription = s.navPositions) },
-                        label = { Text(s.navPositions, fontSize = 11.sp, maxLines = 1) },
-                        colors = itemColors,
-                        modifier = Modifier.testTag("nav_positions")
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == HistoryRoute.ROUTE,
+                        selected = currentRoute == HistoryRoute.ROUTE || currentRoute == BacktestRoute.ROUTE || currentRoute == LogsRoute.ROUTE,
                         onClick = { navigateTab(HistoryRoute.ROUTE) },
                         icon = { Icon(Icons.Filled.History, contentDescription = s.navHistory) },
                         label = { Text(s.navHistory, fontSize = 11.sp, maxLines = 1) },
@@ -274,12 +248,12 @@ private fun BotFTRootShell(
                         modifier = Modifier.testTag("nav_history")
                     )
                     NavigationBarItem(
-                        selected = showMoreSheet || isSecondaryMoreRoute,
-                        onClick = { showMoreSheet = true },
-                        icon = { Icon(Icons.Filled.MoreHoriz, contentDescription = s.navMore) },
-                        label = { Text(s.navMore, fontSize = 11.sp, maxLines = 1) },
+                        selected = currentRoute == SettingsRoute.ROUTE,
+                        onClick = { navigateTab(SettingsRoute.ROUTE) },
+                        icon = { Icon(Icons.Filled.Settings, contentDescription = s.navSettings) },
+                        label = { Text(s.navSettings, fontSize = 11.sp, maxLines = 1) },
                         colors = itemColors,
-                        modifier = Modifier.testTag("nav_more")
+                        modifier = Modifier.testTag("nav_settings")
                     )
                 }
             }
@@ -318,7 +292,8 @@ private fun BotFTRootShell(
                         onOpenChart = { sym ->
                             chartVm.onEvent(ChartUiEvent.SelectSymbol(sym))
                             navigateTab(ChartRoute.ROUTE)
-                        }
+                        },
+                        onOpenAiCenter = { showAiCenter = true }
                     )
                 }
                 composable(ChartRoute.ROUTE) {
@@ -333,7 +308,12 @@ private fun BotFTRootShell(
                 }
                 composable(HistoryRoute.ROUTE) {
                     val vm: HistoryViewModel = viewModel(factory = runtimeFactory(runtime) { HistoryViewModel(it) })
-                    HistoryScreen(viewModel = vm, onExportText = onShareText)
+                    HistoryScreen(
+                        viewModel = vm,
+                        onExportText = onShareText,
+                        onOpenBacktest = { navigateTab(BacktestRoute.ROUTE) },
+                        onOpenLogs = { navigateTab(LogsRoute.ROUTE) }
+                    )
                 }
                 composable(BacktestRoute.ROUTE) {
                     val vm: BacktestViewModel = viewModel(factory = runtimeFactory(runtime) { BacktestViewModel(it) })
@@ -345,7 +325,14 @@ private fun BotFTRootShell(
                 }
                 composable(SettingsRoute.ROUTE) {
                     val vm: SettingsViewModel = viewModel(factory = runtimeFactory(runtime) { SettingsViewModel(it) })
-                    SettingsScreen(viewModel = vm, onBack = { navController.popBackStack() })
+                    SettingsScreen(
+                        viewModel = vm,
+                        onOpenPermissions = {
+                            navController.navigate(OnboardingRoute.ROUTE) {
+                                launchSingleTop = true
+                            }
+                        }
+                    )
                 }
             }
             if (showBottomBar && currentRoute != LogsRoute.ROUTE) {
@@ -363,126 +350,5 @@ private fun BotFTRootShell(
     if (showAiCenter) {
         AiControlCenterSheet(runtime = runtime, onDismiss = { showAiCenter = false })
     }
-
-    if (showMoreSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showMoreSheet = false },
-            sheetState = sheetState,
-            containerColor = BotColors.Surface,
-            contentColor = BotColors.TextPrimary
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = s.navMore,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = BotColors.TextPrimary,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-                HorizontalDivider(color = BotColors.Border)
-                MoreMenuRow(
-                    icon = Icons.Filled.AutoAwesome,
-                    title = "AI Control Center",
-                    subtitle = "Scorecard, Rules, Multi-LLM, Grid, Funding Arb, Arena",
-                    accent = BotColors.Cyan,
-                    tag = "more_ai_center"
-                ) {
-                    showMoreSheet = false
-                    showAiCenter = true
-                }
-                MoreMenuRow(
-                    icon = Icons.Filled.Science,
-                    title = s.navBacktest,
-                    subtitle = "60/20/20 Train / Val / Test",
-                    accent = BotColors.Accent,
-                    tag = "more_backtest"
-                ) {
-                    showMoreSheet = false
-                    navigateTab(BacktestRoute.ROUTE)
-                }
-                MoreMenuRow(
-                    icon = Icons.Filled.Terminal,
-                    title = s.navLogs,
-                    subtitle = "Engine, Risk, API & Telegram stream",
-                    accent = BotColors.Profit,
-                    tag = "more_logs"
-                ) {
-                    showMoreSheet = false
-                    navigateTab(LogsRoute.ROUTE)
-                }
-                MoreMenuRow(
-                    icon = Icons.Filled.Settings,
-                    title = s.navSettings,
-                    subtitle = "Mode, Risk, Keystore Vault & Language",
-                    accent = BotColors.Warning,
-                    tag = "more_settings"
-                ) {
-                    showMoreSheet = false
-                    navigateTab(SettingsRoute.ROUTE)
-                }
-                MoreMenuRow(
-                    icon = Icons.Filled.Security,
-                    title = s.navPermissions,
-                    subtitle = "Notifications, Battery & Time Sync",
-                    accent = BotColors.Profit,
-                    tag = "more_permissions"
-                ) {
-                    showMoreSheet = false
-                    navController.navigate(OnboardingRoute.ROUTE) {
-                        launchSingleTop = true
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-        }
-    }
 }
 
-@Composable
-private fun MoreMenuRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    accent: Color,
-    tag: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        color = BotColors.SurfaceElevated,
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .testTag(tag)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(accent.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(22.dp))
-            }
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, color = BotColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, color = BotColors.TextSecondary, fontSize = 12.sp)
-            }
-        }
-    }
-}

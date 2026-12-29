@@ -107,6 +107,9 @@ class BotPreferencesStore(private val context: Context) {
             fullAutoManageEnabled = prefs[KEY_FULL_AUTO_MANAGE] ?: false,
             useDemoTestnetEndpoint = prefs[KEY_DEMO_TESTNET_ENDPOINT] ?: true,
             macroBlackoutWindowsUtc = prefs[KEY_MACRO_BLACKOUT].orEmpty(),
+            maxPortfolioBetaRiskPct = prefs[KEY_MAX_BETA_RISK]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.03"),
+            minLiquidationBufferRatio = prefs[KEY_MIN_LIQ_BUFFER]?.toDoubleOrNull()?.coerceIn(1.2, 5.0) ?: 2.0,
+            basicSettingsMode = prefs[KEY_BASIC_SETTINGS_MODE] ?: false,
             activeScenarioPreset = prefs[KEY_SCENARIO_PRESET]?.takeIf { it.isNotBlank() }?.let { id ->
                 BotScenarioPreset.entries.firstOrNull { it.id == id }
             }
@@ -264,6 +267,9 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_FULL_AUTO_MANAGE] = config.fullAutoManageEnabled
             p[KEY_DEMO_TESTNET_ENDPOINT] = config.useDemoTestnetEndpoint
             p[KEY_MACRO_BLACKOUT] = config.macroBlackoutWindowsUtc
+            p[KEY_MAX_BETA_RISK] = config.maxPortfolioBetaRiskPct.toPlainString()
+            p[KEY_MIN_LIQ_BUFFER] = config.minLiquidationBufferRatio.toString()
+            p[KEY_BASIC_SETTINGS_MODE] = config.basicSettingsMode
             p[KEY_SCENARIO_PRESET] = config.activeScenarioPreset?.id.orEmpty()
         }
     }
@@ -353,6 +359,9 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_WEEKLY_LOSS = stringPreferencesKey("max_weekly_loss_pct")
         private val KEY_DEMO_TESTNET_ENDPOINT = booleanPreferencesKey("use_demo_testnet_endpoint")
         private val KEY_MACRO_BLACKOUT = stringPreferencesKey("macro_blackout_windows_utc")
+        private val KEY_MAX_BETA_RISK = stringPreferencesKey("max_portfolio_beta_risk_pct")
+        private val KEY_MIN_LIQ_BUFFER = stringPreferencesKey("min_liq_buffer_ratio")
+        private val KEY_BASIC_SETTINGS_MODE = booleanPreferencesKey("basic_settings_mode")
         private val KEY_SCENARIO_PRESET = stringPreferencesKey("active_scenario_preset")
     }
 }

@@ -34,6 +34,7 @@ sealed interface HistoryUiEvent {
     data object ApplyAuditAdvice : HistoryUiEvent
     data class DeleteMemory(val id: Long) : HistoryUiEvent
     data object ClearMemories : HistoryUiEvent
+    data class DisableStrategy(val strategy: StrategyId) : HistoryUiEvent
 }
 
 sealed interface HistoryEffect {

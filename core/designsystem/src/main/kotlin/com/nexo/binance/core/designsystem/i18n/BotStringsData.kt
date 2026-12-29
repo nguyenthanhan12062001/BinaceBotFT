@@ -222,7 +222,17 @@ internal val EN_STRINGS = BotStrings(
     tabGeneral = "General",
     tabStrategy = "Strategy",
     tabRiskAi = "Risk & AI",
-    tabApiSafety = "API & Safe"
+    tabApiSafety = "API & Safe",
+    fastRunnerLabel = "Fast Runner",
+    unifiedEngineLabel = "Unified Engine",
+    skipReasonsTitle = "Skipped Signal Reasons",
+    executionFeedbackTitle = "Real Slippage Calibration",
+    applySlippageBtn = "Apply p75 Slippage",
+    screeningTitle = "Performance Screening (95% CI)",
+    disableStrategyBtn = "Disable",
+    basicModeLabel = "Basic",
+    advancedModeLabel = "Advanced",
+    holdToCloseLabel = "Hold 2s close"
 )
 
 internal val VI_STRINGS = BotStrings(
@@ -447,5 +457,15 @@ internal val VI_STRINGS = BotStrings(
     tabGeneral = "Chung",
     tabStrategy = "Chiến lược",
     tabRiskAi = "Vốn & AI",
-    tabApiSafety = "API & An toàn"
+    tabApiSafety = "API & An toàn",
+    fastRunnerLabel = "Chạy nhanh",
+    unifiedEngineLabel = "Engine thống nhất",
+    skipReasonsTitle = "Lý do bỏ qua tín hiệu",
+    executionFeedbackTitle = "Hiệu chuẩn trượt giá thật",
+    applySlippageBtn = "Áp dụng p75",
+    screeningTitle = "Sàng lọc hiệu quả (95% CI)",
+    disableStrategyBtn = "Tắt",
+    basicModeLabel = "Cơ bản",
+    advancedModeLabel = "Nâng cao",
+    holdToCloseLabel = "Giữ 2s đóng"
 )

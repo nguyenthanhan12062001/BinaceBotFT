@@ -349,6 +349,20 @@ internal suspend fun runBacktestWithFunding(
     return com.nexo.binance.core.engine.BacktestEngine.run(btConfig, candles, fundingMap, onProgress)
 }
 
+internal suspend fun runUnifiedBacktestWithFunding(
+    localStore: LocalBotStore,
+    client: BinanceFuturesClient,
+    btConfig: BacktestConfig,
+    onProgress: (Float, String) -> Unit
+): Pair<com.nexo.binance.core.model.BacktestResult, List<com.nexo.binance.core.model.SignalAuditRecord>> {
+    val candles = loadCandlesForBacktest(localStore, btConfig, onProgress)
+    val endMs = System.currentTimeMillis()
+    val startMs = endMs - btConfig.days * 86_400_000L
+    val tel = com.nexo.binance.core.data.network.BinanceTelemetryClient(client)
+    val fundingMap = btConfig.symbols.associateWith { sym -> tel.fetchFundingHistory(sym, startMs, endMs) }
+    return com.nexo.binance.core.engine.UnifiedBacktestRunner.run(btConfig, candles, fundingMap, onProgress)
+}
+
 internal suspend fun runGridSearchWithCache(
     localStore: LocalBotStore,
     btConfig: BacktestConfig,
