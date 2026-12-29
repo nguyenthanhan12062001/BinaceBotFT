@@ -254,10 +254,16 @@ class TradingEngine(
                 val mark = runCatching { exchange.price(symbol) }.getOrDefault(pos.second)
                 slot = syncSlotPosition(slot, pos, mark, cfg, filtersProvider()[symbol]).copy(status = SlotStatus.OPEN)
                 commit(state.copy(slots = state.slots + (key to slot), tradesToday = state.tradesToday + 1))
+                val sideIcon = if (side == PositionSide.LONG) "🟢" else "🔴"
+                val entryStr = DecimalMath.formatPrice(slot.entryPrice.toDouble())
+                val slStr = slot.stopPrice?.toDouble()?.let { DecimalMath.formatPrice(it) } ?: "-"
+                val tpStr = slot.targetPrice?.toDouble()?.let { DecimalMath.formatPrice(it) } ?: "-"
                 onLog(
                     LogLevel.INFO,
                     "TRADE",
-                    "MỞ LỆNH $symbol ${side.id} qty=${DecimalMath.formatQty(pos.first)} @ ${DecimalMath.formatPlain(pos.second)} [${slot.strategy.shortCode}] (${slot.consensusCount}/${slot.totalStrategies})",
+                    "$sideIcon VÀO LỆNH $symbol ${side.id} [${slot.strategy.shortCode}] (${slot.consensusCount}/${slot.totalStrategies})\n" +
+                        "Giá vào: $entryStr | SL: $slStr | TP: $tpStr\n" +
+                        "KL: ${DecimalMath.formatQty(slot.qty)} | Ký quỹ: ${DecimalMath.formatPlain(slot.marginUsdt)} USDT | Rủi ro: ${DecimalMath.formatPlain(slot.riskUsdt)} USDT",
                     true
                 )
             } else {
@@ -496,7 +502,28 @@ class TradingEngine(
                 onLog = onLog
             ).copy(closedTradeEquities = updatedEquities)
             onTradeClosed(buildClosedTradeRecord(slot, res, cfg, nowMs()))
-            onLog(LogLevel.INFO, "TRADE", "ĐÓNG LỆNH ${slot.symbol} ${slot.side.id} [${slot.strategy.shortCode}] net=${DecimalMath.formatPlain(net)} USDT | phí=${DecimalMath.formatPlain(res.totalFee)} | funding=${DecimalMath.formatPlain(res.fundingFee)} | lý do=${slot.closeReason ?: "sl_tp"}", true)
+            val netD = net.toDouble()
+            val entryD = slot.entryPrice.toDouble()
+            val exitD = res.exitPrice.toDouble()
+            val dir = if (slot.side == PositionSide.LONG) 1.0 else -1.0
+            val movePct = if (entryD > 0.0 && exitD > 0.0) ((exitD / entryD - 1.0) * dir * 100.0) else 0.0
+            val roePct = if (slot.marginUsdt > BigDecimal.ZERO) (netD / slot.marginUsdt.toDouble()) * 100.0 else 0.0
+            val resultTag = when {
+                netD > 0.005 -> "✅ RA LỆNH (LÃI)"
+                netD < -0.005 -> "❌ RA LỆNH (LỖ)"
+                else -> "⚪ RA LỆNH (HÒA)"
+            }
+            val exitLabel = if (exitD > 0.0) DecimalMath.formatPrice(exitD) else "-"
+            val reason = slot.closeReason ?: "sl_tp"
+            onLog(
+                LogLevel.INFO,
+                "TRADE",
+                "$resultTag ${slot.symbol} ${slot.side.id} [${slot.strategy.shortCode}]\n" +
+                    "Vào: ${DecimalMath.formatPrice(entryD)} → Ra: $exitLabel (${DecimalMath.formatPct(movePct, signed = true)})\n" +
+                    "Lãi/lỗ ròng: ${DecimalMath.formatUsdt(netD, signed = true)} USDT (ROE ${DecimalMath.formatPct(roePct, signed = true)})\n" +
+                    "KL: ${DecimalMath.formatQty(slot.qty)} | Phí: ${DecimalMath.formatPlain(res.totalFee)} | Funding: ${DecimalMath.formatPlain(res.fundingFee)} | Lý do: $reason",
+                true
+            )
         }
         commit(nextState.copy(slots = nextState.slots - key))
     }

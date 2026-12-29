@@ -1,12 +1,15 @@
 package com.nexo.binance.core.data.runtime
 
+import com.nexo.binance.core.common.DecimalMath
 import com.nexo.binance.core.data.network.BinanceFuturesClient
 import com.nexo.binance.core.data.network.TelegramNotifier
+import com.nexo.binance.core.engine.AnalyticsCalculator
 import com.nexo.binance.core.engine.TradingEngine
 import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.ExchangeFilter
 import com.nexo.binance.core.model.LogLevel
-import com.nexo.binance.core.model.TradeAnalytics
+import com.nexo.binance.core.model.PositionSlot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -47,8 +50,18 @@ internal class RuntimeMaintenanceHelper(
     private val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
         timeZone = TimeZone.getTimeZone("UTC")
     }
+    private val localDateTimeFmt = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault())
+    private val localDateFmt = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
+    private val localDayKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+    private val localTimeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val localDateTimeShortFmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
 
     private fun utcDay(ms: Long): String = synchronized(dayFmt) { dayFmt.format(Date(ms)) }
+    private fun localDateTime(ms: Long): String = synchronized(localDateTimeFmt) { localDateTimeFmt.format(Date(ms)) }
+    private fun localDate(ms: Long): String = synchronized(localDateFmt) { localDateFmt.format(Date(ms)) }
+    private fun localDayKey(ms: Long): String = synchronized(localDayKeyFmt) { localDayKeyFmt.format(Date(ms)) }
+    private fun localTime(ms: Long): String = synchronized(localTimeFmt) { localTimeFmt.format(Date(ms)) }
+    private fun localShortDateTime(ms: Long): String = synchronized(localDateTimeShortFmt) { localDateTimeShortFmt.format(Date(ms)) }
 
     fun markStarted(nowMs: Long = System.currentTimeMillis()) {
         startedAtMs = nowMs
@@ -163,25 +176,47 @@ internal class RuntimeMaintenanceHelper(
     suspend fun sendReportsIfDue(
         statusLabel: String,
         equity: Double,
-        openSlots: Int,
+        realizedBalance: Double,
+        unrealizedPnl: Double,
+        openSlots: List<PositionSlot>,
         wsConnected: Boolean,
-        analyticsProvider: suspend () -> TradeAnalytics
+        tradesProvider: suspend () -> List<ClosedTradeRecord>,
+        startBalance: Double
     ) {
         val now = System.currentTimeMillis()
-        if (now - lastHeartbeatMs >= HEARTBEAT_MS) {
+        val reportIntervalMs = if (openSlots.isNotEmpty()) REPORT_ACTIVE_MS else REPORT_IDLE_MS
+        val reportDue = now - lastHeartbeatMs >= reportIntervalMs
+        val todayUtc = utcDay(now)
+        val dailyRolloverDue = lastSummaryDayUtc.isNotBlank() && todayUtc != lastSummaryDayUtc
+        if (!reportDue && !dailyRolloverDue) return
+
+        val trades = runCatching { tradesProvider() }.getOrDefault(emptyList())
+
+        if (reportDue) {
             lastHeartbeatMs = now
-            val uptimeH = ((now - startedAtMs) / 3_600_000.0).coerceAtLeast(0.0)
-            val msg = "💓 BotFT Heartbeat | $statusLabel\n" +
-                "Equity: ${fmt2(equity)} USDT | Vị thế mở: $openSlots\n" +
-                "WS: ${if (wsConnected) "OK" else "Fallback"} | Uptime: ${fmt1(uptimeH)}h"
+            val msg = formatStatusReport(
+                header = "📡 BotFT Báo cáo định kỳ",
+                nowMs = now,
+                statusLabel = statusLabel,
+                equity = equity,
+                realizedBalance = realizedBalance,
+                unrealizedPnl = unrealizedPnl,
+                openSlots = openSlots,
+                wsConnected = wsConnected,
+                trades = trades,
+                startBalance = startBalance
+            )
             telegram.sendStatusReport(msg)
         }
 
-        val today = utcDay(now)
-        if (lastSummaryDayUtc.isNotBlank() && today != lastSummaryDayUtc) {
+        if (dailyRolloverDue) {
             val prevDay = lastSummaryDayUtc
-            lastSummaryDayUtc = today
-            val a = runCatching { analyticsProvider() }.getOrNull()
+            lastSummaryDayUtc = todayUtc
+            val prevDayTrades = trades.filter { utcDay(it.closeTimeMs) == prevDay }
+            val prevNet = prevDayTrades.sumOf { it.netPnl }
+            val prevWins = prevDayTrades.count { it.netPnl > 0.0 }
+            val prevLosses = prevDayTrades.count { it.netPnl <= 0.0 }
+            val a = AnalyticsCalculator.compute(trades, startBalance)
             val topSkips = skipCounts.entries
                 .sortedByDescending { it.value.get() }
                 .take(3)
@@ -190,15 +225,71 @@ internal class RuntimeMaintenanceHelper(
             skipCounts.clear()
             val summary = buildString {
                 appendLine("📊 Tổng kết ngày $prevDay (UTC)")
-                appendLine("Equity: ${fmt2(equity)} USDT | Vị thế mở: $openSlots")
-                if (a != null) {
-                    appendLine("Lệnh: ${a.totalTrades} | Win: ${fmt1(a.winRatePct)}% | PF: ${fmt2(a.profitFactor)}")
-                    appendLine("PnL ròng: ${String.format(Locale.US, "%+.2f", a.netPnl)} USDT | DD: -${fmt1(a.maxDrawdownPct)}%")
-                }
+                appendLine("🕒 ${localDateTime(now)}")
+                appendLine("Equity: ${fmt2(equity)} USDT | Vị thế mở: ${openSlots.size}")
+                appendLine("Trong ngày: ${prevDayTrades.size} lệnh (${prevWins}T/${prevLosses}B) | Lãi/lỗ: ${DecimalMath.formatUsdt(prevNet, signed = true)} USDT")
+                appendLine("Tổng tích lũy: ${a.totalTrades} lệnh | Win: ${fmt1(a.winRatePct)}% | PF: ${fmt2(a.profitFactor)}")
+                appendLine("PnL ròng: ${DecimalMath.formatUsdt(a.netPnl, signed = true)} USDT | DD: -${fmt1(a.maxDrawdownPct)}%")
                 append("Bỏ qua nhiều nhất: $topSkips")
             }
             telegram.sendStatusReport(summary)
         }
+    }
+
+    fun formatStatusReport(
+        header: String,
+        nowMs: Long,
+        statusLabel: String,
+        equity: Double,
+        realizedBalance: Double,
+        unrealizedPnl: Double,
+        openSlots: List<PositionSlot>,
+        wsConnected: Boolean,
+        trades: List<ClosedTradeRecord>,
+        startBalance: Double
+    ): String {
+        val uptimeH = if (startedAtMs > 0L) ((nowMs - startedAtMs) / 3_600_000.0).coerceAtLeast(0.0) else 0.0
+        val todayKey = localDayKey(nowMs)
+        val todayTrades = trades.filter { localDayKey(it.closeTimeMs) == todayKey }
+        val todayNet = todayTrades.sumOf { it.netPnl }
+        val todayWins = todayTrades.count { it.netPnl > 0.0 }
+        val todayLosses = todayTrades.count { it.netPnl <= 0.0 }
+        val analytics = AnalyticsCalculator.compute(trades, startBalance)
+
+        return buildString {
+            appendLine("$header | $statusLabel")
+            appendLine("🕒 ${localDateTime(nowMs)} | Uptime: ${fmt1(uptimeH)}h | WS: ${if (wsConnected) "OK" else "Fallback"}")
+            appendLine("💼 Equity: ${DecimalMath.formatUsdt(equity)} USDT | Số dư: ${DecimalMath.formatUsdt(realizedBalance)} | uPnL: ${DecimalMath.formatUsdt(unrealizedPnl, signed = true)} USDT")
+            if (openSlots.isEmpty()) {
+                appendLine("📌 Đang giữ: Không có vị thế mở")
+            } else {
+                appendLine("📌 Đang giữ (${openSlots.size}):")
+                openSlots.take(6).forEach { slot ->
+                    val entry = slot.entryPrice.toDouble()
+                    val mark = slot.markPrice.toDouble()
+                    val upnl = slot.unrealizedPnl.toDouble()
+                    val slStr = slot.stopPrice?.toDouble()?.let { DecimalMath.formatPrice(it) } ?: "-"
+                    val tpStr = slot.targetPrice?.toDouble()?.let { DecimalMath.formatPrice(it) } ?: "-"
+                    appendLine("• ${slot.symbol} ${slot.side.id} [${slot.strategy.shortCode}] KL:${DecimalMath.formatQty(slot.qty)} | ${DecimalMath.formatPrice(entry)} → ${DecimalMath.formatPrice(mark)} | ${DecimalMath.formatUsdt(upnl, signed = true)} USDT (${DecimalMath.formatPct(slot.unrealizedPnlPct, signed = true)}) | SL:$slStr TP:$tpStr")
+                }
+                if (openSlots.size > 6) appendLine("  ...và ${openSlots.size - 6} vị thế khác")
+            }
+            appendLine("📅 Hôm nay (${localDate(nowMs)}): ${todayTrades.size} lệnh (${todayWins}T/${todayLosses}B) | Lãi/lỗ: ${DecimalMath.formatUsdt(todayNet, signed = true)} USDT")
+            append("📊 Tổng: ${analytics.totalTrades} lệnh | WR: ${fmt1(analytics.winRatePct)}% | PF: ${fmt2(analytics.profitFactor)} | PnL ròng: ${DecimalMath.formatUsdt(analytics.netPnl, signed = true)} USDT")
+            val recent = (if (todayTrades.isNotEmpty()) todayTrades else trades)
+                .sortedByDescending { it.closeTimeMs }
+                .take(4)
+            if (recent.isNotEmpty()) {
+                appendLine()
+                appendLine(if (todayTrades.isNotEmpty()) "🧾 Ra lệnh hôm nay:" else "🧾 Ra lệnh gần nhất:")
+                recent.forEach { t ->
+                    val icon = if (t.netPnl > 0.005) "✅" else if (t.netPnl < -0.005) "❌" else "⚪"
+                    val timeStr = if (todayTrades.isNotEmpty()) localTime(t.closeTimeMs) else localShortDateTime(t.closeTimeMs)
+                    val exitStr = if (t.exitPrice > 0.0) DecimalMath.formatPrice(t.exitPrice) else "-"
+                    appendLine("$icon ${t.symbol} ${t.side.id} [${t.strategy.shortCode}] ${DecimalMath.formatPrice(t.entryPrice)} → $exitStr | ${DecimalMath.formatUsdt(t.netPnl, signed = true)} USDT ($timeStr)")
+                }
+            }
+        }.trimEnd()
     }
 
     private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)
@@ -206,7 +297,8 @@ internal class RuntimeMaintenanceHelper(
 
     companion object {
         private const val FILTER_REFRESH_MS = 6L * 3_600_000L
-        private const val HEARTBEAT_MS = 6L * 3_600_000L
+        private const val REPORT_ACTIVE_MS = 15L * 60_000L
+        private const val REPORT_IDLE_MS = 30L * 60_000L
         private const val NETWORK_RESYNC_GAP_MS = 15_000L
 
         fun buildExchangeClient(

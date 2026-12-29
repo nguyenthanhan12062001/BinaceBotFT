@@ -305,7 +305,12 @@ class BotRuntimeManager(
                     _snapshot.value = prev.copy(engineState = st, status = computeRuntimeStatus(st, prev.pauseNewEntries, prev.isServiceRunning))
                 }
                 startTelegramCommandLoop()
-                logEvent(LogLevel.INFO, "BOOT", RuntimeLoopHelper.formatBootMessage(cfg))
+                logEvent(
+                    LogLevel.INFO,
+                    "BOOT",
+                    "${RuntimeLoopHelper.formatBootMessage(cfg)} | Equity: ${"%.2f".format(java.util.Locale.US, _snapshot.value.equity)} USDT | Cặp: ${cfg.symbols.joinToString(",")}",
+                    isTradeEvent = true
+                )
                 runLoop(eng, exchange, restClient)
             } catch (ce: CancellationException) {
                 throw ce
@@ -336,7 +341,22 @@ class BotRuntimeManager(
                     telegram.pollCommands { cmd ->
                         val snap = _snapshot.value
                         when (cmd) {
-                            "/status" -> "BotFT: ${snap.status.name} | Equity: ${"%.2f".format(snap.equity)} USDT | PnL: ${"%+.2f".format(snap.unrealizedPnl)} | Vị thế: ${snap.engineState.slots.size}"
+                            "/status" -> {
+                                val cfg = _configState.value
+                                val trades = runCatching { localStore.observeTrades().first().filter { it.mode == cfg.mode } }.getOrDefault(emptyList())
+                                maintenance.formatStatusReport(
+                                    header = "📊 BotFT Trạng thái",
+                                    nowMs = System.currentTimeMillis(),
+                                    statusLabel = snap.status.name,
+                                    equity = snap.equity,
+                                    realizedBalance = snap.realizedBalance,
+                                    unrealizedPnl = snap.unrealizedPnl,
+                                    openSlots = snap.engineState.slots.values.toList(),
+                                    wsConnected = snap.wsConnected,
+                                    trades = trades,
+                                    startBalance = cfg.paperBalance.toDouble()
+                                )
+                            }
                             "/pause" -> {
                                 if (!snap.pauseNewEntries && snap.isServiceRunning) togglePauseNewEntries()
                                 "Đã tạm dừng mở lệnh mới (vẫn giữ SL/TP)."
@@ -447,9 +467,16 @@ class BotRuntimeManager(
                     effectiveRiskPct = effRisk,
                     missingSlSymbols = missingSlSyms.distinct()
                 )
-                maintenance.sendReportsIfDue(_snapshot.value.status.name, equity.toDouble(), st.slots.size, _snapshot.value.wsConnected) {
-                    computeAnalytics(localStore.observeTrades().first().filter { it.mode == liveCfg.mode }, liveCfg.paperBalance.toDouble())
-                }
+                maintenance.sendReportsIfDue(
+                    statusLabel = _snapshot.value.status.name,
+                    equity = equity.toDouble(),
+                    realizedBalance = _snapshot.value.realizedBalance,
+                    unrealizedPnl = _snapshot.value.unrealizedPnl,
+                    openSlots = st.slots.values.toList(),
+                    wsConnected = _snapshot.value.wsConnected,
+                    tradesProvider = { localStore.observeTrades().first().filter { it.mode == liveCfg.mode } },
+                    startBalance = liveCfg.paperBalance.toDouble()
+                )
                 val waitMs = (liveCfg.loopSeconds * 1000.0).toLong().coerceAtLeast(3_000L)
                 do { /* drain stale wakes */ } while (networkWakeChannel.tryReceive().isSuccess)
                 withTimeoutOrNull(waitMs) { networkWakeChannel.receive() }
@@ -479,8 +506,13 @@ class BotRuntimeManager(
         loopJob?.cancel()
         loopJob = null
         activeClient = null
-        logEvent(LogLevel.INFO, "BOOT", "BotFT stopped by operator")
         val st = engine?.currentState() ?: _snapshot.value.engineState
+        logEvent(
+            LogLevel.INFO,
+            "BOOT",
+            "BotFT đã dừng bởi người dùng | Equity: ${"%.2f".format(java.util.Locale.US, _snapshot.value.equity)} USDT | Vị thế mở: ${st.slots.size}",
+            isTradeEvent = true
+        )
         _snapshot.value = _snapshot.value.copy(
             isServiceRunning = false, pauseNewEntries = false, aiAutoPaused = false, wsConnected = false,
             status = computeRuntimeStatus(st, false, false)

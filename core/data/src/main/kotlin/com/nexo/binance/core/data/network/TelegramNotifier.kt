@@ -6,6 +6,9 @@ import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -22,6 +25,9 @@ class TelegramNotifier(
         .build()
 ) {
     private val lastSent = ConcurrentHashMap<String, Long>()
+    private val dateTimeFmt = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault())
+
+    private fun formatLocalNow(ms: Long): String = synchronized(dateTimeFmt) { dateTimeFmt.format(Date(ms)) }
 
     fun isConfigured(): Boolean = tokenProvider().isNotBlank() && chatIdProvider().isNotBlank()
 
@@ -33,7 +39,8 @@ class TelegramNotifier(
         val prev = lastSent[key] ?: 0L
         if (!isTradeEvent && now - prev < 300_000L) return
         lastSent[key] = now
-        sendRaw(message)
+        val stamped = if ("🕒" in message) message else "$message\n🕒 ${formatLocalNow(now)}"
+        sendRaw(stamped)
     }
 
     suspend fun sendTestMessage(): Result<String> = withContext(Dispatchers.IO) {
@@ -42,7 +49,7 @@ class TelegramNotifier(
         if (token.isBlank() || chat.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Missing Telegram token or chat ID"))
         }
-        sendRaw("BotFT connection test OK ✅")
+        sendRaw("BotFT connection test OK ✅\n🕒 ${formatLocalNow(System.currentTimeMillis())}")
     }
 
     suspend fun sendStatusReport(text: String) {
