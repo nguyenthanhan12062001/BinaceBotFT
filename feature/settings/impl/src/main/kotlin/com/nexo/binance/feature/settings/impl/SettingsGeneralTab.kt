@@ -88,6 +88,8 @@ internal fun SettingsGeneralTab(
             hasPreviousPresetConfig = st.hasPreviousPresetConfig,
             title = s.scenarioPresetsTitle,
             testTagPrefix = "preset_",
+            config = cfg,
+            onToggleModifier = { toggle, enabled -> onEvent(SettingsUiEvent.ToggleSetting(toggle, enabled)) },
             onSelect = { onEvent(SettingsUiEvent.ApplyScenarioPreset(it)) },
             onRestorePrevious = { onEvent(SettingsUiEvent.RestorePreviousPreset) }
         )

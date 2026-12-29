@@ -54,6 +54,7 @@ enum class StrategyId(val id: String, val shortCode: String, val displayLabel: S
 }
 
 enum class BotScenarioPreset(val id: String) {
+    AI_AUTO("ai_auto"),
     CONSERVATIVE("conservative"),
     ACTIVE_OVERNIGHT("active_overnight"),
     GROWTH_RUNNER("growth_runner"),

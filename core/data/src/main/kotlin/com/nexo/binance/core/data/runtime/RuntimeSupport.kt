@@ -10,6 +10,7 @@ import com.nexo.binance.core.model.AiRiskLevel
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BacktestConfig
 import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotIntelligenceMode
 import com.nexo.binance.core.model.BotMode
 import com.nexo.binance.core.model.BotRuntimeStatus
 import com.nexo.binance.core.model.BotScenarioPreset
@@ -298,6 +299,25 @@ private fun resetPresetBaseline(cur: BotConfig, preset: BotScenarioPreset): BotC
 fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
     val base = resetPresetBaseline(cur, preset)
     return when (preset) {
+        BotScenarioPreset.AI_AUTO -> base.copy(
+            intelligenceMode = BotIntelligenceMode.AI_HYBRID,
+            aiAutoNewsGateEnabled = true,
+            aiPreEntryFilterEnabled = true,
+            aiPositionWatcherEnabled = true,
+            aiAutoTunerEnabled = true,
+            aiPostTradeCoachEnabled = true,
+            aiFailOpenOnError = true,
+            autoFallbackToPureOnLimit = true,
+            regimeRoutingEnabled = true,
+            smartScannerEnabled = true,
+            riskPerTrade = java.math.BigDecimal("0.0040"),
+            maxDailyLossPct = java.math.BigDecimal("0.02"),
+            maxDrawdownPct = java.math.BigDecimal("0.06"),
+            activeStrategies = setOf(
+                StrategyId.TREND, StrategyId.MOMENTUM,
+                StrategyId.MEAN_REVERSION, StrategyId.SQUEEZE
+            )
+        )
         BotScenarioPreset.CONSERVATIVE -> base.copy(
             riskPerTrade = java.math.BigDecimal("0.0025"),
             maxOpenRiskPct = java.math.BigDecimal("0.015"),

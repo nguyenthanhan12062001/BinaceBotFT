@@ -230,6 +230,7 @@ data class BotStrings(
     val aiMemoryEmptyHint: String,
     val clearMemoryBtn: String,
     val scenarioPresetsTitle: String,
+    val presetAiAuto: String,
     val presetConservative: String,
     val presetOvernight: String,
     val presetDanger: String,

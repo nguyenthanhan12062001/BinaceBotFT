@@ -198,6 +198,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             runtime.applyScenarioPreset(preset)
             val label = when (preset) {
+                BotScenarioPreset.AI_AUTO -> "AI Tự quyết (OOS Auto)"
                 BotScenarioPreset.CONSERVATIVE -> "An toàn (Safe)"
                 BotScenarioPreset.ACTIVE_OVERNIGHT -> "Cân bằng (Overnight)"
                 BotScenarioPreset.GROWTH_RUNNER -> "Tăng trưởng (Runner)"
@@ -237,17 +238,16 @@ class SettingsViewModel(
         BotToggle.USE_DEMO_TESTNET -> cur.copy(useDemoTestnetEndpoint = on)
         BotToggle.BASIC_SETTINGS_MODE -> cur.copy(basicSettingsMode = on)
         BotToggle.SKIP_IF_SL_EXCEEDS_CAP -> cur.copy(skipIfSlExceedsCap = on, activeScenarioPreset = null)
-        BotToggle.ANTI_CROWD_MODE -> cur.copy(antiCrowdMode = on, activeScenarioPreset = null)
-        BotToggle.SMART_MONEY_MODE -> cur.copy(smartMoneyMode = on, activeScenarioPreset = null)
-        BotToggle.BTC_BETA_MODE -> cur.copy(btcBetaMode = on, activeScenarioPreset = null)
+        BotToggle.ANTI_CROWD_MODE -> cur.copy(antiCrowdMode = on)
+        BotToggle.SMART_MONEY_MODE -> cur.copy(smartMoneyMode = on)
+        BotToggle.BTC_BETA_MODE -> cur.copy(btcBetaMode = on)
         BotToggle.DANGER_MARKET -> if (on) {
             cur.copy(
                 dangerMarketMode = true,
                 maxAtrPctBase = maxOf(cur.maxAtrPctBase, 0.018),
                 maxSlPct = maxOf(cur.maxSlPct, 0.025),
                 maxSpreadPct = maxOf(cur.maxSpreadPct, 0.0018),
-                maxFundingRateAbs = maxOf(cur.maxFundingRateAbs, 0.0012),
-                activeScenarioPreset = null
+                maxFundingRateAbs = maxOf(cur.maxFundingRateAbs, 0.0012)
             )
         } else {
             cur.copy(
