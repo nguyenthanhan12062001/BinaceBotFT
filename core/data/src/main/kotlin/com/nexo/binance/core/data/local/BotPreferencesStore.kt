@@ -102,7 +102,11 @@ class BotPreferencesStore(private val context: Context) {
             runnerModeEnabled = prefs[KEY_RUNNER_MODE] ?: true,
             freeRollRiskEnabled = prefs[KEY_FREE_ROLL_RISK] ?: false,
             partialTpR = prefs[KEY_PARTIAL_TP_R]?.toDoubleOrNull()?.coerceIn(0.6, 1.5) ?: 1.0,
-            liveConfirmed = prefs[KEY_LIVE_CONFIRMED] ?: false
+            liveConfirmed = prefs[KEY_LIVE_CONFIRMED] ?: false,
+            fullAutoManageEnabled = prefs[KEY_FULL_AUTO_MANAGE] ?: true,
+            activeScenarioPreset = prefs[KEY_SCENARIO_PRESET]?.takeIf { it.isNotBlank() }?.let { id ->
+                BotScenarioPreset.entries.firstOrNull { it.id == id }
+            }
         )
     }
 
@@ -253,6 +257,8 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_BREAKEVEN_R] = config.breakevenR.toString()
             p[KEY_PARTIAL_TP_R] = config.partialTpR.toString()
             p[KEY_LIVE_CONFIRMED] = config.liveConfirmed
+            p[KEY_FULL_AUTO_MANAGE] = config.fullAutoManageEnabled
+            p[KEY_SCENARIO_PRESET] = config.activeScenarioPreset?.id.orEmpty()
         }
     }
 
@@ -337,5 +343,7 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_REAL_CORRELATION = booleanPreferencesKey("real_correlation_enabled")
         private val KEY_LIQ_GUARD = booleanPreferencesKey("liq_guard_enabled")
         private val KEY_LIVE_CONFIRMED = booleanPreferencesKey("live_confirmed")
+        private val KEY_FULL_AUTO_MANAGE = booleanPreferencesKey("full_auto_manage_enabled")
+        private val KEY_SCENARIO_PRESET = stringPreferencesKey("active_scenario_preset")
     }
 }

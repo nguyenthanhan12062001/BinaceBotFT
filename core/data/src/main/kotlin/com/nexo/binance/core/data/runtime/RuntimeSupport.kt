@@ -30,43 +30,6 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
 
-data class LiveRuntimeSnapshot(
-    val isServiceRunning: Boolean = false,
-    val pauseNewEntries: Boolean = false,
-    val aiAutoPaused: Boolean = false,
-    val aiNewsGate: AiNewsGateStatus? = null,
-    val status: BotRuntimeStatus = BotRuntimeStatus.STOPPED,
-    val equity: Double = 2000.0,
-    val realizedBalance: Double = 2000.0,
-    val unrealizedPnl: Double = 0.0,
-    val latencyMs: Long = 0L,
-    val timeOffsetMs: Long = 0L,
-    val timeSynced: Boolean = false,
-    val wsConnected: Boolean = false,
-    val lastSyncError: String? = null,
-    val engineState: EngineState = EngineState(),
-    val marketSnapshots: List<SymbolMarketSnapshot> = emptyList(),
-    val analyzedBySymbol: Map<String, List<AnalyzedCandle>> = emptyMap(),
-    val trendBySymbol: Map<String, List<TrendCandle>> = emptyMap(),
-    val protections: List<ProtectionOrder> = emptyList(),
-    val cachedFiltersCount: Int = 0,
-    val aiQuotaStatus: String = "",
-    val aiRegimeProposal: AiRegimeProposal? = null,
-    val aiPostTradeAudit: AiPostTradeAudit? = null,
-    val smartScannerPicks: List<SmartScanPick> = emptyList(),
-    val serviceStartedAtMs: Long = 0L,
-    val fgsTimeoutWarned: Boolean = false,
-    val aiEffectiveModeLabel: String = "BOT AI",
-    val aiBreakerTripped: Boolean = false,
-    val aiBreakerReason: String = "",
-    val aiBreakerRemainingSec: Long = 0L,
-    val aiDailyQuotaText: String = "",
-    val makerFills: Int = 0,
-    val makerAttempts: Int = 0,
-    val ufrWarning: String? = null,
-    val shadowStatsText: String = ""
-)
-
 internal fun formatNetworkError(err: Throwable): String {
     val raw = err.message ?: err::class.simpleName ?: "Network error"
     return if (raw.contains("HTTP 451")) {
@@ -255,6 +218,7 @@ internal fun mergePostTradeAuditConfig(cur: BotConfig, audit: AiPostTradeAudit):
 
 internal fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig = when (preset) {
     BotScenarioPreset.CONSERVATIVE -> cur.copy(
+        activeScenarioPreset = preset,
         dangerMarketMode = false, signalInterval = "15m", leverage = 3,
         riskPerTrade = java.math.BigDecimal("0.0025"), maxOpenRiskPct = java.math.BigDecimal("0.015"),
         maxPortfolioMarginPct = java.math.BigDecimal("0.20"), maxMarginFraction = java.math.BigDecimal("0.20"),
@@ -269,6 +233,7 @@ internal fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): Bot
         minAtrPctBase = 0.0005, maxAtrPctBase = 0.005, maxSlPct = 0.016, maxSpreadPct = 0.0008, maxFundingRateAbs = 0.0005
     )
     BotScenarioPreset.ACTIVE_OVERNIGHT -> cur.copy(
+        activeScenarioPreset = preset,
         dangerMarketMode = false, signalInterval = "15m", leverage = 3,
         riskPerTrade = java.math.BigDecimal("0.0035"), maxOpenRiskPct = java.math.BigDecimal("0.020"),
         maxPortfolioMarginPct = java.math.BigDecimal("0.30"), maxMarginFraction = java.math.BigDecimal("0.30"),
@@ -286,6 +251,7 @@ internal fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): Bot
         minAtrPctBase = 0.0005, maxAtrPctBase = 0.007, maxSlPct = 0.018, maxSpreadPct = 0.0012, maxFundingRateAbs = 0.0008
     )
     BotScenarioPreset.GROWTH_RUNNER -> cur.copy(
+        activeScenarioPreset = preset,
         dangerMarketMode = false, signalInterval = "15m", leverage = 3,
         riskPerTrade = java.math.BigDecimal("0.0035"), maxOpenRiskPct = java.math.BigDecimal("0.025"),
         maxPortfolioMarginPct = java.math.BigDecimal("0.30"), maxMarginFraction = java.math.BigDecimal("0.30"),
@@ -300,6 +266,7 @@ internal fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): Bot
         minAtrPctBase = 0.0005, maxAtrPctBase = 0.008, maxSlPct = 0.018, maxSpreadPct = 0.0010, maxFundingRateAbs = 0.0006
     )
     BotScenarioPreset.DANGER_HUNTER -> cur.copy(
+        activeScenarioPreset = preset,
         dangerMarketMode = true, signalInterval = "5m", leverage = 3,
         riskPerTrade = java.math.BigDecimal("0.0030"), maxOpenRiskPct = java.math.BigDecimal("0.020"),
         maxPortfolioMarginPct = java.math.BigDecimal("0.25"), maxMarginFraction = java.math.BigDecimal("0.25"),
@@ -317,145 +284,29 @@ internal fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): Bot
         minAtrPctBase = 0.0006, maxAtrPctBase = 0.018, maxSlPct = 0.025, maxSpreadPct = 0.0018, maxFundingRateAbs = 0.0012
     )
     BotScenarioPreset.SCALP_HIGH_WR -> cur.copy(
-        dangerMarketMode = false, signalInterval = "5m", leverage = 3,
-        riskPerTrade = java.math.BigDecimal("0.0045"), maxOpenRiskPct = java.math.BigDecimal("0.025"),
-        maxPortfolioMarginPct = java.math.BigDecimal("0.30"), maxMarginFraction = java.math.BigDecimal("0.30"),
-        maxDailyLossPct = java.math.BigDecimal("0.020"), maxDrawdownPct = java.math.BigDecimal("0.06"),
-        maxSameSidePositions = 3, correlationPenalty = java.math.BigDecimal("0.7"),
+        activeScenarioPreset = preset,
+        fullAutoManageEnabled = true,
+        dangerMarketMode = false, signalInterval = "1m", leverage = 3,
+        riskPerTrade = java.math.BigDecimal("0.0045"), maxOpenRiskPct = java.math.BigDecimal("0.030"),
+        maxPortfolioMarginPct = java.math.BigDecimal("0.35"), maxMarginFraction = java.math.BigDecimal("0.20"),
+        maxDailyLossPct = java.math.BigDecimal("0.025"), maxDrawdownPct = java.math.BigDecimal("0.06"),
+        maxSameSidePositions = 3, correlationPenalty = java.math.BigDecimal("0.85"),
         activeStrategies = setOf(
             StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE,
             StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP
         ),
         entryOrderType = EntryOrderType.LIMIT_MAKER, postOnlyMakerEnabled = true, marketFallbackOnTimeoutEnabled = true,
         regimeRoutingEnabled = true, strictEntryFiltersEnabled = false, trendPullbackEnabled = true,
-        requireConsensus = false, btcMacroFilterEnabled = false, sessionFilterEnabled = false, timeStopBars = 12,
-        breakevenEnabled = true, breakevenR = 0.85, partialTpEnabled = true, partialTpR = 0.85,
+        requireConsensus = false, btcMacroFilterEnabled = false, sessionFilterEnabled = false, timeStopBars = 15,
+        breakevenEnabled = true, breakevenR = 0.65, partialTpEnabled = true, partialTpR = 0.65,
         trailingStopEnabled = true, smartScannerEnabled = true, makerTpEnabled = true,
-        orderflowFilterEnabled = true, rsFundingGuardEnabled = true, runnerModeEnabled = false, freeRollRiskEnabled = false,
-        slAtrOverride = 1.9, rrOverride = 1.25,
-        minAtrPctBase = 0.0004, maxAtrPctBase = 0.009, maxSlPct = 0.018, maxSpreadPct = 0.0010, maxFundingRateAbs = 0.0008
+        orderflowFilterEnabled = true, rsFundingGuardEnabled = false, runnerModeEnabled = false, freeRollRiskEnabled = false,
+        slAtrOverride = 1.35, rrOverride = 1.0,
+        minAtrPctBase = 0.00025, maxAtrPctBase = 0.010, maxSlPct = 0.018, maxSpreadPct = 0.0012, maxFundingRateAbs = 0.0010
     )
 }
 
-internal fun buildLiveLoopSnapshot(
-    prev: LiveRuntimeSnapshot,
-    st: EngineState,
-    eqDouble: Double,
-    realized: Double,
-    uPnl: Double,
-    latencyMs: Long,
-    offsetMs: Long,
-    snaps: List<SymbolMarketSnapshot>,
-    displayAnalyzed: Map<String, List<AnalyzedCandle>>,
-    trendMap: Map<String, List<TrendCandle>>,
-    allProts: List<ProtectionOrder>,
-    quotaSummary: String
-): LiveRuntimeSnapshot = prev.copy(
-    isServiceRunning = true,
-    status = computeRuntimeStatus(st, prev.pauseNewEntries, true),
-    equity = eqDouble,
-    realizedBalance = realized,
-    unrealizedPnl = uPnl,
-    latencyMs = latencyMs,
-    timeOffsetMs = offsetMs,
-    engineState = st,
-    marketSnapshots = snaps,
-    analyzedBySymbol = displayAnalyzed,
-    trendBySymbol = trendMap,
-    protections = allProts,
-    aiQuotaStatus = quotaSummary,
-    lastSyncError = null
-)
 
-internal suspend fun computeLoopSnapshotAndRecord(
-    prev: LiveRuntimeSnapshot,
-    st: EngineState,
-    exchange: com.nexo.binance.core.engine.ExchangeClient,
-    equity: java.math.BigDecimal,
-    liveCfg: BotConfig,
-    localStore: LocalBotStore,
-    lastEquityRecordMs: Long,
-    restClient: BinanceFuturesClient,
-    snaps: List<SymbolMarketSnapshot>,
-    displayAnalyzed: Map<String, List<AnalyzedCandle>>,
-    trendMap: Map<String, List<TrendCandle>>,
-    quotaSummary: String
-): Pair<LiveRuntimeSnapshot, Long> {
-    val allProts = st.slots.values.flatMap { s -> runCatching { exchange.protections(s.symbol, s.side) }.getOrDefault(emptyList()) }
-    val realized = if (exchange is com.nexo.binance.core.engine.PaperExchange) {
-        exchange.snapshot().realizedBalance.toDouble()
-    } else {
-        (equity - st.slots.values.fold(java.math.BigDecimal.ZERO) { acc, s -> acc + s.unrealizedPnl }).toDouble()
-    }
-    val uPnl = st.slots.values.sumOf { it.unrealizedPnl.toDouble() }
-    val eqDouble = equity.toDouble()
-    val peak = st.peakEquity.toDouble()
-    val ddPct = if (peak > 0.0) -((peak - eqDouble) / peak) * 100.0 else 0.0
-    val now = System.currentTimeMillis()
-    val nextRecMs = if (now - lastEquityRecordMs >= 60_000L) {
-        localStore.recordEquity(liveCfg.mode, now, eqDouble, ddPct)
-        now
-    } else {
-        lastEquityRecordMs
-    }
-    val snap = buildLiveLoopSnapshot(
-        prev, st, eqDouble, realized, uPnl, restClient.lastLatencyMs,
-        restClient.currentOffsetMs(), snaps, displayAnalyzed, trendMap, allProts, quotaSummary
-    )
-    return snap to nextRecMs
-}
-
-internal fun buildStartBootSnapshot(
-    prev: LiveRuntimeSnapshot,
-    st: EngineState,
-    latencyMs: Long,
-    offsetMs: Long,
-    filtersCount: Int,
-    initAnalyzed: Map<String, List<AnalyzedCandle>>,
-    initTrend: Map<String, List<TrendCandle>>,
-    initSnaps: List<SymbolMarketSnapshot>
-): LiveRuntimeSnapshot = prev.copy(
-    isServiceRunning = true,
-    pauseNewEntries = false,
-    latencyMs = latencyMs,
-    timeOffsetMs = offsetMs,
-    timeSynced = true,
-    cachedFiltersCount = filtersCount,
-    analyzedBySymbol = initAnalyzed,
-    trendBySymbol = initTrend,
-    marketSnapshots = initSnaps,
-    status = computeRuntimeStatus(st, false, true)
-)
-
-internal suspend fun clearHaltOffline(
-    cfg: BotConfig,
-    stateStore: com.nexo.binance.core.data.local.AtomicStateStore
-): EngineState = stateStore.load(cfg.mode, cfg.paperBalance).copy(haltReason = null).also { stateStore.save(it) }
-
-internal suspend fun resetBaselineOffline(
-    cfg: BotConfig,
-    stateStore: com.nexo.binance.core.data.local.AtomicStateStore
-): EngineState {
-    val loaded = stateStore.load(cfg.mode, cfg.paperBalance)
-    val eq = loaded.paperState.realizedBalance
-    return loaded.copy(dayStartEquity = eq, peakEquity = eq, tradesToday = 0).also { stateStore.save(it) }
-}
-
-internal suspend fun resetPaperOffline(
-    cfg: BotConfig,
-    stateStore: com.nexo.binance.core.data.local.AtomicStateStore,
-    localStore: LocalBotStore
-): EngineState {
-    val fresh = EngineState(
-        mode = BotMode.PAPER,
-        dayStartEquity = cfg.paperBalance,
-        peakEquity = cfg.paperBalance,
-        paperState = com.nexo.binance.core.model.PaperStoreState(realizedBalance = cfg.paperBalance)
-    )
-    stateStore.save(fresh)
-    localStore.clearModeData(BotMode.PAPER)
-    return fresh
-}
 
 internal suspend fun runBacktestWithFunding(
     localStore: LocalBotStore,

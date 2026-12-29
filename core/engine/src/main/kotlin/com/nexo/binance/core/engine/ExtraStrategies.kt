@@ -100,9 +100,10 @@ class LiquiditySweepStrategy : TradingStrategy {
         profile: TimeframeProfile,
         config: BotConfig
     ): PositionSide? {
-        if (signal.size < 18) return null
+        val lookbackBars = if (config.strictEntryFiltersEnabled) 15 else 10
+        if (signal.size < lookbackBars + 2) return null
         val cur = signal.last()
-        val window = signal.subList(max(0, signal.size - 16), signal.size - 1)
+        val window = signal.subList(max(0, signal.size - lookbackBars - 1), signal.size - 1)
         val swingLow = window.minOf { it.candle.low }
         val swingHigh = window.maxOf { it.candle.high }
         val c = cur.candle
@@ -110,8 +111,9 @@ class LiquiditySweepStrategy : TradingStrategy {
         val lowerWick = minOf(c.open, c.close) - c.low
         val upperWick = c.high - maxOf(c.open, c.close)
 
+        val minVolMult = if (config.strictEntryFiltersEnabled) 1.1 else 0.85
         val volAvg = cur.volumeAvg
-        if (volAvg != null && volAvg > 0.0 && c.volume < volAvg * 1.1) return null
+        if (volAvg != null && volAvg > 0.0 && c.volume < volAvg * minVolMult) return null
 
         val rsi = cur.rsi
         val closeRatio = closeLocationRatio(c)
@@ -188,17 +190,19 @@ class VwapReversionStrategy : TradingStrategy {
         val denomPrev = max(prevStd, prevVwap * 0.0005)
         val prevZ = (prev.candle.close - prevVwap) / denomPrev
         val c = cur.candle
+        val minVolMult = if (config.strictEntryFiltersEnabled) 0.9 else 0.75
         val volAvg = cur.volumeAvg
-        if (volAvg != null && volAvg > 0.0 && c.volume < volAvg * 0.9) return null
+        if (volAvg != null && volAvg > 0.0 && c.volume < volAvg * minVolMult) return null
 
+        val minZ = if (config.strictEntryFiltersEnabled) 1.4 else 0.90
         val rsi = cur.rsi
-        val bull = prevZ <= -1.4 && c.close > prev.candle.close && c.close > c.open && c.close < vwap
+        val bull = prevZ <= -minZ && c.close > prev.candle.close && c.close > c.open && c.close < vwap
         if (bull) {
             if (config.strictEntryFiltersEnabled && rsi != null && rsi > 45.0) return null
             return PositionSide.LONG
         }
 
-        val bear = prevZ >= 1.4 && c.close < prev.candle.close && c.close < c.open && c.close > vwap
+        val bear = prevZ >= minZ && c.close < prev.candle.close && c.close < c.open && c.close > vwap
         if (bear) {
             if (config.strictEntryFiltersEnabled && rsi != null && rsi < 55.0) return null
             return PositionSide.SHORT

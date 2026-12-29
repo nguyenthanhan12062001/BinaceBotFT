@@ -21,6 +21,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -44,6 +46,7 @@ import com.nexo.binance.core.designsystem.components.StatusPill
 import com.nexo.binance.core.designsystem.i18n.LocalBotStrings
 import com.nexo.binance.core.designsystem.theme.BotColors
 import com.nexo.binance.core.designsystem.theme.MonoFontFamily
+import com.nexo.binance.core.model.ExchangePositionSnapshot
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.PositionSlot
 import com.nexo.binance.core.model.SlotStatus
@@ -66,14 +69,18 @@ class PositionsViewModel(
         viewModelScope.launch {
             combine(runtime.snapshot, runtime.configState) { snap, cfg ->
                 val eq = snap.equity
-                val riskUsdt = snap.engineState.slots.values.sumOf { it.riskUsdt.toDouble() }
+                val slots = snap.engineState.slots
+                val unmanaged = snap.exchangePositions.filter { it.slotKey !in slots.keys }
+                val riskUsdt = slots.values.sumOf { it.riskUsdt.toDouble() }
                 val usedPct = if (eq > 0.0) (riskUsdt / eq) * 100.0 else 0.0
                 _state.value.copy(
-                    slots = snap.engineState.slots.values.toList(),
+                    slots = slots.values.toList(),
+                    unmanagedPositions = unmanaged,
                     protections = snap.protections,
                     openRiskPctUsed = usedPct,
                     maxOpenRiskPct = cfg.maxOpenRiskPct?.let { it.toDouble() * 100.0 },
-                    leverage = cfg.leverage
+                    leverage = cfg.leverage,
+                    isBotRunning = snap.isServiceRunning
                 )
             }.collect { _state.value = it }
         }
@@ -87,6 +94,16 @@ class PositionsViewModel(
                 val key = _state.value.pendingCloseKey ?: return@launch
                 _state.update { it.copy(pendingCloseKey = null) }
                 runtime.closePosition(key)
+            }
+            is PositionsUiEvent.RequestAdoptExternal -> viewModelScope.launch {
+                runtime.adoptExchangePosition(event.pos.symbol, event.pos.side)
+            }
+            is PositionsUiEvent.RequestCloseExternal -> _state.update { it.copy(pendingExternalClose = event.pos) }
+            PositionsUiEvent.DismissCloseExternal -> _state.update { it.copy(pendingExternalClose = null) }
+            PositionsUiEvent.ConfirmCloseExternal -> viewModelScope.launch {
+                val target = _state.value.pendingExternalClose ?: return@launch
+                _state.update { it.copy(pendingExternalClose = null) }
+                runtime.closeExchangePosition(target.symbol, target.side, target.qty)
             }
             PositionsUiEvent.ToggleProtections -> _state.update { it.copy(protectionsExpanded = !it.protectionsExpanded) }
         }
@@ -107,6 +124,15 @@ fun PositionsScreen(viewModel: PositionsViewModel) {
             onConfirm = { viewModel.onEvent(PositionsUiEvent.ConfirmClose) }
         )
     }
+    st.pendingExternalClose?.let { ext ->
+        ConfirmActionDialog(
+            title = "${s.closePosition}: ${ext.slotKey}?",
+            body = if (s.isVi) "Gửi lệnh MARKET đóng vị thế đang mở trên sàn Binance (${DecimalMath.formatPlain(ext.qty.toBigDecimal())} ${ext.symbol})." else "Sends a MARKET close order for this exchange position.",
+            confirmText = s.confirm,
+            onDismiss = { viewModel.onEvent(PositionsUiEvent.DismissCloseExternal) },
+            onConfirm = { viewModel.onEvent(PositionsUiEvent.ConfirmCloseExternal) }
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -122,7 +148,7 @@ fun PositionsScreen(viewModel: PositionsViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${s.openPositionsTitle} (${st.slots.size})", style = MaterialTheme.typography.headlineSmall)
+                Text("${s.openPositionsTitle} (${st.slots.size + st.unmanagedPositions.size})", style = MaterialTheme.typography.headlineSmall)
                 StatusPill("HEDGE • ISO ${st.leverage}x", BotColors.Profit)
             }
             Spacer(Modifier.height(8.dp))
@@ -135,7 +161,7 @@ fun PositionsScreen(viewModel: PositionsViewModel) {
             )
         }
 
-        if (st.slots.isEmpty()) {
+        if (st.slots.isEmpty() && st.unmanagedPositions.isEmpty()) {
             item {
                 QuantCard {
                     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
@@ -146,6 +172,15 @@ fun PositionsScreen(viewModel: PositionsViewModel) {
         } else {
             items(st.slots, key = { it.key }) { slot ->
                 PositionCard(slot = slot, onClose = { viewModel.onEvent(PositionsUiEvent.RequestClose(slot.key)) })
+            }
+            items(st.unmanagedPositions, key = { "ext_${it.slotKey}" }) { pos ->
+                ExchangeExternalPositionCard(
+                    pos = pos,
+                    canAdopt = st.isBotRunning,
+                    isVi = s.isVi,
+                    onAdopt = { viewModel.onEvent(PositionsUiEvent.RequestAdoptExternal(pos)) },
+                    onClose = { viewModel.onEvent(PositionsUiEvent.RequestCloseExternal(pos)) }
+                )
             }
         }
 
@@ -277,5 +312,75 @@ private fun MetricCell(label: String, value: String, modifier: Modifier = Modifi
     Column(modifier = modifier) {
         Text(label, fontSize = 10.sp, color = BotColors.TextSecondary)
         Text(value, fontFamily = MonoFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BotColors.TextPrimary)
+    }
+}
+
+@Composable
+private fun ExchangeExternalPositionCard(
+    pos: ExchangePositionSnapshot,
+    canAdopt: Boolean,
+    isVi: Boolean,
+    onAdopt: () -> Unit,
+    onClose: () -> Unit
+) {
+    val isLong = pos.side == PositionSide.LONG
+    val sideColor = if (isLong) BotColors.Profit else BotColors.Loss
+    val slMissing = !pos.hasStopLoss
+    QuantCard(borderColor = if (slMissing) BotColors.Warning else BotColors.Cyan) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(pos.symbol, style = MaterialTheme.typography.headlineSmall, fontFamily = MonoFontFamily)
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    StatusPill(pos.side.id, sideColor)
+                    StatusPill("${if (pos.isolated) "ISO" else "CROSS"} ${pos.leverage}x", BotColors.Cyan)
+                    StatusPill(
+                        if (slMissing) (if (isVi) "CHƯA CÓ SL" else "NO SL") else "SL/TP OK",
+                        if (slMissing) BotColors.Loss else BotColors.Profit
+                    )
+                }
+                Text(
+                    if (isVi) "Vị thế đang mở trên Binance (chưa nằm trong slot bot)" else "Exchange position outside bot slots",
+                    fontSize = 10.sp,
+                    color = BotColors.Warning
+                )
+            }
+            Text(
+                text = DecimalMath.formatUsdt(pos.unrealizedPnl, true) + " USDT",
+                fontFamily = MonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp,
+                color = if (pos.unrealizedPnl >= 0) BotColors.Profit else BotColors.Loss
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricCell("KL", pos.qty.toString(), Modifier.weight(1f))
+            MetricCell(if (isVi) "Giá vào" else "Entry", DecimalMath.formatPrice(pos.entryPrice), Modifier.weight(1f))
+            MetricCell(if (isVi) "Giá Mark" else "Mark", DecimalMath.formatPrice(pos.markPrice), Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricCell(if (isVi) "Ký quỹ" else "Margin", DecimalMath.formatUsdt(pos.marginUsdt), Modifier.weight(1f))
+            MetricCell("Liq", if (pos.liquidationPrice > 0.0) DecimalMath.formatPrice(pos.liquidationPrice) else "—", Modifier.weight(1f))
+            MetricCell("Open Ord", "${pos.openOrdersCount}", Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onAdopt,
+                enabled = canAdopt,
+                modifier = Modifier.weight(1f).height(48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BotColors.Accent)
+            ) {
+                Text(if (isVi) "Nhận + Đặt SL/TP" else "Adopt + SL/TP", fontSize = 11.sp, color = BotColors.Background, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onClose,
+                modifier = Modifier.weight(1f).height(48.dp),
+                border = BorderStroke(1.dp, BotColors.Loss)
+            ) {
+                Text(if (isVi) "Đóng trên sàn" else "Close Market", fontSize = 11.sp, color = BotColors.Loss, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
     }
 }

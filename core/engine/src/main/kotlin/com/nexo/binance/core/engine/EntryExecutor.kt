@@ -62,8 +62,19 @@ internal object EntryExecutor {
             return executeMarketSlices(exchange, symbol, side, qty, fallbackPrice, filter, clientOrderId, twapSlices, onLog)
         }
 
-        val waitSteps = if (strategy in REVERSAL_STRATEGIES) 6 else if (strategy in MOMENTUM_STRATEGIES) 2 else 4
-        val pollMs = if (strategy in REVERSAL_STRATEGIES) 2_000L else 1_500L
+        val isFastScalp = cfg.activeProfile.intervalMinutes <= 1
+        val waitSteps = when {
+            isFastScalp && strategy in MOMENTUM_STRATEGIES -> 1
+            isFastScalp -> 3
+            strategy in REVERSAL_STRATEGIES -> 6
+            strategy in MOMENTUM_STRATEGIES -> 2
+            else -> 4
+        }
+        val pollMs = when {
+            isFastScalp -> 1_200L
+            strategy in REVERSAL_STRATEGIES -> 2_000L
+            else -> 1_500L
+        }
         val book = runCatching { exchange.bestBidAsk(symbol) }.getOrNull()
         val rawPx = if (side == PositionSide.LONG) book?.first ?: fallbackPrice else book?.second ?: fallbackPrice
         val makerPx = DecimalMath.roundStep(rawPx, filter.tickSize, if (side == PositionSide.LONG) RoundingMode.DOWN else RoundingMode.UP)

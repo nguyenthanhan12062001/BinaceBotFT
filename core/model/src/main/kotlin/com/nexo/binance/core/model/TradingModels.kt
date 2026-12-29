@@ -107,16 +107,16 @@ data class TimeframeProfile(
                 signalInterval = "1m",
                 trendInterval = "5m",
                 intervalMinutes = 1,
-                slAtr = 2.2,
-                rr = 1.3,
-                minAdx = 18.0,
-                mrMaxAdx = 24.0,
-                volumeMult = 1.25,
-                maxCostR = 0.42,
+                slAtr = 1.6,
+                rr = 1.1,
+                minAdx = 14.0,
+                mrMaxAdx = 27.0,
+                volumeMult = 1.0,
+                maxCostR = 0.50,
                 loopSeconds = 5.0,
-                cooldownMinutes = 25,
-                maxDailyTrades = 24,
-                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM)
+                cooldownMinutes = 15,
+                maxDailyTrades = 48,
+                recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION, StrategyId.LIQUIDITY_SWEEP)
             ),
             TimeframeProfile(
                 signalInterval = "5m",
@@ -224,6 +224,8 @@ data class BotConfig(
     val freeRollRiskEnabled: Boolean = false,
     val partialTpR: Double = 1.0,
     val liveConfirmed: Boolean = false,
+    val fullAutoManageEnabled: Boolean = true,
+    val activeScenarioPreset: BotScenarioPreset? = null,
     val version: String = "7.6.0"
 ) {
     val activeProfile: TimeframeProfile get() = TimeframeProfile.forInterval(signalInterval)

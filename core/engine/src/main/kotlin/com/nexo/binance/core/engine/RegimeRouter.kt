@@ -119,7 +119,11 @@ object RegimeRouter {
             .sortedByDescending { it.second }
             .map { it.first }
         val winScore = maxOf(longScore, shortScore)
-        val minScoreThreshold = if (cfg.requireConsensus && found.size >= 2) 1.50 else 0.55
+        val minScoreThreshold = when {
+            cfg.requireConsensus && found.size >= 2 -> 1.50
+            cfg.activeProfile.intervalMinutes <= 1 -> 0.42
+            else -> 0.55
+        }
         val minMarginDiff = if (longEntries.isNotEmpty() && shortEntries.isNotEmpty()) {
             if (cfg.requireConsensus) 0.90 else 0.30
         } else {

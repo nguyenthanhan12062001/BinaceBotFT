@@ -214,9 +214,15 @@ internal val EN_STRINGS = BotStrings(
     presetConservative = "Safe",
     presetOvernight = "Overnight",
     presetDanger = "Danger Hunt",
-    presetScalpHighWr = "Scalp High-WR",
+    presetScalpHighWr = "Scalp 1m WR",
     dangerMarketToggle = "Danger Market Mode (Wide ATR/SL + Keep News Gate)",
-    dangerActiveBadge = "DANGER"
+    dangerActiveBadge = "DANGER",
+    fullAutoManageToggle = "Full Auto Position Control (Auto-Adopt & SL/TP)",
+    fullAutoManageDesc = "Automatically adopt live exchange positions, place SL/TP & avoid foreign halts",
+    tabGeneral = "General",
+    tabStrategy = "Strategy",
+    tabRiskAi = "Risk & AI",
+    tabApiSafety = "API & Safe"
 )
 
 internal val VI_STRINGS = BotStrings(
@@ -433,7 +439,13 @@ internal val VI_STRINGS = BotStrings(
     presetConservative = "An toàn",
     presetOvernight = "Xuyên đêm",
     presetDanger = "Nguy hiểm",
-    presetScalpHighWr = "Lướt sóng WR",
+    presetScalpHighWr = "Lướt sóng 1m WR",
     dangerMarketToggle = "Chế độ Thị trường Nguy hiểm (Mở trần ATR/SL)",
-    dangerActiveBadge = "NGUY HIỂM"
+    dangerActiveBadge = "NGUY HIỂM",
+    fullAutoManageToggle = "Giao toàn quyền quản lý lệnh sàn (Auto SL/TP)",
+    fullAutoManageDesc = "Tự nhận mọi vị thế mở trên sàn, tự đặt SL/TP bảo vệ & không chặn Halt",
+    tabGeneral = "Chung",
+    tabStrategy = "Chiến lược",
+    tabRiskAi = "Vốn & AI",
+    tabApiSafety = "API & An toàn"
 )

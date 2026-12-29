@@ -98,11 +98,23 @@ class TradingEngine(
     }
 
     suspend fun manage() {
+        val cfg = configProvider()
         val livePositions = exchange.positions()
-        val liveKeys = livePositions.keys.map { "${it.first}:${it.second.id}" }.toSet()
-        for (foreignKey in liveKeys - state.slots.keys) {
-            val expected = "foreign position $foreignKey"
-            if (state.haltReason != expected) halt(expected)
+        ExternalSlotHelper.reconcileForeignPositions(
+            exchange = exchange,
+            livePositions = livePositions,
+            stateProvider = { state },
+            filters = filtersProvider(),
+            cfg = cfg,
+            atrPctProvider = atrPctProvider,
+            nowMs = nowMs(),
+            onCommit = ::commit,
+            onHalt = ::halt,
+            onLog = onLog
+        ) { key, adopted ->
+            filtersProvider()[adopted.symbol]?.let { f ->
+                verifyAndProtectSlot(key, adopted, exchange, cfg, f, onLog, ::halt, ::closeSlot)
+            }
         }
         for (key in state.slots.keys.toList()) {
             val slot = state.slots[key] ?: continue
@@ -161,7 +173,11 @@ class TradingEngine(
         }
 
         if (slot.status == SlotStatus.CLOSING) {
-            reconcileClosingSlot(key, slot)
+            ExternalSlotHelper.reconcileClosing(
+                exchange, key, slot, nowMs(),
+                onReopen = { commit(state.copy(slots = state.slots + (key to it))) },
+                onLog = onLog
+            )
             return
         }
 
@@ -235,25 +251,6 @@ class TradingEngine(
         return true
     }
 
-    private suspend fun reconcileClosingSlot(key: String, slot: PositionSlot) {
-        val closeCid = slot.closeClientOrderId ?: return
-        val status = exchange.orderStatus(slot.symbol, closeCid)
-        val timedOut = nowMs() - (slot.closeTimeMs ?: 0L) > 60_000L
-        if (status in setOf("CANCELED", "REJECTED", "EXPIRED") || (status == null && timedOut)) {
-            commit(state.copy(slots = state.slots + (key to slot.copy(status = SlotStatus.OPEN))))
-        } else if (status == "PARTIALLY_FILLED" || (status == "NEW" && timedOut)) {
-            try {
-                exchange.cancelOrder(slot.symbol, closeCid)
-                val verified = exchange.orderStatus(slot.symbol, closeCid)
-                if (verified in setOf("CANCELED", "EXPIRED", null)) {
-                    commit(state.copy(slots = state.slots + (key to slot.copy(status = SlotStatus.OPEN))))
-                }
-            } catch (exc: Exception) {
-                onLog(LogLevel.WARN, "ENGINE", "Cannot cancel hanging close order $closeCid: ${exc.message}", false)
-            }
-        }
-    }
-
     suspend fun closeSlot(key: String, reason: String) {
         val slot = state.slots[key] ?: return
         val closeCid = newEngineOrderId("CL")
@@ -276,9 +273,26 @@ class TradingEngine(
     }
 
     suspend fun closeAllEmergency() {
-        onLog(LogLevel.CRITICAL, "RISK", "Emergency close requested for ${state.slots.size} positions", true)
+        val live = runCatching { exchange.positions() }.getOrDefault(emptyMap())
+        val unmanaged = live.filterKeys { (sym, side) -> "$sym:${side.id}" !in state.slots }
+        onLog(LogLevel.CRITICAL, "RISK", "Emergency close requested for ${state.slots.size + unmanaged.size} positions", true)
         for (key in state.slots.keys.toList()) closeSlot(key, "emergency_manual")
+        for ((keyPair, posPair) in unmanaged) {
+            runCatching { closeExternalPosition(keyPair.first, keyPair.second, posPair.first) }
+                .onFailure { err -> onLog(LogLevel.WARN, "RISK", "Emergency close ${keyPair.first} failed: ${err.message}", false) }
+        }
     }
+
+    suspend fun adoptExternalPosition(symbol: String, side: PositionSide, filter: ExchangeFilter): Boolean {
+        val cfg = configProvider()
+        return ExternalSlotHelper.adoptExternal(
+            exchange, state, symbol, side, atrPctProvider(symbol), filter, cfg, nowMs(),
+            onCommit = { commit(it) }, onLog = onLog
+        ) { key, adopted -> verifyAndProtectSlot(key, adopted, exchange, cfg, filter, onLog, ::halt, ::closeSlot) }
+    }
+
+    suspend fun closeExternalPosition(symbol: String, side: PositionSide, qty: BigDecimal) =
+        ExternalSlotHelper.closeExternal(exchange, symbol, side, qty, onLog) { manage() }
 
     private suspend fun dropSlot(key: String) {
         scaledTierProgress.remove(key)
@@ -286,11 +300,7 @@ class TradingEngine(
     }
 
     private suspend fun finalizeSlot(key: String, slot: PositionSlot) {
-        scaledTierProgress.remove(key)
         val cfg = configProvider()
-        for (o in exchange.protections(slot.symbol, slot.side)) {
-            runCatching { exchange.cancelProtection(slot.symbol, o.id) }
-        }
         val res = exchange.tradeResult(slot.symbol, slot.side, slot.clientOrderId, slot.openTimeMs)
         var nextState = state
         if (res == null) {
@@ -299,8 +309,17 @@ class TradingEngine(
                 commit(state.copy(slots = state.slots + (key to slot.copy(goneTimeMs = goneSince))))
                 return
             }
+            for (o in exchange.protections(slot.symbol, slot.side)) {
+                runCatching { exchange.cancelProtection(slot.symbol, o.id) }
+            }
+            scaledTierProgress.remove(key)
             halt("unable to retrieve PnL for $key")
+            nextState = state
         } else {
+            scaledTierProgress.remove(key)
+            for (o in exchange.protections(slot.symbol, slot.side)) {
+                runCatching { exchange.cancelProtection(slot.symbol, o.id) }
+            }
             val net = res.netPnl
             val losses = if (net < BigDecimal.ZERO) state.consecutiveLosses + 1 else 0
             val cooldown = AdaptiveCooldown(cfg.cooldownMinutes, cfg.maxCooldownMinutes)

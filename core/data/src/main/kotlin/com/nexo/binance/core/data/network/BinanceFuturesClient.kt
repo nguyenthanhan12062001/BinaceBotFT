@@ -42,7 +42,8 @@ class BinanceFuturesClient(
     private val apiSecret: String = "",
     private val symbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
     private val leverage: Int = 2,
-    private val httpClient: OkHttpClient = defaultClient()
+    private val httpClient: OkHttpClient = defaultClient(),
+    private val leverageProvider: () -> Int = { leverage }
 ) : ExchangeClient {
 
     private val baseUrl: String = when (mode) {
@@ -51,6 +52,7 @@ class BinanceFuturesClient(
     }
 
     @Volatile private var timeOffsetMs: Long = 0L
+    @Volatile private var isHedgeMode: Boolean = true
     @Volatile var lastLatencyMs: Long = 0L
         private set
 
@@ -155,17 +157,35 @@ class BinanceFuturesClient(
     override suspend fun setup() {
         syncServerTime()
         val modeJson = JSONObject(executeSigned("GET", "/fapi/v1/positionSide/dual", emptyMap()))
-        if (!modeJson.optBoolean("dualSidePosition", false)) {
-            executeSigned("POST", "/fapi/v1/positionSide/dual", mapOf("dualSidePosition" to "true"))
-        }
-        val busy = positions().keys.map { it.first }.toSet()
-        for (sym in symbols) {
-            if (sym in busy) continue
-            executeSigned("POST", "/fapi/v1/leverage", mapOf("symbol" to sym, "leverage" to leverage.toString()))
+        var dual = modeJson.optBoolean("dualSidePosition", false)
+        if (!dual) {
             try {
-                executeSigned("POST", "/fapi/v1/marginType", mapOf("symbol" to sym, "marginType" to "ISOLATED"))
+                executeSigned("POST", "/fapi/v1/positionSide/dual", mapOf("dualSidePosition" to "true"))
+                dual = true
             } catch (exc: ExchangeException.Rejected) {
-                if (exc.code != -4046) throw exc
+                when (exc.code) {
+                    -4059 -> dual = true
+                    -4067, -4068 -> dual = false
+                    else -> throw exc
+                }
+            }
+        }
+        isHedgeMode = dual
+        setupSymbols(symbols)
+    }
+
+    suspend fun setupSymbols(targetSymbols: List<String>) {
+        val targetLeverage = leverageProvider().coerceIn(1, 20)
+        val busy = runCatching { positions().keys.map { it.first }.toSet() }.getOrDefault(emptySet())
+        for (sym in targetSymbols) {
+            if (sym in busy) continue
+            runCatching {
+                executeSigned("POST", "/fapi/v1/leverage", mapOf("symbol" to sym, "leverage" to targetLeverage.toString()))
+                try {
+                    executeSigned("POST", "/fapi/v1/marginType", mapOf("symbol" to sym, "marginType" to "ISOLATED"))
+                } catch (exc: ExchangeException.Rejected) {
+                    if (exc.code != -4046) throw exc
+                }
             }
         }
     }
@@ -208,21 +228,7 @@ class BinanceFuturesClient(
 
     override suspend fun positions(): Map<Pair<String, PositionSide>, Pair<BigDecimal, BigDecimal>> {
         val raw = executeSigned("GET", "/fapi/v2/positionRisk", emptyMap())
-        val arr = JSONArray(raw)
-        val out = mutableMapOf<Pair<String, PositionSide>, Pair<BigDecimal, BigDecimal>>()
-        val wanted = symbols.toSet()
-        for (i in 0 until arr.length()) {
-            val p = arr.getJSONObject(i)
-            val sym = p.getString("symbol")
-            if (sym !in wanted) continue
-            val amt = BigDecimal(p.getString("positionAmt")).abs()
-            if (amt > BigDecimal.ZERO) {
-                val side = PositionSide.valueOf(p.getString("positionSide"))
-                val entry = BigDecimal(p.getString("entryPrice"))
-                out[sym to side] = amt to entry
-            }
-        }
-        return out
+        return BinanceAccountReader.parsePositionsMap(raw)
     }
 
     override suspend fun market(
@@ -232,12 +238,12 @@ class BinanceFuturesClient(
         clientOrderId: String,
         close: Boolean
     ) {
-        val params = if (close) {
+        val rawParams = if (close) {
             HedgeModeParams.reduceParams(symbol, side, qty, clientOrderId)
         } else {
             HedgeModeParams.entryParams(symbol, side, qty, clientOrderId)
         }
-        executeSigned("POST", "/fapi/v1/order", params, allowRateRetry = false)
+        executeSigned("POST", "/fapi/v1/order", adaptParams(rawParams, isReduce = close), allowRateRetry = false)
     }
 
     override suspend fun bestBidAsk(symbol: String): Pair<BigDecimal, BigDecimal>? = withContext(Dispatchers.IO) {
@@ -259,7 +265,7 @@ class BinanceFuturesClient(
         price: BigDecimal,
         clientOrderId: String
     ): String {
-        val params = HedgeModeParams.limitTpParams(symbol, side, qty, price, clientOrderId)
+        val params = adaptParams(HedgeModeParams.limitTpParams(symbol, side, qty, price, clientOrderId), isReduce = true)
         val raw = executeSigned("POST", "/fapi/v1/order", params, allowRateRetry = false)
         return runCatching { JSONObject(raw).optString("status", "NEW") }.getOrDefault("NEW")
     }
@@ -271,7 +277,7 @@ class BinanceFuturesClient(
         price: BigDecimal,
         clientOrderId: String
     ): String {
-        val params = HedgeModeParams.limitMakerEntryParams(symbol, side, qty, price, clientOrderId)
+        val params = adaptParams(HedgeModeParams.limitMakerEntryParams(symbol, side, qty, price, clientOrderId))
         val raw = executeSigned("POST", "/fapi/v1/order", params, allowRateRetry = false)
         return runCatching { JSONObject(raw).optString("status", "NEW") }.getOrDefault("NEW")
     }
@@ -293,29 +299,34 @@ class BinanceFuturesClient(
             JSONObject(raw).optJSONArray("orders") ?: JSONArray()
         }
         val out = mutableListOf<ProtectionOrder>()
+        val closeSide = if (side == PositionSide.LONG) "SELL" else "BUY"
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val cid = o.optString("clientAlgoId", "")
-            if (o.optString("positionSide") == side.id && cid.startsWith(PREFIX)) {
+            val pSide = o.optString("positionSide")
+            val sideMatches = pSide == side.id || (!isHedgeMode && (pSide == "BOTH" || pSide.isEmpty()) && o.optString("side") == closeSide)
+            val triggerRaw = o.optString("triggerPrice").ifEmpty { o.optString("stopPrice", "0") }
+            if (sideMatches && cid.startsWith(PREFIX)) {
                 out += ProtectionOrder(
                     id = o.get("algoId").toString(),
                     symbol = symbol,
                     side = side,
                     type = o.optString("orderType").ifEmpty { o.optString("type") },
-                    triggerPrice = BigDecimal(o.getString("triggerPrice")),
+                    triggerPrice = triggerRaw.toBigDecimalOrNull() ?: BigDecimal.ZERO,
                     clientAlgoId = cid,
                     createdAtMs = o.optLong("createTime", 0L)
                 )
             }
         }
         runCatching {
-            val closeSide = if (side == PositionSide.LONG) "SELL" else "BUY"
             val openRaw = executeSigned("GET", "/fapi/v1/openOrders", mapOf("symbol" to symbol))
             val openArr = JSONArray(openRaw)
             for (i in 0 until openArr.length()) {
                 val o = openArr.getJSONObject(i)
                 val cid = o.optString("clientOrderId", "")
-                if (o.optString("type") == "LIMIT" && o.optString("positionSide") == side.id &&
+                val pSide = o.optString("positionSide")
+                val sideMatches = pSide == side.id || (!isHedgeMode && (pSide == "BOTH" || pSide.isEmpty()))
+                if (o.optString("type") == "LIMIT" && sideMatches &&
                     o.optString("side") == closeSide && cid.startsWith(PREFIX)
                 ) {
                     out += ProtectionOrder(
@@ -337,7 +348,7 @@ class BinanceFuturesClient(
         triggerPrice: BigDecimal,
         clientAlgoId: String
     ) {
-        val params = HedgeModeParams.protectionParams(symbol, side, orderType, triggerPrice, clientAlgoId)
+        val params = adaptParams(HedgeModeParams.protectionParams(symbol, side, orderType, triggerPrice, clientAlgoId), isReduce = true)
         executeSigned("POST", "/fapi/v1/algoOrder", params)
     }
 
@@ -376,7 +387,8 @@ class BinanceFuturesClient(
         var exitPx = BigDecimal.ZERO
         for (i in 0 until arr.length()) {
             val t = arr.getJSONObject(i)
-            if (t.optString("positionSide") != side.id) continue
+            val pSide = t.optString("positionSide")
+            if (pSide != side.id && !(!isHedgeMode && (pSide == "BOTH" || pSide.isEmpty()))) continue
             if (t.optString("side") == closeSide) {
                 sawClose = true
                 exitPx = BigDecimal(t.optString("price", "0"))
@@ -472,6 +484,14 @@ class BinanceFuturesClient(
         throw ExchangeException.Ambiguous(lastError?.message ?: "Request failed", lastError)
     }
 
+    private fun adaptParams(params: Map<String, String>, isReduce: Boolean = false): Map<String, String> {
+        if (isHedgeMode) return params
+        val out = LinkedHashMap<String, String>(params)
+        out["positionSide"] = "BOTH"
+        if (isReduce && out["closePosition"] != "true") out["reduceOnly"] = "true"
+        return out
+    }
+
     private fun hmacSha256(data: String, secret: String): String {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
@@ -481,7 +501,7 @@ class BinanceFuturesClient(
     companion object {
         private const val PREFIX = "FVB7"
         private val REJECT_CODES = setOf(
-            -1013, -1102, -1106, -1111, -1116, -2013, -2019, -2022, -4003, -4046, -4061, -4164, -5022
+            -1013, -1102, -1106, -1111, -1116, -2013, -2019, -2022, -4003, -4046, -4059, -4061, -4067, -4068, -4164, -5022
         )
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()

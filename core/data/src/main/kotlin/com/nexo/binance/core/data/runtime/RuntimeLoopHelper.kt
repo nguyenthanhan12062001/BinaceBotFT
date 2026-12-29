@@ -41,7 +41,8 @@ internal object RuntimeLoopHelper {
         val marginPct = cfg.maxPortfolioMarginPct?.multiply(BigDecimal(100))?.stripTrailingZeros()?.toPlainString() ?: "-"
         val riskPct = cfg.riskPerTrade.multiply(BigDecimal(100)).stripTrailingZeros().toPlainString()
         val entryTag = if (cfg.entryOrderType.name == "LIMIT_MAKER") "MAKER-GTX" else "MARKET"
-        return "Khởi động BotFT [${cfg.mode.id.uppercase()} | ${cfg.signalInterval}→${cfg.activeProfile.trendInterval} | ${cfg.leverage}x | Margin≤${marginPct}% | Risk/lệnh=${riskPct}% | $entryTag | ${cfg.intelligenceMode.labelVi}]"
+        val autoTag = if (cfg.fullAutoManageEnabled) "AUTO-FULL" else "HALT-GUARD"
+        return "Khởi động BotFT [${cfg.mode.id.uppercase()} | ${cfg.signalInterval}→${cfg.activeProfile.trendInterval} | ${cfg.leverage}x | Margin≤${marginPct}% | Risk/lệnh=${riskPct}% | $entryTag | $autoTag | ${cfg.intelligenceMode.labelVi}]"
     }
 
     suspend fun routeEntryAdvisor(
@@ -168,6 +169,7 @@ internal object RuntimeLoopHelper {
             onLog(LogLevel.WARN, "SCAN", "SmartScanner không tải được filter cho ${validSyms.joinToString()} — giữ watchlist cũ", false)
             return
         }
+        restClient.setupSymbols(validSyms)
         onFiltersUpdated(fetched)
         prefs.saveConfig(liveCfg.copy(symbols = validSyms))
         onLog(

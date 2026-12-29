@@ -215,7 +215,8 @@ internal fun AiOverlayShellHost(
     val approvals by runtime.control.approvals.items.collectAsState()
     val chatMessages by runtime.control.chatMessages.collectAsState()
     val isChatSending by runtime.control.isChatSending.collectAsState()
-    val pillText = "${snap.engineState.slots.size}L | ${String.format(Locale.US, "%+.1f$", snap.unrealizedPnl)}"
+    val totalOpen = maxOf(snap.engineState.slots.size, snap.exchangePositions.size)
+    val pillText = "${totalOpen}L | ${String.format(Locale.US, "%+.1f$", snap.unrealizedPnl)}"
 
     AiReasoningOverlay(
         mode = cfg.aiOverlayMode,

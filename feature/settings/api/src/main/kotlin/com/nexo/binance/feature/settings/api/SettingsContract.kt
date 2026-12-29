@@ -14,7 +14,47 @@ object SettingsRoute {
     const val ROUTE = "settings"
 }
 
+enum class SettingsTab {
+    GENERAL,
+    STRATEGY,
+    RISK_AI,
+    API_SAFETY
+}
+
+enum class BotToggle {
+    FULL_AUTO_MANAGE,
+    DANGER_MARKET,
+    BREAKEVEN,
+    PARTIAL_TP,
+    TRAILING_STOP,
+    TIME_STOP,
+    STRICT_FILTERS,
+    TREND_PULLBACK,
+    REQUIRE_CONSENSUS,
+    BTC_MACRO,
+    SESSION_FILTER,
+    SMART_SCANNER,
+    REGIME_ROUTING,
+    POST_ONLY_MAKER,
+    MARKET_FALLBACK_TIMEOUT,
+    MAKER_TP,
+    ORDERFLOW_FILTER,
+    RS_FUNDING_GUARD,
+    RUNNER_MODE,
+    FREE_ROLL_RISK,
+    BIOMETRIC_LOCK,
+    AI_NEWS_GATE,
+    AI_PRE_ENTRY,
+    AI_WATCHER,
+    AI_AUTO_TUNER,
+    AI_COACH,
+    AI_AUTO_FALLBACK_PURE,
+    AI_SHADOW,
+    PAPER_WICK_SIM
+}
+
 data class SettingsUiState(
+    val selectedTab: SettingsTab = SettingsTab.GENERAL,
     val language: AppLanguage = AppLanguage.SYSTEM,
     val config: BotConfig = BotConfig(),
     val symbolsText: String = "BTCUSDT,ETHUSDT",
@@ -41,44 +81,28 @@ data class SettingsUiState(
 )
 
 sealed interface SettingsUiEvent {
+    data class SelectTab(val tab: SettingsTab) : SettingsUiEvent
     data class SetLanguage(val language: AppLanguage) : SettingsUiEvent
     data class RequestMode(val mode: BotMode) : SettingsUiEvent
     data object DismissLiveDialog : SettingsUiEvent
     data object ConfirmLiveMode : SettingsUiEvent
+    data class ApplyScenarioPreset(val preset: BotScenarioPreset) : SettingsUiEvent
     data class UpdateSymbols(val raw: String) : SettingsUiEvent
     data class SelectInterval(val interval: String) : SettingsUiEvent
     data class ToggleStrategy(val strategy: StrategyId) : SettingsUiEvent
     data class SelectLeverage(val leverage: Int) : SettingsUiEvent
-    data class SetBreakeven(val enabled: Boolean) : SettingsUiEvent
-    data class SetPaperWickSim(val enabled: Boolean) : SettingsUiEvent
     data class SetEntryOrderType(val orderType: EntryOrderType) : SettingsUiEvent
-    data class SetPartialTp(val enabled: Boolean) : SettingsUiEvent
-    data class SetTrailingStop(val enabled: Boolean) : SettingsUiEvent
-    data class SetStrictFilters(val enabled: Boolean) : SettingsUiEvent
-    data class SetTrendPullback(val enabled: Boolean) : SettingsUiEvent
-    data class SetRequireConsensus(val enabled: Boolean) : SettingsUiEvent
-    data class SetBtcMacroFilter(val enabled: Boolean) : SettingsUiEvent
-    data class SetTimeStop(val enabled: Boolean) : SettingsUiEvent
-    data class SetSessionFilter(val enabled: Boolean) : SettingsUiEvent
-    data class SetBiometricLock(val enabled: Boolean) : SettingsUiEvent
-    data class SetAiAutoNewsGate(val enabled: Boolean) : SettingsUiEvent
-    data class SetAiPreEntryFilter(val enabled: Boolean) : SettingsUiEvent
-    data class SetAiPositionWatcher(val enabled: Boolean) : SettingsUiEvent
-    data class SetAiAutoTuner(val enabled: Boolean) : SettingsUiEvent
-    data class SetAiPostTradeCoach(val enabled: Boolean) : SettingsUiEvent
-    data class SetSmartScanner(val enabled: Boolean) : SettingsUiEvent
-    data class SetRegimeRouting(val enabled: Boolean) : SettingsUiEvent
-    data class SetPostOnlyMaker(val enabled: Boolean) : SettingsUiEvent
-    data class SetMarketFallbackOnTimeout(val enabled: Boolean) : SettingsUiEvent
     data class SetIntelligenceMode(val mode: BotIntelligenceMode) : SettingsUiEvent
-    data class SetAutoFallbackPure(val enabled: Boolean) : SettingsUiEvent
-    data class SetShadowAi(val enabled: Boolean) : SettingsUiEvent
     data class SetAiOverlayMode(val mode: AiOverlayMode) : SettingsUiEvent
-    data class SetMakerTp(val enabled: Boolean) : SettingsUiEvent
-    data class SetOrderflowFilter(val enabled: Boolean) : SettingsUiEvent
-    data class SetRsFundingGuard(val enabled: Boolean) : SettingsUiEvent
-    data class SetRunnerMode(val enabled: Boolean) : SettingsUiEvent
-    data class SetFreeRollRisk(val enabled: Boolean) : SettingsUiEvent
+    data class ToggleSetting(val toggle: BotToggle, val enabled: Boolean) : SettingsUiEvent
+    data class UpdateRiskFields(
+        val maxOpenRisk: String,
+        val maxMargin: String,
+        val riskPerTrade: String,
+        val dailyLoss: String,
+        val maxDd: String,
+        val paperBalance: String
+    ) : SettingsUiEvent
     data class UpdateAdvancedRules(
         val minAtrPct: String,
         val maxAtrPct: String,
@@ -89,16 +113,6 @@ sealed interface SettingsUiEvent {
         val hardMarginCapUsdt: String,
         val slAtrOverride: String,
         val rrOverride: String
-    ) : SettingsUiEvent
-    data class ApplyScenarioPreset(val preset: BotScenarioPreset) : SettingsUiEvent
-    data class SetDangerMarketMode(val enabled: Boolean) : SettingsUiEvent
-    data class UpdateRiskFields(
-        val maxOpenRisk: String,
-        val maxMargin: String,
-        val riskPerTrade: String,
-        val dailyLoss: String,
-        val maxDd: String,
-        val paperBalance: String
     ) : SettingsUiEvent
     data class SaveCredentials(
         val apiKey: String,
@@ -120,4 +134,5 @@ sealed interface SettingsUiEvent {
     data object DismissResetPaper : SettingsUiEvent
     data object ConfirmResetPaper : SettingsUiEvent
     data object ClearHalt : SettingsUiEvent
+    data object DismissStatus : SettingsUiEvent
 }

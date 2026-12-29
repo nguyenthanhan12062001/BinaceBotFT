@@ -6,6 +6,7 @@ import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.BotIntelligenceMode
 import com.nexo.binance.core.model.BotRuntimeStatus
 import com.nexo.binance.core.model.EquityPoint
+import com.nexo.binance.core.model.ExchangePositionSnapshot
 import com.nexo.binance.core.model.LogEvent
 import com.nexo.binance.core.model.PositionSlot
 import com.nexo.binance.core.model.SmartScanPick
@@ -47,6 +48,7 @@ data class DashboardUiState(
     val equityCurve: List<EquityPoint> = emptyList(),
     val marketSnapshots: List<SymbolMarketSnapshot> = emptyList(),
     val activeSlots: List<PositionSlot> = emptyList(),
+    val unmanagedExchangePositions: List<ExchangePositionSnapshot> = emptyList(),
     val strategyBreakdown: Map<StrategyId, Double> = emptyMap(),
     val recentEvents: List<LogEvent> = emptyList(),
     val batteryUnrestricted: Boolean = false,

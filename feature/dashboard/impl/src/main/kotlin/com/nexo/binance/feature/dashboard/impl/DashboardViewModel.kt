@@ -37,8 +37,9 @@ class DashboardViewModel(
             ) { snap, cfg, equityPts, trades, logs ->
                 val es = snap.engineState
                 val eq = snap.equity
+                val unmanaged = snap.exchangePositions.filter { it.slotKey !in es.slots.keys }
                 val currentRiskUsdt = es.slots.values.sumOf { it.riskUsdt.toDouble() }
-                val currentMarginUsdt = es.slots.values.sumOf { it.marginUsdt.toDouble() }
+                val currentMarginUsdt = es.slots.values.sumOf { it.marginUsdt.toDouble() } + unmanaged.sumOf { it.marginUsdt }
                 val riskPct = if (eq > 0.0) (currentRiskUsdt / eq) * 100.0 else 0.0
                 val marginPct = if (eq > 0.0) (currentMarginUsdt / eq) * 100.0 else 0.0
                 val cdLeft = ((es.cooldownUntilMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
@@ -73,11 +74,12 @@ class DashboardViewModel(
                     wsConnected = snap.wsConnected,
                     openRiskPctUsed = riskPct,
                     marginPctUsed = marginPct,
-                    longCount = es.slots.values.count { it.side == PositionSide.LONG },
-                    shortCount = es.slots.values.count { it.side == PositionSide.SHORT },
+                    longCount = es.slots.values.count { it.side == PositionSide.LONG } + unmanaged.count { it.side == PositionSide.LONG },
+                    shortCount = es.slots.values.count { it.side == PositionSide.SHORT } + unmanaged.count { it.side == PositionSide.SHORT },
                     equityCurve = filteredPts,
                     marketSnapshots = snap.marketSnapshots,
                     activeSlots = es.slots.values.toList(),
+                    unmanagedExchangePositions = unmanaged,
                     strategyBreakdown = analytics.strategyBreakdown,
                     recentEvents = logs.take(4),
                     telegramConfigured = runtime.telegram.isConfigured(),

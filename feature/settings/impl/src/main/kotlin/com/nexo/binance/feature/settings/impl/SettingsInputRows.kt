@@ -134,14 +134,21 @@ internal fun SettingsStepperRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 38.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(BotColors.SurfaceTerminal)
-                .border(1.dp, BotColors.Border, RoundedCornerShape(10.dp))
-                .padding(start = 12.dp, end = 4.dp),
+                .border(1.dp, BotColors.Border, RoundedCornerShape(10.dp)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            IconButton(onClick = { bump(step.negate()) }) {
+                Icon(
+                    Icons.Filled.KeyboardArrowDown,
+                    contentDescription = "Decrease $label",
+                    tint = BotColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
@@ -157,35 +164,13 @@ internal fun SettingsStepperRow(
                     .weight(1f)
                     .padding(vertical = 8.dp)
             )
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 26.dp, height = 18.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable { bump(step) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Filled.KeyboardArrowUp,
-                        contentDescription = "Increase $label",
-                        tint = BotColors.TextSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(width = 26.dp, height = 18.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable { bump(step.negate()) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Filled.KeyboardArrowDown,
-                        contentDescription = "Decrease $label",
-                        tint = BotColors.TextSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+            IconButton(onClick = { bump(step) }) {
+                Icon(
+                    Icons.Filled.KeyboardArrowUp,
+                    contentDescription = "Increase $label",
+                    tint = BotColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

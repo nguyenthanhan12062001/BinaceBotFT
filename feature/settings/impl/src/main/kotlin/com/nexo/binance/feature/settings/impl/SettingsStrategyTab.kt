@@ -1,0 +1,198 @@
+package com.nexo.binance.feature.settings.impl
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Balance
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.nexo.binance.core.designsystem.components.QuantCard
+import com.nexo.binance.core.designsystem.components.StatusPill
+import com.nexo.binance.core.designsystem.i18n.BotStrings
+import com.nexo.binance.core.designsystem.theme.BotColors
+import com.nexo.binance.core.model.EntryOrderType
+import com.nexo.binance.core.model.StrategyId
+import com.nexo.binance.feature.settings.api.BotToggle
+import com.nexo.binance.feature.settings.api.SettingsUiEvent
+import com.nexo.binance.feature.settings.api.SettingsUiState
+
+@Composable
+internal fun SettingsStrategyTab(
+    s: BotStrings,
+    st: SettingsUiState,
+    onEvent: (SettingsUiEvent) -> Unit
+) {
+    val cfg = st.config
+    var symbolsDraft by remember(st.symbolsText) { mutableStateOf(st.symbolsText) }
+    var editingSymbols by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        QuantCard {
+            SettingsSectionHeader(Icons.Filled.Schedule, BotColors.Accent, if (s.isVi) "Cặp giao dịch & Khớp lệnh" else "Pairs & Execution")
+
+            SettingsRowFrame(Icons.Filled.Inventory2, BotColors.Accent, s.symbols) {
+                if (!editingSymbols) {
+                    SettingsDropdownBox(
+                        selectedLabel = st.symbolsText,
+                        options = listOf(
+                            "BTCUSDT, ETHUSDT" to "BTCUSDT, ETHUSDT",
+                            "BTCUSDT, ETHUSDT, SOLUSDT" to "BTCUSDT, ETHUSDT, SOLUSDT",
+                            "BTCUSDT, ETHUSDT, SOLUSDT, NEARUSDT" to "BTC, ETH, SOL, NEAR",
+                            "BTCUSDT" to "BTCUSDT",
+                            "__custom__" to if (s.isVi) "Tùy chỉnh…" else "Custom…"
+                        ),
+                        onSelect = { pick ->
+                            if (pick == "__custom__") editingSymbols = true
+                            else {
+                                symbolsDraft = pick
+                                onEvent(SettingsUiEvent.UpdateSymbols(pick))
+                            }
+                        }
+                    )
+                } else {
+                    SettingsInlineInputRow(Icons.Filled.Inventory2, BotColors.Accent, "", symbolsDraft, "BTCUSDT,ETHUSDT") { symbolsDraft = it }
+                }
+            }
+            if (editingSymbols) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Text(
+                        text = if (s.isVi) "Áp dụng cặp" else "Apply Symbols",
+                        color = BotColors.Profit,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                editingSymbols = false
+                                onEvent(SettingsUiEvent.UpdateSymbols(symbolsDraft))
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            val tfMap = listOf("1m" to "1m → 5m (Scalp)", "5m" to "5m → 30m", "15m" to "15m → 1h")
+            val activeTfLabel = tfMap.firstOrNull { it.first == cfg.signalInterval }?.second ?: "5m → 30m"
+            SettingsRowFrame(Icons.Filled.Schedule, BotColors.Accent, s.timeframeProfile) {
+                SettingsDropdownBox(activeTfLabel, tfMap) { onEvent(SettingsUiEvent.SelectInterval(it)) }
+            }
+
+            val levOptions = listOf(1, 2, 3, 5, 10, 20).map { it.toString() to "${it}x ISOLATED" }
+            SettingsRowFrame(Icons.Filled.Balance, BotColors.Accent, s.leverage) {
+                SettingsDropdownBox("${cfg.leverage}x ISOLATED", levOptions) { v ->
+                    v.toIntOrNull()?.let { onEvent(SettingsUiEvent.SelectLeverage(it)) }
+                }
+            }
+
+            HorizontalDivider(color = BotColors.Border, modifier = Modifier.padding(vertical = 4.dp))
+            SettingsToggleRow(Icons.Filled.SwapVert, BotColors.Accent, s.makerOrderToggle, cfg.entryOrderType == EntryOrderType.LIMIT_MAKER) { checked ->
+                onEvent(SettingsUiEvent.SetEntryOrderType(if (checked) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET))
+            }
+            SettingsToggleRow(Icons.Filled.SwapVert, BotColors.Profit, if (s.isVi) "Post-Only GTX thật (Chasing)" else "Post-Only LIMIT_MAKER (GTX)", cfg.postOnlyMakerEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.POST_ONLY_MAKER, it))
+            }
+            SettingsToggleRow(Icons.Filled.Bolt, BotColors.Cyan, if (s.isVi) "Fallback MARKET khi GTX quá giờ" else "Market fallback on GTX timeout", cfg.marketFallbackOnTimeoutEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.MARKET_FALLBACK_TIMEOUT, it))
+            }
+            SettingsToggleRow(Icons.Filled.Search, BotColors.Profit, s.smartScannerToggle, cfg.smartScannerEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.SMART_SCANNER, it))
+            }
+            SettingsToggleRow(Icons.Filled.AutoAwesome, BotColors.Cyan, if (s.isVi) "Regime Routing + Điểm tín hiệu" else "Regime Routing + Signal Score", cfg.regimeRoutingEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.REGIME_ROUTING, it))
+            }
+        }
+
+        QuantCard {
+            SettingsSectionHeader(Icons.Filled.Bolt, BotColors.Accent, s.strategies) {
+                StatusPill("${cfg.activeStrategies.size}/${StrategyId.entries.size}", BotColors.Accent)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                StrategyId.entries.chunked(3).forEach { rowItems ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rowItems.forEach { id ->
+                            val shortLabel = if (id == StrategyId.MEAN_REVERSION) "Mean Rev" else id.displayLabel
+                            StrategyCheckPill(shortLabel, id in cfg.activeStrategies, { onEvent(SettingsUiEvent.ToggleStrategy(id)) }, Modifier.weight(1f), testTag = "strategy_${id.id}")
+                        }
+                        repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+
+        QuantCard {
+            SettingsSectionHeader(Icons.Filled.Shield, BotColors.Profit, if (s.isVi) "Bộ lọc vào lệnh & Thoát lệnh" else "Entry Filters & Exit Plan")
+            SettingsToggleRow(Icons.Filled.Shield, BotColors.Profit, s.strictFiltersToggle, cfg.strictEntryFiltersEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.STRICT_FILTERS, it))
+            }
+            SettingsToggleRow(Icons.AutoMirrored.Filled.ShowChart, BotColors.Accent, s.trendPullbackToggle, cfg.trendPullbackEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.TREND_PULLBACK, it))
+            }
+            SettingsToggleRow(Icons.Filled.Bolt, BotColors.Purple, s.consensusToggle, cfg.requireConsensus) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.REQUIRE_CONSENSUS, it))
+            }
+            SettingsToggleRow(Icons.Filled.Balance, BotColors.Cyan, s.btcMacroToggle, cfg.btcMacroFilterEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.BTC_MACRO, it))
+            }
+            SettingsToggleRow(Icons.Filled.CalendarToday, BotColors.TextSecondary, s.weekendSkipToggle, cfg.sessionFilterEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.SESSION_FILTER, it))
+            }
+            SettingsToggleRow(Icons.Filled.Warning, BotColors.Warning, s.dangerMarketToggle, cfg.dangerMarketMode) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.DANGER_MARKET, it))
+            }
+
+            HorizontalDivider(color = BotColors.Border, modifier = Modifier.padding(vertical = 4.dp))
+            SettingsToggleRow(Icons.Filled.VerifiedUser, BotColors.Profit, s.breakevenToggle, cfg.breakevenEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.BREAKEVEN, it))
+            }
+            SettingsToggleRow(Icons.Filled.PieChart, BotColors.Cyan, s.partialTpToggle, cfg.partialTpEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.PARTIAL_TP, it))
+            }
+            SettingsToggleRow(Icons.AutoMirrored.Filled.ShowChart, BotColors.Warning, s.trailingStopToggle, cfg.trailingStopEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.TRAILING_STOP, it))
+            }
+            SettingsToggleRow(Icons.Filled.Schedule, BotColors.Warning, s.timeStopToggle, cfg.timeStopBars > 0) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.TIME_STOP, it))
+            }
+            SettingsToggleRow(Icons.Filled.SwapVert, BotColors.Profit, if (s.isVi) "TP Maker (phí 0.02%, 0 trượt)" else "Maker TP Exit (0.02% fee)", cfg.makerTpEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.MAKER_TP, it))
+            }
+            SettingsToggleRow(Icons.Filled.AutoFixHigh, BotColors.Profit, s.paperWickToggle, cfg.paperWickSimulation) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.PAPER_WICK_SIM, it))
+            }
+        }
+    }
+}

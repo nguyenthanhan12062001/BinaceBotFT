@@ -24,7 +24,6 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -44,15 +43,9 @@ import com.nexo.binance.core.designsystem.components.StatusPill
 import com.nexo.binance.core.designsystem.i18n.BotStrings
 import com.nexo.binance.core.designsystem.theme.BotColors
 import com.nexo.binance.core.designsystem.theme.MonoFontFamily
-import com.nexo.binance.core.model.LogLevel
 import com.nexo.binance.core.model.PositionSide
-import com.nexo.binance.core.model.StrategyId
 import com.nexo.binance.feature.dashboard.api.DashboardUiEvent
 import com.nexo.binance.feature.dashboard.api.DashboardUiState
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -299,9 +292,10 @@ internal fun DashboardPositionsPeekCard(
     s: BotStrings,
     onOpenPositions: () -> Unit
 ) {
+    val totalCount = st.activeSlots.size + st.unmanagedExchangePositions.size
     QuantCard {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("${s.activePositions} (${st.activeSlots.size})", style = MaterialTheme.typography.titleMedium)
+            Text("${s.activePositions} ($totalCount)", style = MaterialTheme.typography.titleMedium)
             Text(
                 s.viewAll,
                 style = MaterialTheme.typography.bodySmall,
@@ -310,7 +304,7 @@ internal fun DashboardPositionsPeekCard(
             )
         }
         Spacer(Modifier.height(8.dp))
-        if (st.activeSlots.isEmpty()) {
+        if (totalCount == 0) {
             Text(s.noPositions, style = MaterialTheme.typography.bodySmall, color = BotColors.TextMuted)
         } else {
             st.activeSlots.forEach { slot ->
@@ -349,86 +343,23 @@ internal fun DashboardPositionsPeekCard(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun DashboardStrategyBreakdownCard(st: DashboardUiState, s: BotStrings) {
-    QuantCard {
-        Text(s.portfolioBreakdown, style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.height(8.dp))
-        val maxAbs = max(1.0, st.strategyBreakdown.values.maxOfOrNull { abs(it) } ?: 1.0)
-        val palette = mapOf(
-            StrategyId.TREND to BotColors.Profit,
-            StrategyId.MOMENTUM to BotColors.Accent,
-            StrategyId.MEAN_REVERSION to BotColors.Purple,
-            StrategyId.SQUEEZE to BotColors.Cyan,
-            StrategyId.LIQUIDITY_SWEEP to BotColors.Warning,
-            StrategyId.VWAP_REVERSION to BotColors.Profit,
-            StrategyId.VOLATILITY_SPIKE to BotColors.Loss
-        )
-        StrategyId.entries.forEach { id ->
-            val color = palette[id] ?: BotColors.Accent
-            val v = st.strategyBreakdown[id] ?: 0.0
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(id.displayLabel, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(72.dp))
-                LinearProgressIndicator(
-                    progress = { (abs(v) / maxAbs).toFloat().coerceIn(0f, 1f) },
-                    modifier = Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(50)),
-                    color = if (v >= 0) color else BotColors.Loss,
-                    trackColor = BotColors.Border
-                )
-                Text(
-                    DecimalMath.formatUsdt(v, true),
-                    fontFamily = MonoFontFamily,
-                    fontSize = 11.sp,
-                    color = if (v >= 0) BotColors.Profit else BotColors.Loss
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun DashboardRecentEventsCard(
-    st: DashboardUiState,
-    s: BotStrings,
-    onOpenLogs: () -> Unit
-) {
-    QuantCard {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(s.recentEvents, style = MaterialTheme.typography.titleMedium)
-            Text(s.navLogs, style = MaterialTheme.typography.bodySmall, color = BotColors.Accent, modifier = Modifier.clickable { onOpenLogs() }.padding(4.dp))
-        }
-        Spacer(Modifier.height(6.dp))
-        if (st.recentEvents.isEmpty()) {
-            Text(s.noDataYet, style = MaterialTheme.typography.bodySmall, color = BotColors.TextMuted)
-        } else {
-            val fmt = SimpleDateFormat("HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getDefault() }
-            st.recentEvents.forEach { ev ->
-                val stripe = when {
-                    ev.isTradeEvent -> BotColors.Profit
-                    ev.level == LogLevel.CRITICAL -> BotColors.Loss
-                    ev.level == LogLevel.WARN -> BotColors.Warning
-                    else -> BotColors.Accent
-                }
+            st.unmanagedExchangePositions.forEach { pos ->
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenPositions() }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(Modifier.width(3.dp).height(18.dp).background(stripe, RoundedCornerShape(2.dp)))
-                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${pos.symbol} (${pos.leverage}x)", fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        val warn = if (!pos.hasStopLoss) "Ngoài bot • Chưa có SL" else "Ngoài bot • Trên sàn"
+                        Text("${pos.side.id} • $warn", fontSize = 9.sp, fontFamily = MonoFontFamily, color = if (!pos.hasStopLoss) BotColors.Warning else BotColors.Cyan)
+                    }
                     Text(
-                        "${fmt.format(Date(ev.timestampMs))} • ${ev.message}",
+                        text = DecimalMath.formatUsdt(pos.unrealizedPnl, true),
                         fontFamily = MonoFontFamily,
-                        fontSize = 10.sp,
-                        color = BotColors.TextSecondary,
-                        maxLines = 1
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = if (pos.unrealizedPnl >= 0) BotColors.Profit else BotColors.Loss
                     )
                 }
             }
@@ -436,46 +367,3 @@ internal fun DashboardRecentEventsCard(
     }
 }
 
-@Composable
-internal fun DashboardAiAutopilotCard(st: DashboardUiState, s: BotStrings) {
-    val activeFlags = buildList {
-        if (st.config.aiPreEntryFilterEnabled) add("Pre-Entry")
-        if (st.config.aiPositionWatcherEnabled) add("Watcher")
-        if (st.config.aiAutoTunerEnabled) add("Auto-Tuner")
-        if (st.config.aiPostTradeCoachEnabled) add("Coach")
-        if (st.config.smartScannerEnabled) add("Scanner")
-    }
-    if (activeFlags.isEmpty() && st.aiQuotaStatus.isBlank() && st.aiRegimeProposal == null && st.smartScannerPicks.isEmpty()) return
-
-    QuantCard(borderColor = BotColors.Cyan.copy(alpha = 0.45f), containerColor = BotColors.SurfaceTerminal) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(s.aiAutopilotTitle, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = BotColors.Cyan)
-            if (st.aiQuotaStatus.isNotBlank()) {
-                Text(st.aiQuotaStatus, fontSize = 9.sp, fontFamily = MonoFontFamily, color = BotColors.TextMuted)
-            }
-        }
-        if (activeFlags.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            Text(activeFlags.joinToString(" • "), fontSize = 10.sp, fontFamily = MonoFontFamily, color = BotColors.Profit)
-        }
-        st.aiRegimeProposal?.let { prop ->
-            Spacer(Modifier.height(4.dp))
-            val tag = if (prop.applied) "APPLIED" else "SKIPPED"
-            Text(
-                "Tuner [$tag | ${prop.regimeLabel}]: ${prop.targetInterval} | ${prop.targetStrategies.joinToString { it.shortCode }}${prop.verifiedPf?.let { " | PF=${String.format(Locale.US, "%.2f", it)}" }.orEmpty()}",
-                fontSize = 10.sp,
-                fontFamily = MonoFontFamily,
-                color = if (prop.applied) BotColors.Profit else BotColors.TextSecondary
-            )
-        }
-        if (st.smartScannerPicks.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Top Picks: " + st.smartScannerPicks.joinToString(" | ") { "${it.symbol} (${it.reason})" },
-                fontSize = 9.sp,
-                fontFamily = MonoFontFamily,
-                color = BotColors.Accent
-            )
-        }
-    }
-}

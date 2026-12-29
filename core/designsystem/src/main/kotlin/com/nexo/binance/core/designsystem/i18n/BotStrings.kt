@@ -232,7 +232,13 @@ data class BotStrings(
     val presetDanger: String,
     val presetScalpHighWr: String,
     val dangerMarketToggle: String,
-    val dangerActiveBadge: String
+    val dangerActiveBadge: String,
+    val fullAutoManageToggle: String,
+    val fullAutoManageDesc: String,
+    val tabGeneral: String,
+    val tabStrategy: String,
+    val tabRiskAi: String,
+    val tabApiSafety: String
 )
 
 fun stringsFor(language: AppLanguage): BotStrings {

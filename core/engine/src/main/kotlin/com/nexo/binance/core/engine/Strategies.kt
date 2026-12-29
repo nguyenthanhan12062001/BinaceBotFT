@@ -93,8 +93,10 @@ class TrendStrategy : TradingStrategy {
 
         if (config.strictEntryFiltersEnabled && bodyRatio(cur.candle) < 0.35) return null
 
+        val fastNonStrict = !config.strictEntryFiltersEnabled && profile.intervalMinutes <= 5
+        val volMult = if (fastNonStrict) profile.volumeMult * 0.80 else profile.volumeMult
         val volAvg = cur.volumeAvg
-        if (volAvg != null && cur.candle.volume < volAvg * profile.volumeMult) return null
+        if (volAvg != null && cur.candle.volume < volAvg * volMult) return null
 
         val atrPct = cur.atrPct
         val scale = profile.atrScale
@@ -102,24 +104,28 @@ class TrendStrategy : TradingStrategy {
             return null
         }
 
+        val minAdxFloor = if (fastNonStrict) profile.minAdx * 0.75 else profile.minAdx
         val adx = cur.adx
         val plusDi = cur.plusDi
         val minusDi = cur.minusDi
         if (adx != null) {
-            if (adx < profile.minAdx) return null
+            if (adx < minAdxFloor) return null
             if (plusDi == null || minusDi == null) return null
         }
 
         val (trendSide, slopeOk) = hasAlignedSlope(trend)
-        if (!trend.isNullOrEmpty() && (trendSide == null || !slopeOk)) return null
+        val enforceSlope = config.strictEntryFiltersEnabled || profile.intervalMinutes > 1
+        if (enforceSlope && !trend.isNullOrEmpty() && (trendSide == null || !slopeOk)) return null
 
+        val rsiLongRange = if (config.strictEntryFiltersEnabled) 52.0..68.0 else 46.0..74.0
+        val rsiShortRange = if (config.strictEntryFiltersEnabled) 32.0..48.0 else 26.0..54.0
         val close = cur.candle.close
-        val longOk = triggerLong && close >= curFast && rsi in 52.0..68.0 &&
+        val longOk = triggerLong && close >= curFast && rsi in rsiLongRange &&
             (trendSide == null || trendSide == PositionSide.LONG) &&
             (plusDi == null || minusDi == null || plusDi > minusDi)
         if (longOk) return PositionSide.LONG
 
-        val shortOk = triggerShort && close <= curFast && rsi in 32.0..48.0 &&
+        val shortOk = triggerShort && close <= curFast && rsi in rsiShortRange &&
             (trendSide == null || trendSide == PositionSide.SHORT) &&
             (plusDi == null || minusDi == null || minusDi > plusDi)
         if (shortOk) return PositionSide.SHORT
@@ -153,14 +159,19 @@ class MeanReversionStrategy : TradingStrategy {
         val cur = signal.last()
         val lower = cur.bbLower ?: return null
         val upper = cur.bbUpper ?: return null
+        val adxLimit = if (config.strictEntryFiltersEnabled) profile.mrMaxAdx else profile.mrMaxAdx + 3.0
         val adx = cur.adx
-        if (adx != null && adx >= profile.mrMaxAdx) return null
+        if (adx != null && adx >= adxLimit) return null
 
         val prevClose = prev.candle.close
         val curClose = cur.candle.close
+        val wickTouchLong = !config.strictEntryFiltersEnabled &&
+            prev.candle.low <= lower && curClose > lower && curClose > cur.candle.open && curClose > prevClose
+        val wickTouchShort = !config.strictEntryFiltersEnabled &&
+            prev.candle.high >= upper && curClose < upper && curClose < cur.candle.open && curClose < prevClose
         val rawSide = when {
-            prevClose < lower && curClose > lower && curClose > prevClose -> PositionSide.LONG
-            prevClose > upper && curClose < upper && curClose < prevClose -> PositionSide.SHORT
+            (prevClose < lower && curClose > lower && curClose > prevClose) || wickTouchLong -> PositionSide.LONG
+            (prevClose > upper && curClose < upper && curClose < prevClose) || wickTouchShort -> PositionSide.SHORT
             else -> return null
         }
 
@@ -209,14 +220,16 @@ class MomentumStrategy : TradingStrategy {
         profile: TimeframeProfile,
         config: BotConfig
     ): PositionSide? {
-        if (signal.size < 22) return null
+        val lookbackBars = if (!config.strictEntryFiltersEnabled && profile.intervalMinutes <= 5) 10 else 20
+        if (signal.size < lookbackBars + 2) return null
         val cur = signal.last()
         val prev = signal[signal.lastIndex - 1]
-        val window = signal.subList(signal.size - 21, signal.size - 1)
+        val window = signal.subList(signal.size - lookbackBars - 1, signal.size - 1)
         val high = window.maxOf { it.candle.high }
         val low = window.minOf { it.candle.low }
         val volAvg = window.map { it.candle.volume }.average()
-        if (volAvg <= 0.0 || cur.candle.volume < volAvg * 1.2) return null
+        val minVolMult = if (config.strictEntryFiltersEnabled) 1.2 else 1.05
+        if (volAvg <= 0.0 || cur.candle.volume < volAvg * minVolMult) return null
 
         val (trendSide, slopeOk) = hasAlignedSlope(trend)
         if (config.strictEntryFiltersEnabled) {

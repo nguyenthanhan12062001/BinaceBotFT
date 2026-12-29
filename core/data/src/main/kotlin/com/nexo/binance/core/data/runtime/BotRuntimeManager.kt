@@ -135,21 +135,10 @@ class BotRuntimeManager(
 
     suspend fun refreshMarketReadOnly() {
         val cfg = prefs.getConfig()
-        val client = buildClient(cfg)
         runCatching {
-            val sync = client.syncServerTime()
-            if (filters.isEmpty()) filters = client.fetchExchangeFilters(cfg.symbols)
-            val (analyzedMap, trendMap, snaps) = marketFeed.loadMarketSnapshots(client, cfg)
-            _snapshot.value = _snapshot.value.copy(
-                latencyMs = sync.latencyMs,
-                timeOffsetMs = sync.offsetMs,
-                timeSynced = true,
-                lastSyncError = null,
-                analyzedBySymbol = analyzedMap,
-                trendBySymbol = trendMap,
-                marketSnapshots = snaps,
-                cachedFiltersCount = filters.size
-            )
+            val (nextSnap, nextFilters) = refreshMarketReadOnlySnapshot(_snapshot.value, buildClient(cfg), cfg, marketFeed, filters)
+            filters = nextFilters
+            _snapshot.value = nextSnap
         }.onFailure { err ->
             if (err is CancellationException) throw err
             _snapshot.value = _snapshot.value.copy(lastSyncError = formatNetworkError(err))
@@ -172,8 +161,10 @@ class BotRuntimeManager(
                 }
 
                 val sync = restClient.syncServerTime()
-                filters = restClient.fetchExchangeFilters(cfg.symbols)
                 val initialState = stateStore.load(cfg.mode, cfg.paperBalance)
+                val (initOverview, initExPos) = fetchExchangeSyncData(restClient, cfg)
+                val bootSyms = (cfg.symbols + initialState.slots.values.map { it.symbol } + initExPos.map { it.symbol }).distinct()
+                filters = restClient.fetchExchangeFilters(bootSyms)
 
                 val exchange = RuntimeMaintenanceHelper.buildExchangeClient(cfg, initialState.paperState, restClient, marketFeed) { _configState.value }
                 exchange.setup()
@@ -213,9 +204,12 @@ class BotRuntimeManager(
                 marketFeed.ensureWebSocketFor(cfg)
                 _snapshot.value = buildStartBootSnapshot(
                     _snapshot.value, eng.currentState(), sync.latencyMs, sync.offsetMs,
-                    filters.size, initAnalyzed, initTrend, initSnaps
+                    filters.size, initAnalyzed, initTrend, initSnaps, initOverview, initExPos
                 ).copy(serviceStartedAtMs = System.currentTimeMillis(), fgsTimeoutWarned = false)
-                maintenance.startPositionGuardLoop(eng, engineMutex) { st -> _snapshot.value = _snapshot.value.copy(engineState = st) }
+                maintenance.startPositionGuardLoop(eng, engineMutex) { st ->
+                    val prev = _snapshot.value
+                    _snapshot.value = prev.copy(engineState = st, status = computeRuntimeStatus(st, prev.pauseNewEntries, prev.isServiceRunning))
+                }
                 logEvent(LogLevel.INFO, "BOOT", RuntimeLoopHelper.formatBootMessage(cfg))
                 runLoop(eng, exchange, restClient)
             } catch (ce: CancellationException) {
@@ -243,7 +237,7 @@ class BotRuntimeManager(
             try {
                 val liveCfg = _configState.value
                 marketFeed.ensureWebSocketFor(liveCfg)
-                maintenance.refreshFiltersIfDue(restClient, liveCfg) { filters = it }
+                maintenance.refreshFiltersIfDue(restClient, liveCfg) { filters = filters + it }
                 val equity = engineMutex.withLock { eng.account() }
                 marketFeed.refreshTelemetryIfDue(restClient, liveCfg, force = false)
                 guardrails.checkUfrIfDue(restClient, liveCfg)
@@ -287,16 +281,19 @@ class BotRuntimeManager(
                         _snapshot.value = _snapshot.value.copy(smartScannerPicks = picks)
                         RuntimeLoopHelper.handleSmartScannerPicks(
                             picks, liveCfg, st.slots.isNotEmpty(), restClient, prefs,
-                            onFiltersUpdated = { filters = it }, onLog = ::logEvent
+                            onFiltersUpdated = { filters = filters + it }, onLog = ::logEvent
                         )
                     },
                     loadRecentTrades = { localStore.observeTrades().first() },
                     onAutoAudit = { audit -> _snapshot.value = _snapshot.value.copy(aiPostTradeAudit = audit) }
                 )
 
+                val (overview, exPos) = fetchExchangeSyncData(restClient, liveCfg)
+                val missingSyms = exPos.map { it.symbol }.filter { it !in filters }
+                if (missingSyms.isNotEmpty()) filters = filters + restClient.fetchExchangeFilters(missingSyms)
                 val (nextSnap, nextRecMs) = computeLoopSnapshotAndRecord(
                     _snapshot.value, st, exchange, equity, liveCfg, localStore, lastEquityRecordMs,
-                    restClient, snaps, displayAnalyzed, trendMap, ai.quotaSummary()
+                    restClient, snaps, displayAnalyzed, trendMap, ai.quotaSummary(), overview, exPos
                 )
                 lastEquityRecordMs = nextRecMs
                 _snapshot.value = nextSnap.copy(
@@ -410,8 +407,46 @@ class BotRuntimeManager(
     suspend fun closePosition(key: String) = engineMutex.withLock {
         engine?.closeSlot(key, "manual_close"); engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
     }
+    suspend fun adoptExchangePosition(symbol: String, side: PositionSide) = engineMutex.withLock {
+        val eng = engine ?: return@withLock
+        val client = activeClient ?: buildClient(prefs.getConfig())
+        if (symbol !in filters) filters = filters + client.fetchExchangeFilters(listOf(symbol))
+        val filter = filters[symbol] ?: return@withLock
+        if (eng.adoptExternalPosition(symbol, side, filter)) {
+            val st = eng.currentState()
+            _snapshot.value = _snapshot.value.copy(engineState = st, status = computeRuntimeStatus(st, _snapshot.value.pauseNewEntries, _snapshot.value.isServiceRunning))
+        }
+    }
+    suspend fun closeExchangePosition(symbol: String, side: PositionSide, qty: Double) = engineMutex.withLock {
+        val qtyBd = BigDecimal.valueOf(qty)
+        val eng = engine
+        if (eng != null) {
+            eng.closeExternalPosition(symbol, side, qtyBd)
+            val st = eng.currentState()
+            _snapshot.value = _snapshot.value.copy(engineState = st, status = computeRuntimeStatus(st, _snapshot.value.pauseNewEntries, _snapshot.value.isServiceRunning))
+        } else {
+            closeExternalOffline(buildClient(prefs.getConfig()), symbol, side, qtyBd)
+            refreshMarketReadOnly()
+        }
+    }
     suspend fun emergencyCloseAll() = engineMutex.withLock {
-        engine?.closeAllEmergency(); engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
+        val eng = engine
+        if (eng != null) {
+            eng.closeAllEmergency()
+            val st = eng.currentState()
+            _snapshot.value = _snapshot.value.copy(
+                engineState = st,
+                status = computeRuntimeStatus(st, _snapshot.value.pauseNewEntries, _snapshot.value.isServiceRunning)
+            )
+        } else {
+            val cfg = prefs.getConfig()
+            val client = buildClient(cfg)
+            val livePos = com.nexo.binance.core.data.network.BinanceAccountReader.fetchExchangePositionSnapshots(client)
+            for (pos in livePos) {
+                runCatching { closeExternalOffline(client, pos.symbol, pos.side, BigDecimal.valueOf(pos.qty)) }
+            }
+            refreshMarketReadOnly()
+        }
     }
     suspend fun clearSafetyHalt() = engineMutex.withLock {
         val eng = engine
@@ -474,5 +509,12 @@ class BotRuntimeManager(
     fun computeAnalytics(trades: List<ClosedTradeRecord>, startEquity: Double): TradeAnalytics = AnalyticsCalculator.compute(trades, startEquity)
     fun buildTradesCsv(trades: List<ClosedTradeRecord>): String = formatTradesCsv(trades)
     fun buildLogsText(logs: List<LogEvent>): String = formatLogsText(logs)
-    private fun buildClient(cfg: BotConfig) = BinanceFuturesClient(cfg.mode, vault.binanceApiKey, vault.binanceApiSecret, cfg.symbols, cfg.leverage)
+    private fun buildClient(cfg: BotConfig) = BinanceFuturesClient(
+        mode = cfg.mode,
+        apiKey = vault.binanceApiKey,
+        apiSecret = vault.binanceApiSecret,
+        symbols = cfg.symbols,
+        leverage = cfg.leverage,
+        leverageProvider = { _configState.value.leverage }
+    )
 }
