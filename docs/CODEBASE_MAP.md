@@ -26,7 +26,7 @@
   - `backtest` — Multi-mode IS/Validation/Locked-Test simulator (`BacktestScreen`, `BacktestBenchmarkComponents`) w/ multi-symbol selector, quick preset loader, `1m..4h` timeframes, advanced parameter overrides (leverage, risk %, SL×ATR, R:R, Strict/Pullback/Regime/Runner), 4-mode Batch Benchmark leaderboard (`7 Presets`, `Timeframes`, `7 Strategies`, `Exits & Filters`) w/ 1-tap inspect/apply, `BacktestAiCard`, and Grid Top 3.
   - `logs` — Live filterable log stream with `AI`/`SCAN`/`BT` events, pause-scroll, clear, and export.
   - `settings` — Refactored 4-tab layout (`SettingsTab`: `GENERAL`, `STRATEGY`, `RISK_AI`, `API_SAFETY`) w/ unified `BotToggle` event handling, single dismissible status banner, `48.dp` accessible steppers, prominent `Full Auto Position Control` (`fullAutoManageEnabled`), collapsible Quant Overrides (`SettingsRiskAiTab`), 1-tap presets (`SCALP_HIGH_WR` `1m -> 5m` featured), Keystore vault + Gemini model picker + safety recovery actions.
-- Reference/Docs: `/caitien.md`, `/docs/STRATEGY_UPGRADE_PROPOSALS.md`, `/docs/AI_INTEGRATION_PROPOSALS.md`, `/futures_bot_v7/` (pruned to core reference only: `runtime/engine.py`, `runtime/exchange.py`, `config.py`, `README.md`, `CHANGELOG.md`, `HUONG_DAN_BOT.txt`, `VERSION`), `/tinhnangdachot.md` (confirmed spec), `/chuyphathanh.md` (Google Play Creator Program compliance notes).
+- Docs: `docs/CODEBASE_MAP.md`.
 
 ## Entry Points & Core Flows
 1. `BotApplication.onCreate()` -> initializes manual `AppContainer`.
@@ -40,7 +40,7 @@
 - `TradingEngine` — Fail-closed slot state machine (`opening -> open -> closing`), `resolveStrategyVote` majority voting, `entryAdvisor` pre-entry hook with bounded scaling, verify-before-cancel SL/TP replacement (also used by `applyAiWatchAdvice`), Safety Halt (`foreign position` consolidation), safe `finalizeSlot` (preserves protections within 60s grace window), `adoptExternalPosition` / `closeExternalPosition`, real `ClosedTradeRecord` persistence callbacks.
 
 ## Current State
-- Complete multi-module Android project implementing `/lotrinh.md` Phases 1–3, Nhóm 1 & Nhóm 2 of `/caitien.md` (persisted `scaledStep` & paper fees/exit prices, backtest single-trade partial aggregation & fill-bar SL check, resting maker fills, non-blocking/same-candle `reversal`, `ConcurrentHashMap` & diff-based feed cache, scoped `tradeResult`, `StrategyExitGroup` exits, 2-phase trailing, smart `timeStopBars`, unlocked `SmartSymbolScanner`, BOS + Retest), plus crash-proof `Đóng trên sàn` / `Nhận + Đặt SL/TP` / manual close handling with live position mode & `stepSize` quantization.
+- Complete multi-module Android project with persisted `scaledStep` & paper fees/exit prices, backtest single-trade partial aggregation & fill-bar SL check, resting maker fills, non-blocking/same-candle `reversal`, `ConcurrentHashMap` & diff-based feed cache, scoped `tradeResult`, `StrategyExitGroup` exits, 2-phase trailing, smart `timeStopBars`, unlocked `SmartSymbolScanner`, BOS + Retest, crash-proof `Đóng trên sàn` / `Nhận + Đặt SL/TP` / manual close handling with live position mode & `stepSize` quantization, and 15m/30m detailed Telegram reporting.
 - GitHub Actions release workflow created at `.github/workflows/android-release.yml` (unconfirmed on GitHub runner until pushed with the 4 secrets).
 
 ## Conventions & Gotchas
@@ -49,4 +49,4 @@
 - **Direct Gemini REST (No Firebase AI Logic):** AI requests run via `GeminiRestClient` (`x-goog-api-key` header) using user-entered free Gemini API keys so the app works directly on real phones without Firebase provisioning.
 - **Geo-restriction handling:** Cloud emulator IPs may receive Binance USD-M Futures `HTTP 451`; errors are caught and surfaced in Dashboard/Chart banners instead of crashing.
 - **No auto-start or ambiguous retry:** Service uses `START_NOT_STICKY`; ambiguous market entries are reconciled rather than retried.
-- **Play Store note:** Crypto/trading apps are prohibited under the Google Play Creator Program (see `/chuyphathanh.md`).
+- **Play Store note:** Crypto/trading apps are prohibited under the Google Play Creator Program.
