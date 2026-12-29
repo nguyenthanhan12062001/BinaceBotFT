@@ -26,7 +26,8 @@ object SmartExecution {
         liveBid: BigDecimal?,
         liveAsk: BigDecimal?,
         tickSize: BigDecimal,
-        maxChasePct: Double = 0.0012
+        maxChasePct: Double = 0.0012,
+        maxChaseTicks: Int = Int.MAX_VALUE
     ): BigDecimal? {
         if (initialRefPrice <= BigDecimal.ZERO) return null
         val targetRaw = if (side == PositionSide.LONG) liveBid else liveAsk
@@ -34,11 +35,17 @@ object SmartExecution {
         val driftPct = (target.toDouble() - initialRefPrice.toDouble()) / initialRefPrice.toDouble()
         val adverseDrift = if (side == PositionSide.LONG) driftPct else -driftPct
         if (adverseDrift > maxChasePct) return null
-        return DecimalMath.roundStep(
+        val rounded = DecimalMath.roundStep(
             target,
             tickSize,
             if (side == PositionSide.LONG) RoundingMode.DOWN else RoundingMode.UP
         )
+        if (maxChaseTicks < Int.MAX_VALUE && tickSize > BigDecimal.ZERO) {
+            val tickDiff = rounded.subtract(initialRefPrice).abs()
+            val maxTickOffset = tickSize.multiply(BigDecimal.valueOf(maxChaseTicks.toLong()))
+            if (tickDiff > maxTickOffset) return null
+        }
+        return rounded
     }
 
     fun scaledExitLevels(

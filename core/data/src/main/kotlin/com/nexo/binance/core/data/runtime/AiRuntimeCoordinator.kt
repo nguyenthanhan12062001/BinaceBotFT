@@ -279,6 +279,14 @@ class AiRuntimeCoordinator(
         marketFeed, applyWatchAdvice, onVerifiedTunerApply, onTunerProposalOnly, onSmartPicks, loadRecentTrades, onAutoAudit, biasCache
     )
 
+    internal suspend fun checkTradeStarvationIfDue(
+        cfg: BotConfig,
+        snaps: List<SymbolMarketSnapshot>,
+        lastTradeActivityMs: Long,
+        openSlotsCount: Int,
+        skipSummary: String
+    ): AiDiagnosticFinding? = autopilot.checkTradeStarvationIfDue(cfg, snaps, lastTradeActivityMs, openSlotsCount, skipSummary)
+
     companion object {
         // News/macro is checked a few times per day (every 4h ≈ 6 calls/day) to preserve Gemini Free-Tier quota.
         private const val AUTO_POLL_INTERVAL_MS = 4L * 60 * 60_000L

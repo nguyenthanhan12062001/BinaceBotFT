@@ -102,7 +102,10 @@ class DashboardViewModel(
                     profitFactor = analytics.profitFactor,
                     totalClosedTrades = trades.filter { it.mode == cfg.mode }.size,
                     activeRegime = snap.marketSnapshots.firstOrNull()?.adaptiveRegime,
-                    topConvictionScore = snap.marketSnapshots.maxOfOrNull { it.convictionScore ?: 0 }?.takeIf { it > 0 }
+                    topConvictionScore = snap.marketSnapshots.maxOfOrNull { it.convictionScore ?: 0 }?.takeIf { it > 0 },
+                    topSkipSummary = snap.topSkipSummary,
+                    lossStreakRiskHalf = snap.lossStreakRiskHalf,
+                    diagnosticAlertVi = snap.diagnosticAlertVi
                 )
             }.collect { _state.value = it }
         }

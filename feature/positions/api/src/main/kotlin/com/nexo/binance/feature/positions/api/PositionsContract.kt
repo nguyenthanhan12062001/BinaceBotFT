@@ -20,7 +20,8 @@ data class PositionsUiState(
     val pendingExternalClose: ExchangePositionSnapshot? = null,
     val protectionsExpanded: Boolean = true,
     val actionFeedback: String? = null,
-    val actionIsError: Boolean = false
+    val actionIsError: Boolean = false,
+    val estRtCostBySlot: Map<String, Double> = emptyMap()
 )
 
 sealed interface PositionsUiEvent {

@@ -5,6 +5,7 @@ import com.nexo.binance.core.data.runtime.mergeScenarioPreset
 import com.nexo.binance.core.model.AiMarketBias
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.BotScenarioPreset
+import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.StrategyId
 import org.junit.Assert.assertEquals
@@ -186,6 +187,24 @@ class PresetAndScorecardTest {
         assertFalse(safe.smartMoneyMode)
         assertFalse(safe.btcBetaMode)
         assertEquals(BotScenarioPreset.CONSERVATIVE, safe.activeScenarioPreset)
+    }
+
+    @Test
+    fun smartScalp5mPresetConfiguresCorrectly() {
+        val base = BotConfig()
+        val scalp = mergeScenarioPreset(base, BotScenarioPreset.HYPER_SCALP)
+        assertEquals("5m", scalp.signalInterval)
+        assertTrue(scalp.entryOrderType == EntryOrderType.LIMIT_MAKER)
+        assertTrue(scalp.postOnlyMakerEnabled)
+        assertFalse(scalp.marketFallbackOnTimeoutEnabled)
+        assertEquals(1.8, scalp.slAtrOverride!!, 1e-9)
+        assertEquals(1.35, scalp.rrOverride!!, 1e-9)
+        assertEquals(0.95, scalp.breakevenR, 1e-9)
+        assertEquals(0.95, scalp.partialTpR, 1e-9)
+        assertEquals(0.30, scalp.maxCostROverride!!, 1e-9)
+        assertTrue(scalp.strictEntryFiltersEnabled)
+        assertTrue(scalp.btcMacroFilterEnabled)
+        assertTrue(scalp.orderflowFilterEnabled)
     }
 }
 

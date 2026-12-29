@@ -56,9 +56,9 @@ import java.util.Locale
 
 private val BACKTEST_PRESETS: List<Pair<BotScenarioPreset, String>> = listOf(
     BotScenarioPreset.CONSERVATIVE to "An toàn",
-    BotScenarioPreset.ACTIVE_OVERNIGHT to "Cân bằng",
+    BotScenarioPreset.ACTIVE_OVERNIGHT to "Đêm / Sideway",
     BotScenarioPreset.GROWTH_RUNNER to "Gồng sóng",
-    BotScenarioPreset.HYPER_SCALP to "Siêu lướt",
+    BotScenarioPreset.HYPER_SCALP to "Siêu lướt 5m",
     BotScenarioPreset.DANGER_HUNTER to "Biến động",
     BotScenarioPreset.ANTI_CROWD to "Anti-Crowd",
     BotScenarioPreset.SMART_MONEY to "Smart Money"

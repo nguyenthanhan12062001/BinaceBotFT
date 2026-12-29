@@ -39,7 +39,7 @@ object ConvictionScorer {
         flow: OrderflowSnapshot?,
         cfg: BotConfig
     ): ConvictionOutcome {
-        val isHyperScalp = cfg.activeScenarioPreset == BotScenarioPreset.HYPER_SCALP
+        val isSmartScalp = cfg.activeScenarioPreset == BotScenarioPreset.HYPER_SCALP
         var score = 55
         val notes = mutableListOf<String>()
         var adjustedTpPct: Double? = null
@@ -50,7 +50,7 @@ object ConvictionScorer {
             score += 4
             notes += "regime thận trọng (w=${String.format(Locale.US, "%.2f", regimeWeight)})"
         } else {
-            score -= if (isHyperScalp) 4 else 10
+            score -= 10
             notes += "chiến lược lệch pha regime"
         }
 
@@ -73,19 +73,15 @@ object ConvictionScorer {
                 }
                 if (roomPct > 0.0 && roomPct < plan.tpPct) {
                     val safeTp = roomPct * 0.90
-                    val minRr = when {
-                        isHyperScalp -> 0.75
-                        isQuietRegime -> 1.05
-                        else -> 1.25
-                    }
-                    val costMult = if (isHyperScalp) 1.5 else 2.5
+                    val minRr = if (isQuietRegime) 1.05 else 1.25
+                    val costMult = 2.5
                     val minCostTarget = SizingUtils.expectedWorthCost(cfg, strategy).toDouble() * costMult
                     if (safeTp / plan.slPct >= minRr && safeTp >= minCostTarget) {
                         adjustedTpPct = safeTp
                         score -= 5
                         notes += "thu TP trước cản (${String.format(Locale.US, "%.2f%%", safeTp * 100)})"
                     } else {
-                        score -= if (isHyperScalp) 10 else 20
+                        score -= 20
                         notes += "cản quá sát (< ${minRr}R hoặc mỏng hơn phí)"
                     }
                 }
@@ -101,7 +97,7 @@ object ConvictionScorer {
             if (aligned) {
                 score += 8
             } else {
-                score -= if (isHyperScalp) 4 else 10
+                score -= 10
                 notes += "ngược xu hướng BTC"
             }
         }
@@ -118,7 +114,7 @@ object ConvictionScorer {
         }
 
         val clamped = score.coerceIn(0, 100)
-        val allowThreshold = if (isHyperScalp) 40 else 50
+        val allowThreshold = if (isSmartScalp) 55 else 50
         val allow = clamped >= allowThreshold
         val scale = when {
             clamped >= 85 -> 1.30

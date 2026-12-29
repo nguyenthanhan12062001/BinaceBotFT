@@ -112,9 +112,9 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
         SettingsPresetMeta(
             preset = BotScenarioPreset.ACTIVE_OVERNIGHT,
             group = PresetGroup.CORE_PROFILE,
-            title = if (vi) "Cân bằng" else "Balanced",
-            description = if (vi) "Ổn định qua đêm, nhịp lệnh vừa phải."
-            else "Steady overnight runs, balanced pace.",
+            title = if (vi) "Đêm / Sideway" else "Smart Overnight",
+            description = if (vi) "15m Maker, SL 2.2 ATR, quét sideway/đêm."
+            else "15m Maker, SL 2.2 ATR, night range.",
             timeframeChip = "15m→1h",
             icon = Icons.Filled.Schedule,
             accent = BotColors.Cyan,
@@ -141,15 +141,15 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             preset = BotScenarioPreset.HYPER_SCALP,
             group = PresetGroup.CORE_PROFILE,
             title = s.presetHyperScalp,
-            description = if (vi) "1m Market, 120 lệnh/ngày, cooldown 3p."
-            else "1m Market, 120/day, 3m cooldown.",
-            timeframeChip = "1m→5m",
+            description = if (vi) "5m Maker, SL 1.8 ATR, R:R 1.35, lọc chặt."
+            else "5m Maker, SL 1.8 ATR, R:R 1.35.",
+            timeframeChip = "5m→30m",
             icon = Icons.Filled.Bolt,
             accent = BotColors.Warning,
-            badge = "3 Modes",
+            badge = "5m Maker",
             testTagSuffix = "hyper_scalp",
             frequencyScore = 5,
-            riskScore = 4,
+            riskScore = 3,
             sidewayFitScore = 5
         ),
         // Legacy mappings retained for backward compatibility with saved prefs/banners

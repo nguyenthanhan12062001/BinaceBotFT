@@ -36,6 +36,13 @@ import java.util.concurrent.atomic.AtomicLong
  * Coordinates the 4 autonomous AI loops (Pre-Entry Filter, Position Watcher,
  * Verified Regime Auto-Tuner, Post-Trade Coach) and Smart Symbol Scanner.
  */
+internal data class AiDiagnosticFinding(
+    val diagnosisVi: String,
+    val fixLabelVi: String,
+    val fixToken: String,
+    val skipBreakdown: String
+)
+
 internal class AiAutopilotCoordinator(
     private val gemini: GeminiRestClient,
     private val localStore: LocalBotStore,
@@ -46,6 +53,7 @@ internal class AiAutopilotCoordinator(
     private val lastWatchMs = AtomicLong(0L)
     private val lastTunerMs = AtomicLong(0L)
     private val lastSmartScanMs = AtomicLong(0L)
+    private val lastDiagnosticMs = AtomicLong(0L)
     private var lastAutoAuditTradeId: String? = null
     private val recentSkipHints = ArrayDeque<String>()
     private val aiScaledEntries = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -217,10 +225,10 @@ internal class AiAutopilotCoordinator(
             onLog(
                 LogLevel.INFO,
                 "AI-TUNE",
-                "ĐỀ XUẤT ĐẠT CHUẨN [${verified.regimeLabel}] (cần duyệt tay): ${verified.targetInterval} | ${verified.targetStrategies.joinToString { it.shortCode }} | ${btDays}d OOS PF=${String.format(Locale.US, "%.2f", oos.profitFactor)} (${oos.trades}/${minOosTrades} lệnh)"
+                "ĐỀ XUẤT ĐẠT CHUẨN [${verified.regimeLabel}]: ${verified.targetPreset?.name ?: verified.targetInterval} | ${verified.targetStrategies.joinToString { it.shortCode }} | ${btDays}d OOS PF=${String.format(Locale.US, "%.2f", oos.profitFactor)} (${oos.trades}/${minOosTrades} lệnh)"
             )
             memory.recordRegimeOutcome(verified)
-            onProposedOnly(verified)
+            onVerifiedApply(verified, candidateBotCfg)
         } else {
             val rejected = rawProposal.copy(
                 verifiedPf = oos?.profitFactor,
@@ -404,9 +412,75 @@ internal class AiAutopilotCoordinator(
         }
     }
 
+    suspend fun checkTradeStarvationIfDue(
+        cfg: BotConfig,
+        snaps: List<SymbolMarketSnapshot>,
+        lastTradeActivityMs: Long,
+        openSlotsCount: Int,
+        skipSummary: String
+    ): AiDiagnosticFinding? {
+        if (openSlotsCount > 0 || lastTradeActivityMs <= 0L) return null
+        val now = System.currentTimeMillis()
+        if (now - lastTradeActivityMs < STARVATION_THRESHOLD_MS) return null
+        val prevDiag = lastDiagnosticMs.get()
+        if (now - prevDiag < STARVATION_COOLDOWN_MS) return null
+        if (!lastDiagnosticMs.compareAndSet(prevDiag, now)) return null
+
+        val hintsSnapshot = synchronized(recentSkipHints) { recentSkipHints.toList() }
+        val avgAtrPct = snaps.mapNotNull { it.atrPct }.takeIf { it.isNotEmpty() }?.average() ?: 0.0
+        val breakdown = skipSummary.ifBlank {
+            hintsSnapshot.groupingBy { it.substringAfter(':').trim().take(22) }
+                .eachCount().entries.sortedByDescending { it.value }.take(3)
+                .joinToString(", ") { "${it.key} (${it.value})" }
+                .ifBlank { "Thiếu xung lực đạt ngưỡng" }
+        }
+        val missingSideway = StrategyId.MEAN_REVERSION !in cfg.activeStrategies ||
+            StrategyId.VWAP_REVERSION !in cfg.activeStrategies
+        val isLowVol = avgAtrPct in 0.0001..0.0022
+        val (fixLabel, fixToken, defaultDiag) = when {
+            missingSideway -> Triple(
+                "Bật full chiến lược Sideway",
+                "df:sideway",
+                "Bot >4h chưa có lệnh do thiếu chiến lược đánh Sideway. Lý do skip: $breakdown"
+            )
+            isLowVol && cfg.activeScenarioPreset != com.nexo.binance.core.model.BotScenarioPreset.ACTIVE_OVERNIGHT -> Triple(
+                "Bật Đêm/Sideway (Maker Range)",
+                "df:overnight",
+                "Thị trường đang siêu êm (ATR ${String.format(Locale.US, "%.2f%%", avgAtrPct * 100)}). Đề xuất bật chế độ Đêm/Sideway Maker Range. Skip: $breakdown"
+            )
+            else -> Triple(
+                "Bật Smart Scalp 5m (Maker)",
+                "df:scalp5m",
+                "Bot >4h chưa có kèo đạt ngưỡng ($breakdown). Có thể chuyển Smart Scalp 5m Maker để bắt nhịp sóng ngắn."
+            )
+        }
+
+        val finalDiag = if (gemini.isConfigured() && !gemini.quota.isBreakerTripped()) {
+            val prompt = """
+You are BotFT Trade Doctor. Bot ran >4h with 0 trades.
+ATR_avg=${String.format(Locale.US, "%.2f%%", avgAtrPct * 100)}, preset=${cfg.activeScenarioPreset?.name ?: "CUSTOM"}, tf=${cfg.signalInterval}, skips=$breakdown.
+Return STRICT JSON: {"diagnosis_vi": "1-2 câu tiếng Việt súc tích giải thích nguyên nhân và gợi ý '$fixLabel'"}
+            """.trimIndent()
+            gemini.runBriefingPrompt(prompt).getOrNull()?.optString("diagnosis_vi")?.takeIf { it.isNotBlank() } ?: defaultDiag
+        } else {
+            defaultDiag
+        }
+
+        onThought(false, "AI-DIAG", finalDiag.take(80), AiThoughtTone.WARNING)
+        onLog(LogLevel.WARN, "AI-DIAG", "Bác sĩ Kèo (>4h 0 lệnh): $finalDiag | $fixLabel")
+        return AiDiagnosticFinding(
+            diagnosisVi = finalDiag,
+            fixLabelVi = fixLabel,
+            fixToken = fixToken,
+            skipBreakdown = breakdown
+        )
+    }
+
     companion object {
         private const val WATCHER_INTERVAL_MS = 10 * 60_000L
         private const val TUNER_INTERVAL_MS = 60 * 60_000L
         private const val SCANNER_INTERVAL_MS = 45 * 60_000L
+        private const val STARVATION_THRESHOLD_MS = 4L * 3_600_000L
+        private const val STARVATION_COOLDOWN_MS = 4L * 3_600_000L
     }
 }

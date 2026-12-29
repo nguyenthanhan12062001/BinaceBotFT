@@ -37,14 +37,13 @@ class SqueezeBreakoutStrategy : TradingStrategy {
         val avgPriorW = widths.average()
         if (avgPriorW <= 0.0) return null
 
-        val isHyperScalp = config.activeScenarioPreset == com.nexo.binance.core.model.BotScenarioPreset.HYPER_SCALP
         // Require prior BB compression and fresh expansion on current candle.
-        val hadCompression = minPriorW <= avgPriorW * (if (isHyperScalp) 0.96 else 0.90) || prevW <= avgPriorW * 0.95
-        val expanding = curW > prevW * (if (isHyperScalp) 1.01 else 1.05)
+        val hadCompression = minPriorW <= avgPriorW * 0.90 || prevW <= avgPriorW * 0.95
+        val expanding = curW > prevW * 1.05
         if (!hadCompression || !expanding) return null
 
         val volAvg = cur.volumeAvg
-        val minVolMult = if (isHyperScalp) profile.volumeMult * 0.70 else profile.volumeMult
+        val minVolMult = profile.volumeMult
         if (volAvg != null && volAvg > 0.0 && cur.candle.volume < volAvg * minVolMult) return null
 
         val atrPct = cur.atrPct
@@ -103,12 +102,7 @@ class LiquiditySweepStrategy : TradingStrategy {
         profile: TimeframeProfile,
         config: BotConfig
     ): PositionSide? {
-        val isHyperScalp = config.activeScenarioPreset == com.nexo.binance.core.model.BotScenarioPreset.HYPER_SCALP
-        val lookbackBars = when {
-            config.strictEntryFiltersEnabled -> 15
-            isHyperScalp -> 6
-            else -> 10
-        }
+        val lookbackBars = if (config.strictEntryFiltersEnabled) 15 else 10
         if (signal.size < lookbackBars + 2) return null
         val cur = signal.last()
         val window = signal.subList(max(0, signal.size - lookbackBars - 1), signal.size - 1)
@@ -119,11 +113,7 @@ class LiquiditySweepStrategy : TradingStrategy {
         val lowerWick = minOf(c.open, c.close) - c.low
         val upperWick = c.high - maxOf(c.open, c.close)
 
-        val minVolMult = when {
-            config.strictEntryFiltersEnabled -> 1.1
-            isHyperScalp -> 0.65
-            else -> 0.85
-        }
+        val minVolMult = if (config.strictEntryFiltersEnabled) 1.1 else 0.85
         val volAvg = cur.volumeAvg
         if (volAvg != null && volAvg > 0.0 && c.volume < volAvg * minVolMult) return null
 
@@ -227,20 +217,11 @@ class VwapReversionStrategy : TradingStrategy {
         val denomPrev = max(prevStd, prevVwap * 0.0005)
         val prevZ = (prev.candle.close - prevVwap) / denomPrev
         val c = cur.candle
-        val isHyperScalp = config.activeScenarioPreset == com.nexo.binance.core.model.BotScenarioPreset.HYPER_SCALP
-        val minVolMult = when {
-            config.strictEntryFiltersEnabled -> 0.9
-            isHyperScalp -> 0.60
-            else -> 0.75
-        }
+        val minVolMult = if (config.strictEntryFiltersEnabled) 0.9 else 0.75
         val volAvg = cur.volumeAvg
         if (volAvg != null && volAvg > 0.0 && c.volume < volAvg * minVolMult) return null
 
-        val minZ = when {
-            config.strictEntryFiltersEnabled -> 1.4
-            isHyperScalp -> 0.55
-            else -> 0.90
-        }
+        val minZ = if (config.strictEntryFiltersEnabled) 1.4 else 0.90
         val rsi = cur.rsi
         val bull = prevZ <= -minZ && c.close > prev.candle.close && c.close > c.open && c.close < vwap
         if (bull) {

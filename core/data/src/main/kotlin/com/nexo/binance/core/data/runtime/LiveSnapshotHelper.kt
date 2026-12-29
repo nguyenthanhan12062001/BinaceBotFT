@@ -61,7 +61,10 @@ data class LiveRuntimeSnapshot(
     val livePrices: Map<String, Double> = emptyMap(),
     val livePricesUpdatedMs: Map<String, Long> = emptyMap(),
     val effectiveRiskPct: Double = 0.0,
-    val missingSlSymbols: List<String> = emptyList()
+    val missingSlSymbols: List<String> = emptyList(),
+    val topSkipSummary: String = "",
+    val lossStreakRiskHalf: Boolean = false,
+    val diagnosticAlertVi: String? = null
 )
 
 internal fun buildLiveLoopSnapshot(
@@ -208,7 +211,8 @@ internal suspend fun resetLossStreakOffline(
     consecutiveLosses = 0,
     cooldownUntilMs = 0L,
     symbolCooldowns = emptyMap(),
-    strategyCooldowns = emptyMap()
+    strategyCooldowns = emptyMap(),
+    lossStreakRiskHalf = false
 ).also { stateStore.save(it) }
 
 internal suspend fun resetPaperOffline(

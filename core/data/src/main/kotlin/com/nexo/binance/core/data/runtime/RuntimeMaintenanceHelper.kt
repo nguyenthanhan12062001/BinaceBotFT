@@ -2,6 +2,7 @@ package com.nexo.binance.core.data.runtime
 
 import com.nexo.binance.core.common.DecimalMath
 import com.nexo.binance.core.data.network.BinanceFuturesClient
+import com.nexo.binance.core.data.network.TelegramCardFormatter
 import com.nexo.binance.core.data.network.TelegramNotifier
 import com.nexo.binance.core.engine.AnalyticsCalculator
 import com.nexo.binance.core.engine.TradingEngine
@@ -10,6 +11,7 @@ import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.ExchangeFilter
 import com.nexo.binance.core.model.LogLevel
 import com.nexo.binance.core.model.PositionSlot
+import com.nexo.binance.core.model.SymbolMarketSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -43,9 +45,12 @@ internal class RuntimeMaintenanceHelper(
     @Volatile private var lastFilterRefreshMs = 0L
     @Volatile private var lastNetworkEventMs = System.currentTimeMillis()
     @Volatile private var lastHeartbeatMs = 0L
+    @Volatile private var lastSkipStatsLogMs = 0L
     @Volatile private var lastSummaryDayUtc = ""
     @Volatile private var startedAtMs = 0L
+    @Volatile private var latestSkipSummary = ""
     private val skipCounts = ConcurrentHashMap<String, AtomicInteger>()
+    private val rolling30mSkips = ConcurrentHashMap<String, AtomicInteger>()
 
     private val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
         timeZone = TimeZone.getTimeZone("UTC")
@@ -67,15 +72,46 @@ internal class RuntimeMaintenanceHelper(
         startedAtMs = nowMs
         lastFilterRefreshMs = nowMs
         lastHeartbeatMs = nowMs
+        lastSkipStatsLogMs = nowMs
         lastNetworkEventMs = nowMs
         lastSummaryDayUtc = utcDay(nowMs)
         skipCounts.clear()
+        rolling30mSkips.clear()
+        latestSkipSummary = ""
     }
 
     fun recordSkip(hint: String) {
-        if (hint.isBlank()) return
-        val bucket = hint.substringBefore(':').substringBefore('(').trim().take(24)
-        if (bucket.isNotEmpty()) skipCounts.computeIfAbsent(bucket) { AtomicInteger(0) }.incrementAndGet()
+        if (hint.isBlank() || hint == "SIGNAL READY") return
+        val bucket = hint.substringBefore(':').substringBefore('(').trim().take(28)
+        if (bucket.isNotEmpty()) {
+            skipCounts.computeIfAbsent(bucket) { AtomicInteger(0) }.incrementAndGet()
+            rolling30mSkips.computeIfAbsent(bucket) { AtomicInteger(0) }.incrementAndGet()
+            latestSkipSummary = formatSkipMap(rolling30mSkips)
+        }
+    }
+
+    fun currentSkipSummary(): String = latestSkipSummary.ifBlank { formatSkipMap(skipCounts) }
+
+    fun flush30mSkipStatsIfDue(nowMs: Long = System.currentTimeMillis()): String {
+        if (nowMs - lastSkipStatsLogMs < SKIP_STATS_INTERVAL_MS) return currentSkipSummary()
+        lastSkipStatsLogMs = nowMs
+        val summary = formatSkipMap(rolling30mSkips)
+        rolling30mSkips.clear()
+        if (summary.isNotBlank()) {
+            latestSkipSummary = summary
+            onLog(LogLevel.INFO, "STATS", "Thống kê lý do skip 30 phút qua: $summary", false)
+        }
+        return currentSkipSummary()
+    }
+
+    private fun formatSkipMap(map: ConcurrentHashMap<String, AtomicInteger>): String {
+        val entries = map.entries.map { it.key to it.value.get() }.filter { it.second > 0 }
+        val total = entries.sumOf { it.second }
+        if (total <= 0) return ""
+        return entries.sortedByDescending { it.second }.take(3).joinToString(", ") { (k, c) ->
+            val pct = (c * 100.0 / total).toInt()
+            "$pct% $k"
+        }
     }
 
     fun wakeGuard() {
@@ -180,10 +216,13 @@ internal class RuntimeMaintenanceHelper(
         unrealizedPnl: Double,
         openSlots: List<PositionSlot>,
         wsConnected: Boolean,
+        snapshots: List<SymbolMarketSnapshot>,
+        cfg: BotConfig,
         tradesProvider: suspend () -> List<ClosedTradeRecord>,
         startBalance: Double
     ) {
         val now = System.currentTimeMillis()
+        flush30mSkipStatsIfDue(now)
         val reportIntervalMs = if (openSlots.isNotEmpty()) REPORT_ACTIVE_MS else REPORT_IDLE_MS
         val reportDue = now - lastHeartbeatMs >= reportIntervalMs
         val todayUtc = utcDay(now)
@@ -194,19 +233,23 @@ internal class RuntimeMaintenanceHelper(
 
         if (reportDue) {
             lastHeartbeatMs = now
-            val msg = formatStatusReport(
-                header = "📡 BotFT Báo cáo định kỳ",
+            val todayKey = localDayKey(now)
+            val todayTrades = trades.filter { localDayKey(it.closeTimeMs) == todayKey }
+            val windowLabel = if (openSlots.isNotEmpty()) "15 PHÚT QUA" else "30 PHÚT QUA"
+            val silent = openSlots.isEmpty() && todayTrades.isEmpty()
+            val html = TelegramCardFormatter.formatSilentDigest(
                 nowMs = now,
+                windowLabel = windowLabel,
                 statusLabel = statusLabel,
-                equity = equity,
-                realizedBalance = realizedBalance,
-                unrealizedPnl = unrealizedPnl,
-                openSlots = openSlots,
                 wsConnected = wsConnected,
-                trades = trades,
-                startBalance = startBalance
+                equity = equity,
+                openSlots = openSlots,
+                snapshots = snapshots,
+                cfg = cfg,
+                skipSummary = currentSkipSummary(),
+                todayTrades = todayTrades
             )
-            telegram.sendStatusReport(msg)
+            telegram.sendHtml(html, silent = silent)
         }
 
         if (dailyRolloverDue) {
@@ -299,6 +342,7 @@ internal class RuntimeMaintenanceHelper(
         private const val FILTER_REFRESH_MS = 6L * 3_600_000L
         private const val REPORT_ACTIVE_MS = 15L * 60_000L
         private const val REPORT_IDLE_MS = 30L * 60_000L
+        private const val SKIP_STATS_INTERVAL_MS = 30L * 60_000L
         private const val NETWORK_RESYNC_GAP_MS = 15_000L
 
         fun buildExchangeClient(

@@ -75,7 +75,10 @@ data class DashboardUiState(
     val profitFactor: Double = 1.0,
     val totalClosedTrades: Int = 0,
     val activeRegime: AdaptiveRegime? = null,
-    val topConvictionScore: Int? = null
+    val topConvictionScore: Int? = null,
+    val topSkipSummary: String = "",
+    val lossStreakRiskHalf: Boolean = false,
+    val diagnosticAlertVi: String? = null
 )
 
 sealed interface DashboardUiEvent {

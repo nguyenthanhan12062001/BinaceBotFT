@@ -18,7 +18,7 @@ internal object AiTunerHelper {
     fun minOosTradesForInterval(interval: String): Int = when (interval) {
         "1m" -> 35
         "5m" -> 18
-        "15m" -> 8
+        "15m" -> 10
         "30m" -> 6
         "1h" -> 5
         else -> 4
@@ -33,7 +33,8 @@ internal object AiTunerHelper {
     }
 
     fun isProposalUnchanged(cfg: BotConfig, raw: AiRegimeProposal): Boolean =
-        raw.targetInterval == cfg.signalInterval &&
+        (raw.targetPreset == null || raw.targetPreset == cfg.activeScenarioPreset) &&
+            raw.targetInterval == cfg.signalInterval &&
             raw.targetStrategies == cfg.activeStrategies &&
             raw.useMakerFee == (cfg.entryOrderType == EntryOrderType.LIMIT_MAKER) &&
             (raw.strictEntryFilters == null || raw.strictEntryFilters == cfg.strictEntryFiltersEnabled) &&
@@ -41,15 +42,18 @@ internal object AiTunerHelper {
             (raw.partialTpR == null || kotlin.math.abs(raw.partialTpR!! - cfg.partialTpR) < 0.02) &&
             (raw.slAtrOverride == null || cfg.slAtrOverride == raw.slAtrOverride)
 
-    fun applyProposalToConfig(cur: BotConfig, proposal: AiRegimeProposal): BotConfig = cur.copy(
-        signalInterval = proposal.targetInterval,
-        activeStrategies = proposal.targetStrategies.ifEmpty { cur.activeStrategies },
-        entryOrderType = if (proposal.useMakerFee) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET,
-        strictEntryFiltersEnabled = proposal.strictEntryFilters ?: cur.strictEntryFiltersEnabled,
-        runnerModeEnabled = proposal.runnerModeEnabled ?: cur.runnerModeEnabled,
-        partialTpR = proposal.partialTpR?.coerceIn(0.6, 1.5) ?: cur.partialTpR,
-        slAtrOverride = proposal.slAtrOverride?.coerceIn(1.2, 3.5) ?: cur.slAtrOverride
-    )
+    fun applyProposalToConfig(cur: BotConfig, proposal: AiRegimeProposal): BotConfig {
+        val base = proposal.targetPreset?.let { mergeScenarioPreset(cur, it) } ?: cur
+        return base.copy(
+            signalInterval = proposal.targetInterval,
+            activeStrategies = proposal.targetStrategies.ifEmpty { base.activeStrategies },
+            entryOrderType = if (proposal.useMakerFee) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET,
+            strictEntryFiltersEnabled = proposal.strictEntryFilters ?: base.strictEntryFiltersEnabled,
+            runnerModeEnabled = proposal.runnerModeEnabled ?: base.runnerModeEnabled,
+            partialTpR = proposal.partialTpR?.coerceIn(0.6, 1.5) ?: base.partialTpR,
+            slAtrOverride = proposal.slAtrOverride?.coerceIn(1.2, 3.5) ?: base.slAtrOverride
+        )
+    }
 
     suspend fun loadTunerCandles(
         symbols: List<String>,

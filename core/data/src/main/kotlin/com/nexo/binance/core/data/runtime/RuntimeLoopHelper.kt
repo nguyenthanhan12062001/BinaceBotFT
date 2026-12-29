@@ -162,7 +162,8 @@ internal object RuntimeLoopHelper {
         restClient: BinanceFuturesClient,
         prefs: BotPreferencesStore,
         onFiltersUpdated: (Map<String, ExchangeFilter>) -> Unit,
-        onLog: (LogLevel, String, String, Boolean) -> Unit
+        onLog: (LogLevel, String, String, Boolean) -> Unit,
+        pinnedSymbols: Set<String> = SmartSymbolScanner.PINNED_ANCHORS
     ) {
         if (picks.isEmpty()) return
         val nextSyms = SmartSymbolScanner.selectWithHysteresis(
@@ -170,7 +171,7 @@ internal object RuntimeLoopHelper {
             picks = picks,
             targetSize = maxOf(3, liveCfg.symbols.size.coerceAtMost(4)),
             minScoreAdvantage = 2.0,
-            pinnedSymbols = SmartSymbolScanner.PINNED_ANCHORS,
+            pinnedSymbols = pinnedSymbols,
             lockedSymbols = lockedSymbols
         )
         if (nextSyms == null) {

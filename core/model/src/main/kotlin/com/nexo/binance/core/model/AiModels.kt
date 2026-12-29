@@ -162,7 +162,8 @@ data class AiRegimeProposal(
     val strictEntryFilters: Boolean? = null,
     val runnerModeEnabled: Boolean? = null,
     val partialTpR: Double? = null,
-    val slAtrOverride: Double? = null
+    val slAtrOverride: Double? = null,
+    val targetPreset: BotScenarioPreset? = null
 )
 
 data class AiPostTradeAudit(

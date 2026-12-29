@@ -57,13 +57,71 @@ class TelegramNotifier(
         sendRaw(text)
     }
 
+    suspend fun sendHtml(
+        htmlText: String,
+        silent: Boolean = false,
+        inlineButtons: List<List<Pair<String, String>>>? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!isConfigured()) return@withContext Result.failure(IllegalStateException("Telegram not configured"))
+        runCatching {
+            val token = tokenProvider().trim()
+            val chat = chatIdProvider().trim()
+            val url = "https://api.telegram.org/bot$token/sendMessage"
+            val form = FormBody.Builder()
+                .add("chat_id", chat)
+                .add("text", htmlText.take(3800))
+                .add("parse_mode", "HTML")
+                .add("disable_web_page_preview", "true")
+                .add("disable_notification", silent.toString())
+
+            if (!inlineButtons.isNullOrEmpty()) {
+                val keyboardJson = org.json.JSONObject().apply {
+                    val rows = org.json.JSONArray()
+                    inlineButtons.forEach { row ->
+                        val rowArr = org.json.JSONArray()
+                        row.forEach { (label, cbData) ->
+                            rowArr.put(org.json.JSONObject().apply {
+                                put("text", label)
+                                put("callback_data", cbData.take(64))
+                            })
+                        }
+                        rows.put(rowArr)
+                    }
+                    put("inline_keyboard", rows)
+                }.toString()
+                form.add("reply_markup", keyboardJson)
+            }
+
+            val req = Request.Builder().url(url).post(form.build()).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Telegram HTTP ${resp.code}")
+                "Telegram sent OK"
+            }
+        }
+    }
+
+    suspend fun answerCallbackQuery(callbackQueryId: String, text: String? = null) = withContext(Dispatchers.IO) {
+        if (!isConfigured() || callbackQueryId.isBlank()) return@withContext
+        runCatching {
+            val token = tokenProvider().trim()
+            val url = "https://api.telegram.org/bot$token/answerCallbackQuery"
+            val form = FormBody.Builder().add("callback_query_id", callbackQueryId)
+            if (!text.isNullOrBlank()) form.add("text", text.take(180))
+            client.newCall(Request.Builder().url(url).post(form.build()).build()).execute().close()
+        }
+    }
+
     @Volatile private var lastUpdateId: Long = 0L
 
     /**
-     * Polls Telegram Bot API `getUpdates` for authorized operator commands from the configured chatId:
-     * `/status`, `/pause`, `/resume`, `/closeall` (Section 5).
+     * Polls Telegram Bot API `getUpdates` for authorized operator slash commands
+     * (`/status`, `/pause`, `/resume`, `/closeall`, `/positions`, `/pnl`, `/skip`, `/preset`)
+     * and interactive `callback_query` button presses (`be:`, `pt:`, `cl:`, `ta:`, `tr:`, `df:`).
      */
-    suspend fun pollCommands(onCommand: suspend (String) -> String): Int = withContext(Dispatchers.IO) {
+    suspend fun pollCommands(
+        onCallback: (suspend (String) -> String)? = null,
+        onCommand: suspend (String) -> String
+    ): Int = withContext(Dispatchers.IO) {
         if (!isConfigured()) return@withContext 0
         val token = tokenProvider().trim()
         val allowedChat = chatIdProvider().trim()
@@ -80,14 +138,40 @@ class TelegramNotifier(
                     val upd = arr.getJSONObject(i)
                     val uid = upd.optLong("update_id", 0L)
                     if (uid > lastUpdateId) lastUpdateId = uid
+
+                    val cb = upd.optJSONObject("callback_query")
+                    if (cb != null) {
+                        val cbChat = cb.optJSONObject("message")?.optJSONObject("chat")?.opt("id")?.toString()?.trim().orEmpty()
+                        val cbId = cb.optString("id", "")
+                        val cbData = cb.optString("data", "").trim()
+                        if (cbChat == allowedChat && cbData.isNotEmpty() && onCallback != null) {
+                            val reply = onCallback(cbData)
+                            answerCallbackQuery(cbId, reply)
+                            if (reply.isNotBlank()) sendHtml(reply)
+                            handled++
+                        } else if (cbId.isNotEmpty()) {
+                            answerCallbackQuery(cbId, "Không hợp lệ")
+                        }
+                        continue
+                    }
+
                     val msg = upd.optJSONObject("message") ?: continue
                     val fromChat = msg.optJSONObject("chat")?.opt("id")?.toString()?.trim().orEmpty()
                     if (fromChat != allowedChat) continue
-                    val text = msg.optString("text", "").trim().lowercase()
-                    if (text.startsWith("/status") || text.startsWith("/pause") || text.startsWith("/resume") || text.startsWith("/closeall")) {
-                        val reply = onCommand(text.substringBefore(" ").substringBefore("@"))
-                        sendRaw(reply)
-                        handled++
+                    val rawText = msg.optString("text", "").trim()
+                    val cmdLower = rawText.lowercase()
+                    if (cmdLower.startsWith("/")) {
+                        val cleanHead = cmdLower.substringBefore(" ").substringBefore("@")
+                        val supported = setOf("/status", "/pause", "/resume", "/closeall", "/positions", "/pnl", "/skip", "/preset")
+                        if (cleanHead in supported) {
+                            val fullArgCmd = if (cleanHead == "/preset") {
+                                val arg = rawText.substringAfter(" ", "").trim()
+                                if (arg.isNotEmpty()) "/preset $arg" else "/preset"
+                            } else cleanHead
+                            val reply = onCommand(fullArgCmd)
+                            if ("<b>" in reply || "<code>" in reply) sendHtml(reply) else sendRaw(reply)
+                            handled++
+                        }
                     }
                 }
             }

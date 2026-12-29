@@ -327,6 +327,24 @@ internal fun DashboardRegimeMindStrip(
             label = if (watchCount > 0) "${st.aiEffectiveModeLabel} • ${if (s.isVi) "Theo dõi $watchCount lệnh" else "Watch $watchCount"}"
             else "${st.aiEffectiveModeLabel} • 0ms Cache"
         )
+        val skipLabel = st.topSkipSummary.takeIf { it.isNotBlank() }?.let { "Skip: $it" }
+            ?: if (s.isVi) "Skip: 0" else "Skips: 0"
+        StatusPill(
+            label = skipLabel,
+            color = if (st.topSkipSummary.isNotBlank()) BotColors.Cyan else BotColors.TextMuted
+        )
+        if (st.lossStreakRiskHalf) {
+            StatusPill(
+                label = if (s.isVi) "Risk 0.5x (≥3L)" else "0.5x Risk (3L)",
+                color = BotColors.Loss
+            )
+        }
+        if (!st.diagnosticAlertVi.isNullOrBlank()) {
+            StatusPill(
+                label = if (s.isVi) "Bác sĩ Kèo: Cần chú ý" else "Doctor Alert",
+                color = BotColors.Warning
+            )
+        }
     }
 }
 

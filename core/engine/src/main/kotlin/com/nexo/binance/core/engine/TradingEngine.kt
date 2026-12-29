@@ -42,7 +42,8 @@ class TradingEngine(
     private val onSignalAudit: (SignalAuditRecord) -> Unit = {},
     private val nextFundingTimeProvider: (String) -> Long? = { null },
     private val betaMapProvider: () -> Map<String, Double> = { emptyMap() },
-    private val regimeMemoryWeightProvider: ((String, StrategyId, String) -> Double)? = null
+    private val regimeMemoryWeightProvider: ((String, StrategyId, String) -> Double)? = null,
+    private val onSlotOpened: (suspend (PositionSlot) -> Unit)? = null
 ) {
     private fun memoryWeightFor(symbol: String, strategy: StrategyId, regime: String): Double =
         regimeMemoryWeightProvider?.invoke(symbol, strategy, regime) ?: strategyWeightProvider(symbol, strategy)
@@ -101,7 +102,8 @@ class TradingEngine(
                 consecutiveLosses = 0,
                 cooldownUntilMs = 0L,
                 symbolCooldowns = emptyMap(),
-                strategyCooldowns = emptyMap()
+                strategyCooldowns = emptyMap(),
+                lossStreakRiskHalf = false
             )
         )
     }
@@ -264,8 +266,9 @@ class TradingEngine(
                     "$sideIcon VÀO LỆNH $symbol ${side.id} [${slot.strategy.shortCode}] (${slot.consensusCount}/${slot.totalStrategies})\n" +
                         "Giá vào: $entryStr | SL: $slStr | TP: $tpStr\n" +
                         "KL: ${DecimalMath.formatQty(slot.qty)} | Ký quỹ: ${DecimalMath.formatPlain(slot.marginUsdt)} USDT | Rủi ro: ${DecimalMath.formatPlain(slot.riskUsdt)} USDT",
-                    true
+                    false
                 )
+                onSlotOpened?.invoke(slot)
             } else {
                 val status = exchange.orderStatus(symbol, slot.clientOrderId)
                 val old = nowMs() - slot.openTimeMs > 60_000L
@@ -522,7 +525,7 @@ class TradingEngine(
                     "Vào: ${DecimalMath.formatPrice(entryD)} → Ra: $exitLabel (${DecimalMath.formatPct(movePct, signed = true)})\n" +
                     "Lãi/lỗ ròng: ${DecimalMath.formatUsdt(netD, signed = true)} USDT (ROE ${DecimalMath.formatPct(roePct, signed = true)})\n" +
                     "KL: ${DecimalMath.formatQty(slot.qty)} | Phí: ${DecimalMath.formatPlain(res.totalFee)} | Funding: ${DecimalMath.formatPlain(res.fundingFee)} | Lý do: $reason",
-                true
+                false
             )
         }
         commit(nextState.copy(slots = nextState.slots - key))
@@ -672,12 +675,13 @@ class TradingEngine(
         val liqMult = ProfitGuards.liquidationBoost(side, owner.id, flow, cfg, if (cfg.antiCrowdMode) ProfitGuards.avgBarQuoteVolume(signalFrame) else null)
         val betaMult = InstitutionalRisk.betaSizeMultiplier(symBeta, cfg)
         val adaptiveSizeScale = detectedAdaptive?.let { AdaptiveRegimeDetector.sizeScaleFor(it, cfg) } ?: 1.0
+        val lossStreakScale = if (state.lossStreakRiskHalf) 0.5 else 1.0
         var mult = ProfitGuards.applyEvBoost(
             riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
                 .multiply(liqMult)
                 .multiply(ddTierMult)
                 .multiply(betaMult)
-                .multiply(BigDecimal.valueOf(corrScale * eqCurveMult * conviction.riskScale * adaptiveSizeScale)),
+                .multiply(BigDecimal.valueOf(corrScale * eqCurveMult * conviction.riskScale * adaptiveSizeScale * lossStreakScale)),
             memoryWeightFor(symbol, owner.id, regimeLabel), cfg
         )
         var qty = DecimalMath.roundStep(baseQty.multiply(mult), filter.stepSize, RoundingMode.DOWN)
@@ -748,7 +752,9 @@ class TradingEngine(
             clientOrderId = cid, openTimeMs = nowMs(), qty = sizing.qty, entryPrice = price, markPrice = price,
             plan = plan, riskUsdt = sizing.risk, marginUsdt = sizing.margin, riskMult = sizing.mult,
             stopPrice = levels.first, targetPrice = levels.second, regime = regimeLabel,
-            invalidationThesisVi = aiThesisVal
+            invalidationThesisVi = aiThesisVal,
+            convictionScore = conviction.score,
+            aiEntryNote = aiReasonVal.ifBlank { conviction.notes.take(2).joinToString("; ") }
         )
         commit(state.copy(slots = state.slots + (key to openingSlot)))
         emitSignalAudit(
@@ -933,12 +939,13 @@ class TradingEngine(
             val liqMult = ProfitGuards.liquidationBoost(side, owner.id, flow, cfg, if (cfg.antiCrowdMode) ProfitGuards.avgBarQuoteVolume(signalFrame) else null)
             val betaMult = InstitutionalRisk.betaSizeMultiplier(symBeta, cfg)
             val adaptiveSizeScale = detectedAdaptive?.let { AdaptiveRegimeDetector.sizeScaleFor(it, cfg) } ?: 1.0
+            val lossStreakScale = if (state.lossStreakRiskHalf) 0.5 else 1.0
             val mult = ProfitGuards.applyEvBoost(
                 riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
                     .multiply(liqMult)
                     .multiply(ddTierMult)
                     .multiply(betaMult)
-                    .multiply(BigDecimal.valueOf(corrScale * eqCurveMult * conviction.riskScale * adaptiveSizeScale)),
+                    .multiply(BigDecimal.valueOf(corrScale * eqCurveMult * conviction.riskScale * adaptiveSizeScale * lossStreakScale)),
                 memoryWeightFor(symbol, owner.id, regimeLabel), cfg
             )
             var qty = DecimalMath.roundStep(baseQty.multiply(mult), filter.stepSize, RoundingMode.DOWN)
@@ -988,7 +995,9 @@ class TradingEngine(
                 clientOrderId = cid, openTimeMs = nowMs(), qty = sizing.qty, entryPrice = freshPrice, markPrice = freshPrice,
                 plan = plan, riskUsdt = sizing.risk, marginUsdt = sizing.margin, riskMult = sizing.mult,
                 stopPrice = levels.first, targetPrice = levels.second, regime = regimeLabel,
-                invalidationThesisVi = aiDecision?.invalidationThesisVi.orEmpty()
+                invalidationThesisVi = aiDecision?.invalidationThesisVi.orEmpty(),
+                convictionScore = conviction.score,
+                aiEntryNote = aiDecision?.reasonVi.orEmpty().ifBlank { conviction.notes.take(2).joinToString("; ") }
             )
             commit(state.copy(slots = state.slots + (key to openingSlot)))
             emitSignalAudit(

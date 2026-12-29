@@ -75,7 +75,6 @@ class TrendStrategy : TradingStrategy {
         val curSlow = cur.slowEma ?: return null
         val rsi = cur.rsi ?: return null
 
-        val isHyperScalp = config.activeScenarioPreset == com.nexo.binance.core.model.BotScenarioPreset.HYPER_SCALP
         val crossUp = prevFast <= prevSlow && curFast > curSlow
         val crossDown = prevFast >= prevSlow && curFast < curSlow
         val pullbackLong = config.trendPullbackEnabled &&
@@ -90,14 +89,6 @@ class TrendStrategy : TradingStrategy {
             cur.candle.close < curFast &&
             cur.candle.close < prev.candle.close &&
             (!config.antiCrowdMode || closeLocationRatio(cur.candle) <= 0.45)
-        val scalpContLong = isHyperScalp &&
-            curFast > curSlow &&
-            cur.candle.close > curFast &&
-            cur.candle.close > prev.candle.high
-        val scalpContShort = isHyperScalp &&
-            curFast < curSlow &&
-            cur.candle.close < curFast &&
-            cur.candle.close < prev.candle.low
         val bosRetestLong = if (signal.size >= 14 && curFast > curSlow) {
             val recentLookback = signal.subList(signal.lastIndex - 3, signal.lastIndex)
             val prePriorHigh = signal.subList(signal.lastIndex - 13, signal.lastIndex - 3).maxOf { it.candle.high }
@@ -118,18 +109,14 @@ class TrendStrategy : TradingStrategy {
                 cur.candle.close < cur.candle.open && cur.candle.close < prev.candle.close &&
                 (!config.antiCrowdMode || closeLocationRatio(cur.candle) <= 0.45)
         } else false
-        val triggerLong = crossUp || pullbackLong || scalpContLong || bosRetestLong
-        val triggerShort = crossDown || pullbackShort || scalpContShort || bosRetestShort
+        val triggerLong = crossUp || pullbackLong || bosRetestLong
+        val triggerShort = crossDown || pullbackShort || bosRetestShort
         if (!triggerLong && !triggerShort) return null
 
         if (config.strictEntryFiltersEnabled && bodyRatio(cur.candle) < 0.35) return null
 
         val fastNonStrict = !config.strictEntryFiltersEnabled && profile.intervalMinutes <= 5
-        val volMult = when {
-            isHyperScalp -> profile.volumeMult * 0.55
-            fastNonStrict -> profile.volumeMult * 0.80
-            else -> profile.volumeMult
-        }
+        val volMult = if (fastNonStrict) profile.volumeMult * 0.80 else profile.volumeMult
         val volAvg = cur.volumeAvg
         if (volAvg != null && cur.candle.volume < volAvg * volMult) return null
 
@@ -139,11 +126,7 @@ class TrendStrategy : TradingStrategy {
             return null
         }
 
-        val minAdxFloor = when {
-            isHyperScalp -> profile.minAdx * 0.55
-            fastNonStrict -> profile.minAdx * 0.75
-            else -> profile.minAdx
-        }
+        val minAdxFloor = if (fastNonStrict) profile.minAdx * 0.75 else profile.minAdx
         val adx = cur.adx
         val plusDi = cur.plusDi
         val minusDi = cur.minusDi
@@ -156,16 +139,8 @@ class TrendStrategy : TradingStrategy {
         val enforceSlope = config.strictEntryFiltersEnabled || profile.intervalMinutes > 1
         if (enforceSlope && !trend.isNullOrEmpty() && (trendSide == null || !slopeOk)) return null
 
-        val rsiLongRange = when {
-            config.strictEntryFiltersEnabled -> 52.0..68.0
-            isHyperScalp -> 42.0..78.0
-            else -> 46.0..74.0
-        }
-        val rsiShortRange = when {
-            config.strictEntryFiltersEnabled -> 32.0..48.0
-            isHyperScalp -> 22.0..58.0
-            else -> 26.0..54.0
-        }
+        val rsiLongRange = if (config.strictEntryFiltersEnabled) 52.0..68.0 else 46.0..74.0
+        val rsiShortRange = if (config.strictEntryFiltersEnabled) 32.0..48.0 else 26.0..54.0
         val close = cur.candle.close
         val longOk = triggerLong && close >= curFast && rsi in rsiLongRange &&
             (trendSide == null || trendSide == PositionSide.LONG) &&
@@ -206,12 +181,7 @@ class MeanReversionStrategy : TradingStrategy {
         val cur = signal.last()
         val lower = cur.bbLower ?: return null
         val upper = cur.bbUpper ?: return null
-        val isHyperScalp = config.activeScenarioPreset == com.nexo.binance.core.model.BotScenarioPreset.HYPER_SCALP
-        val adxLimit = when {
-            config.strictEntryFiltersEnabled -> profile.mrMaxAdx
-            isHyperScalp -> profile.mrMaxAdx + 6.0
-            else -> profile.mrMaxAdx + 3.0
-        }
+        val adxLimit = if (config.strictEntryFiltersEnabled) profile.mrMaxAdx else profile.mrMaxAdx + 3.0
         val adx = cur.adx
         if (adx != null && adx >= adxLimit) return null
 
@@ -219,13 +189,10 @@ class MeanReversionStrategy : TradingStrategy {
         val prevClose = prev.candle.close
         val curClose = cur.candle.close
         val allowWickTouch = !config.strictEntryFiltersEnabled || lowVolQuiet
-        val mid = cur.bbMid ?: ((upper + lower) * 0.5)
-        val lowerTouchLevel = if (isHyperScalp) lower + (mid - lower) * 0.15 else lower
-        val upperTouchLevel = if (isHyperScalp) upper - (upper - mid) * 0.15 else upper
         val wickTouchLong = allowWickTouch &&
-            prev.candle.low <= lowerTouchLevel && curClose > lower && curClose > cur.candle.open && curClose > prevClose
+            prev.candle.low <= lower && curClose > lower && curClose > cur.candle.open && curClose > prevClose
         val wickTouchShort = allowWickTouch &&
-            prev.candle.high >= upperTouchLevel && curClose < upper && curClose < cur.candle.open && curClose < prevClose
+            prev.candle.high >= upper && curClose < upper && curClose < cur.candle.open && curClose < prevClose
         val rawSide = when {
             (prevClose < lower && curClose > lower && curClose > prevClose) || wickTouchLong -> PositionSide.LONG
             (prevClose > upper && curClose < upper && curClose < prevClose) || wickTouchShort -> PositionSide.SHORT
@@ -300,12 +267,7 @@ class MomentumStrategy : TradingStrategy {
         profile: TimeframeProfile,
         config: BotConfig
     ): PositionSide? {
-        val isHyperScalp = config.activeScenarioPreset == com.nexo.binance.core.model.BotScenarioPreset.HYPER_SCALP
-        val lookbackBars = when {
-            isHyperScalp -> 6
-            !config.strictEntryFiltersEnabled && profile.intervalMinutes <= 5 -> 10
-            else -> 20
-        }
+        val lookbackBars = if (!config.strictEntryFiltersEnabled && profile.intervalMinutes <= 5) 10 else 20
         if (signal.size < lookbackBars + 2) return null
         val cur = signal.last()
         val prev = signal[signal.lastIndex - 1]
@@ -313,11 +275,7 @@ class MomentumStrategy : TradingStrategy {
         val high = window.maxOf { it.candle.high }
         val low = window.minOf { it.candle.low }
         val volAvg = window.map { it.candle.volume }.average()
-        val minVolMult = when {
-            config.strictEntryFiltersEnabled -> 1.2
-            isHyperScalp -> 0.80
-            else -> 1.05
-        }
+        val minVolMult = if (config.strictEntryFiltersEnabled) 1.2 else 1.05
         if (volAvg <= 0.0 || cur.candle.volume < volAvg * minVolMult) return null
 
         val (trendSide, slopeOk) = hasAlignedSlope(trend)

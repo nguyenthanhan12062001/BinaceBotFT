@@ -6,6 +6,7 @@ import com.nexo.binance.core.data.local.LocalBotStore
 import com.nexo.binance.core.data.network.BinanceFuturesClient
 import com.nexo.binance.core.data.network.CryptoNewsAggregator
 import com.nexo.binance.core.data.network.GeminiRestClient
+import com.nexo.binance.core.data.network.TelegramCardFormatter
 import com.nexo.binance.core.data.network.TelegramNotifier
 import com.nexo.binance.core.data.security.SecureCredentialVault
 import com.nexo.binance.core.data.network.BinanceTelemetryClient
@@ -88,6 +89,9 @@ class BotRuntimeManager(
     private val pendingLivePrices = java.util.concurrent.ConcurrentHashMap<String, Double>()
     private val pendingLiveTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
     @Volatile private var lastLivePushMs: Long = 0L
+    @Volatile private var lastTradeActivityMs: Long = 0L
+    @Volatile private var anchorSubFeeStreak: Int = 0
+    @Volatile private var rotatePastAnchors: Boolean = false
     private val networkWakeChannel = Channel<Unit>(Channel.CONFLATED)
     private var engine: TradingEngine? = null
     private var activeClient: BinanceFuturesClient? = null
@@ -256,7 +260,28 @@ class BotRuntimeManager(
                     configProvider = { _configState.value },
                     initialState = initialState,
                     onStateChanged = { s -> stateStore.save(s) },
-                    onTradeClosed = { rec -> localStore.saveTrade(rec); ai.onTradeClosed(rec); control.recordClosedTradeForArena(rec) },
+                    onTradeClosed = { rec ->
+                        lastTradeActivityMs = System.currentTimeMillis()
+                        _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null)
+                        localStore.saveTrade(rec)
+                        ai.onTradeClosed(rec)
+                        control.recordClosedTradeForArena(rec)
+                        if (telegram.isConfigured()) {
+                            val liveCfgNow = _configState.value
+                            val tradesForMode = runCatching {
+                                localStore.loadClosedTrades(150).filter { it.mode == liveCfgNow.mode }
+                            }.getOrDefault(emptyList())
+                            val eqNow = runCatching { exchange.equityBalance().toDouble() }.getOrDefault(_snapshot.value.equity)
+                            telegram.sendHtml(
+                                TelegramCardFormatter.formatCloseCard(
+                                    rec = rec,
+                                    todayTrades = tradesForMode,
+                                    equity = eqNow,
+                                    leverage = liveCfgNow.leverage
+                                )
+                            )
+                        }
+                    },
                     onLog = { lvl, tag, msg, isTrade -> logEvent(lvl, tag, msg, isTrade) },
                     telemetryProvider = { sym -> marketFeed.telemetryFor(sym) },
                     atrPctProvider = { sym -> marketFeed.atrPctFor(sym) },
@@ -281,15 +306,29 @@ class BotRuntimeManager(
                             recentAudits.add(audit)
                             if (recentAudits.size > 500) recentAudits.removeAt(0)
                         }
+                        if (!audit.taken) maintenance.recordSkip(audit.reason)
                         val tag = if (audit.taken) "SIGNAL_OK" else "SIGNAL_SKIP"
                         logEvent(LogLevel.INFO, tag, "${audit.symbol} ${audit.side?.id ?: "-"} [${audit.strategy?.shortCode ?: "-"}] (${audit.regime}): ${audit.reason}")
                     },
                     nextFundingTimeProvider = { sym -> marketFeed.nextFundingTimeMs(sym) },
                     betaMapProvider = { betaBySymbol },
-                    regimeMemoryWeightProvider = { sym, strat, reg -> ai.strategyWeightFor(sym, strat, reg) }
+                    regimeMemoryWeightProvider = { sym, strat, reg -> ai.strategyWeightFor(sym, strat, reg) },
+                    onSlotOpened = { slot ->
+                        lastTradeActivityMs = System.currentTimeMillis()
+                        _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null)
+                        if (telegram.isConfigured()) {
+                            telegram.sendHtml(
+                                htmlText = TelegramCardFormatter.formatEntryCard(slot, _configState.value, System.currentTimeMillis()),
+                                inlineButtons = TelegramCardFormatter.positionActionButtons(slot.key)
+                            )
+                        }
+                    }
                 )
                 engine = eng
                 activeClient = restClient
+                lastTradeActivityMs = System.currentTimeMillis()
+                anchorSubFeeStreak = 0
+                rotatePastAnchors = false
                 maintenance.markStarted()
                 guardrails.start(restClient, cfg)
                 marketFeed.resetBuffers()
@@ -338,41 +377,154 @@ class BotRuntimeManager(
         tgPollJob = scope.launch {
             while (isActive) {
                 if (telegram.isConfigured()) {
-                    telegram.pollCommands { cmd ->
-                        val snap = _snapshot.value
-                        when (cmd) {
-                            "/status" -> {
-                                val cfg = _configState.value
-                                val trades = runCatching { localStore.observeTrades().first().filter { it.mode == cfg.mode } }.getOrDefault(emptyList())
-                                maintenance.formatStatusReport(
-                                    header = "📊 BotFT Trạng thái",
-                                    nowMs = System.currentTimeMillis(),
-                                    statusLabel = snap.status.name,
-                                    equity = snap.equity,
-                                    realizedBalance = snap.realizedBalance,
-                                    unrealizedPnl = snap.unrealizedPnl,
-                                    openSlots = snap.engineState.slots.values.toList(),
-                                    wsConnected = snap.wsConnected,
-                                    trades = trades,
-                                    startBalance = cfg.paperBalance.toDouble()
-                                )
-                            }
-                            "/pause" -> {
-                                if (!snap.pauseNewEntries && snap.isServiceRunning) togglePauseNewEntries()
-                                "Đã tạm dừng mở lệnh mới (vẫn giữ SL/TP)."
-                            }
-                            "/resume" -> {
-                                if (snap.pauseNewEntries && snap.isServiceRunning) togglePauseNewEntries()
-                                "Đã mở lại tín hiệu vào lệnh."
-                            }
-                            "/closeall" -> emergencyCloseAll()
-                            else -> "Lệnh hỗ trợ: /status /pause /resume /closeall"
-                        }
-                    }
+                    telegram.pollCommands(
+                        onCallback = { cbData -> handleTelegramCallback(cbData) },
+                        onCommand = { cmd -> handleTelegramCommand(cmd) }
+                    )
                 }
-                delay(15_000L)
+                delay(12_000L)
             }
         }
+    }
+
+    private suspend fun handleTelegramCallback(cbData: String): String = when {
+        cbData.startsWith("be:") -> {
+            val key = cbData.removePrefix("be:")
+            if (movePositionToBreakeven(key)) "🛡 Đã dời Stop Loss về hòa vốn cho <code>${TelegramCardFormatter.escapeHtml(key)}</code>."
+            else "⚠️ Không thể dời BE cho <code>${TelegramCardFormatter.escapeHtml(key)}</code>."
+        }
+        cbData.startsWith("pt:") -> {
+            val key = cbData.removePrefix("pt:")
+            if (takePartialPosition(key, 0.5)) "✂️ Đã chốt 50% vị thế <code>${TelegramCardFormatter.escapeHtml(key)}</code>."
+            else "⚠️ Không thể chốt 50% cho <code>${TelegramCardFormatter.escapeHtml(key)}</code>."
+        }
+        cbData.startsWith("cl:") -> {
+            val key = cbData.removePrefix("cl:")
+            val res = closePosition(key)
+            if (res.isSuccess) "🚨 Đã gửi lệnh đóng <code>${TelegramCardFormatter.escapeHtml(key)}</code>."
+            else "⚠️ Đóng <code>${TelegramCardFormatter.escapeHtml(key)}</code> lỗi: ${res.exceptionOrNull()?.message}"
+        }
+        cbData.startsWith("ta:") -> {
+            val id = cbData.removePrefix("ta:")
+            val existed = control.approvals.items.value.any { it.id == id }
+            if (existed) {
+                approvePendingCard(id)
+                "✅ Đã duyệt và áp dụng đề xuất AI Auto-Tuner."
+            } else {
+                "ℹ️ Đề xuất đã hết hạn hoặc đã được xử lý trước đó."
+            }
+        }
+        cbData.startsWith("tr:") -> {
+            val id = cbData.removePrefix("tr:")
+            control.approvals.dismiss(id)
+            "❌ Đã giữ nguyên cấu hình hiện tại."
+        }
+        cbData.startsWith("df:") -> applyDiagnosticFix(cbData)
+        else -> "Không nhận diện được thao tác."
+    }
+
+    private suspend fun handleTelegramCommand(cmd: String): String {
+        val snap = _snapshot.value
+        val cfg = _configState.value
+        return when {
+            cmd == "/status" -> {
+                val trades = runCatching { localStore.observeTrades().first().filter { it.mode == cfg.mode } }.getOrDefault(emptyList())
+                maintenance.formatStatusReport(
+                    header = "📊 BotFT Trạng thái",
+                    nowMs = System.currentTimeMillis(),
+                    statusLabel = snap.status.name,
+                    equity = snap.equity,
+                    realizedBalance = snap.realizedBalance,
+                    unrealizedPnl = snap.unrealizedPnl,
+                    openSlots = snap.engineState.slots.values.toList(),
+                    wsConnected = snap.wsConnected,
+                    trades = trades,
+                    startBalance = cfg.paperBalance.toDouble()
+                )
+            }
+            cmd == "/positions" -> {
+                val open = snap.engineState.slots.values.toList()
+                if (open.size == 1 && telegram.isConfigured()) {
+                    telegram.sendHtml(
+                        TelegramCardFormatter.formatPositionsHtml(open),
+                        inlineButtons = TelegramCardFormatter.positionActionButtons(open.first().key)
+                    )
+                    ""
+                } else {
+                    TelegramCardFormatter.formatPositionsHtml(open)
+                }
+            }
+            cmd == "/pnl" -> {
+                val trades = runCatching { localStore.observeTrades().first().filter { it.mode == cfg.mode } }.getOrDefault(emptyList())
+                TelegramCardFormatter.formatPnlHtml(trades, cfg.paperBalance.toDouble())
+            }
+            cmd == "/skip" -> TelegramCardFormatter.formatSkipHtml(maintenance.currentSkipSummary())
+            cmd.startsWith("/preset") -> {
+                val rawArg = cmd.removePrefix("/preset").trim().lowercase()
+                val preset = resolvePresetAlias(rawArg)
+                if (preset == null) {
+                    "⚙️ Preset hỗ trợ: <code>smart_scalp_5m</code>, <code>smart_overnight</code>, <code>growth_runner</code>, <code>conservative</code>, <code>small_capital</code>, <code>anti_crowd</code>"
+                } else {
+                    applyScenarioPreset(preset)
+                    "✅ Đã chuyển sang preset <code>${preset.name}</code> (${preset.name})"
+                }
+            }
+            cmd == "/pause" -> {
+                if (!snap.pauseNewEntries && snap.isServiceRunning) togglePauseNewEntries()
+                "Đã tạm dừng mở lệnh mới (vẫn giữ SL/TP)."
+            }
+            cmd == "/resume" -> {
+                if (snap.pauseNewEntries && snap.isServiceRunning) togglePauseNewEntries()
+                "Đã mở lại tín hiệu vào lệnh."
+            }
+            cmd == "/closeall" -> emergencyCloseAll()
+            else -> "Lệnh hỗ trợ: /status /positions /pnl /skip /preset /pause /resume /closeall"
+        }
+    }
+
+    private fun resolvePresetAlias(rawArg: String): BotScenarioPreset? = when (rawArg) {
+        "smart_scalp_5m", "smart_scalp", "scalp_5m", "hyper_scalp" -> BotScenarioPreset.HYPER_SCALP
+        "smart_overnight", "overnight", "range_maker", "active_overnight" -> BotScenarioPreset.ACTIVE_OVERNIGHT
+        "growth_runner", "growth", "runner" -> BotScenarioPreset.GROWTH_RUNNER
+        "conservative", "safe" -> BotScenarioPreset.CONSERVATIVE
+        "small_capital", "small" -> BotScenarioPreset.SMALL_CAPITAL
+        "anti_crowd" -> BotScenarioPreset.ANTI_CROWD
+        "smart_money" -> BotScenarioPreset.SMART_MONEY
+        "btc_beta" -> BotScenarioPreset.BTC_BETA
+        else -> BotScenarioPreset.entries.firstOrNull {
+            it.id.equals(rawArg, true) || it.name.equals(rawArg, true)
+        }
+    }
+
+    suspend fun applyDiagnosticFix(fixToken: String): String = when (fixToken) {
+        "df:sideway" -> {
+            val cur = prefs.getConfig()
+            val fullStrats = cur.activeStrategies + setOf(
+                StrategyId.MEAN_REVERSION,
+                StrategyId.VWAP_REVERSION,
+                StrategyId.LIQUIDITY_SWEEP,
+                StrategyId.SQUEEZE
+            )
+            prefs.saveConfig(cur.copy(activeStrategies = fullStrats, entryOrderType = EntryOrderType.LIMIT_MAKER, postOnlyMakerEnabled = true))
+            _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null)
+            networkWakeChannel.trySend(Unit)
+            "✅ Đã bật đầy đủ chiến lược Sideway + Maker Limit."
+        }
+        "df:overnight" -> {
+            applyScenarioPreset(BotScenarioPreset.ACTIVE_OVERNIGHT)
+            _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null)
+            "✅ Đã chuyển sang chế độ Đêm / Sideway (Maker)."
+        }
+        "df:scalp5m" -> {
+            applyScenarioPreset(BotScenarioPreset.HYPER_SCALP)
+            _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null)
+            "✅ Đã chuyển sang Smart Scalp 5m (Maker)."
+        }
+        "df:ignore" -> {
+            _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null)
+            "Đã bỏ qua gợi ý."
+        }
+        else -> "Thao tác không hợp lệ."
     }
 
     private suspend fun runLoop(eng: TradingEngine, exchange: ExchangeClient, restClient: BinanceFuturesClient) {
@@ -398,6 +550,12 @@ class BotRuntimeManager(
                 RuntimeLoopHelper.processClosedCandles(liveCfg, analyzedMap, trendMap, snaps, marketFeed, _snapshot.value.pauseNewEntries, ::logEvent) { sym, sig, tr ->
                     eng.onCandleNonBlocking(sym, sig, tr, _snapshot.value.pauseNewEntries, engineMutex)
                 }
+                val (nextStreak, shouldRotate) = SmartSymbolScanner.evaluateAnchorSubFeeRotation(analyzedMap, liveCfg, anchorSubFeeStreak)
+                if (shouldRotate && !rotatePastAnchors) {
+                    logEvent(LogLevel.INFO, "SCAN", "BTC/ETH ATR < sàn phí 3 chu kỳ liên tiếp -> SmartScanner mở rộng sang Top 3 cặp ATR/Cost cao nhất", false)
+                }
+                anchorSubFeeStreak = nextStreak
+                rotatePastAnchors = shouldRotate
                 val st = eng.currentState()
                 val (nextEqHist, nextCorr) = RuntimeLoopHelper.updateQuantTelemetry(
                     liveCfg, st, equity.toDouble(), snaps, analyzedMap, marketFeed, restClient, control, recentEquityValues
@@ -419,8 +577,20 @@ class BotRuntimeManager(
                     },
                     onVerifiedTunerApply = { prop, nextCfg ->
                         if (control.overlayPrefs.value.coPilotMode) {
-                            control.approvals.enqueue(AiPendingApproval("t_${prop.regimeLabel}", AiApprovalSource.TUNER, "Đổi cấu hình ${prop.regimeLabel}", prop.targetInterval, prop.targetStrategies.joinToString { it.shortCode }, prop.reasonVi, 78, System.currentTimeMillis(), regimeProposal = prop))
-                        } else prefs.saveConfig(nextCfg)
+                            val cardId = "t_${prop.regimeLabel}_${System.currentTimeMillis() % 10000}"
+                            control.approvals.enqueue(AiPendingApproval(cardId, AiApprovalSource.TUNER, "Đổi cấu hình ${prop.regimeLabel}", prop.targetInterval, prop.targetStrategies.joinToString { it.shortCode }, prop.reasonVi, 78, System.currentTimeMillis(), regimeProposal = prop))
+                            if (telegram.isConfigured()) {
+                                telegram.sendHtml(
+                                    TelegramCardFormatter.formatTunerProposalCard(prop),
+                                    inlineButtons = TelegramCardFormatter.tunerActionButtons(cardId)
+                                )
+                            }
+                        } else {
+                            prefs.saveConfig(nextCfg)
+                            if (telegram.isConfigured()) {
+                                telegram.sendHtml(TelegramCardFormatter.formatTunerProposalCard(prop) + "\n✅ Đã tự động áp dụng.")
+                            }
+                        }
                         _snapshot.value = _snapshot.value.copy(aiRegimeProposal = prop)
                     },
                     onTunerProposalOnly = { prop -> _snapshot.value = _snapshot.value.copy(aiRegimeProposal = prop) },
@@ -433,13 +603,29 @@ class BotRuntimeManager(
                             restClient = restClient,
                             prefs = prefs,
                             onFiltersUpdated = { filters = filters + it },
-                            onLog = ::logEvent
+                            onLog = ::logEvent,
+                            pinnedSymbols = if (rotatePastAnchors) emptySet() else SmartSymbolScanner.PINNED_ANCHORS
                         )
                     },
                     loadRecentTrades = { localStore.observeTrades().first() },
                     onAutoAudit = { audit -> _snapshot.value = _snapshot.value.copy(aiPostTradeAudit = audit) },
                     biasCache = control.biasCache
                 )
+                ai.checkTradeStarvationIfDue(
+                    cfg = liveCfg,
+                    snaps = snaps,
+                    lastTradeActivityMs = lastTradeActivityMs,
+                    openSlotsCount = st.slots.size,
+                    skipSummary = maintenance.currentSkipSummary()
+                )?.let { finding ->
+                    _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = "${finding.diagnosisVi} (${finding.fixLabelVi})")
+                    if (telegram.isConfigured()) {
+                        telegram.sendHtml(
+                            TelegramCardFormatter.formatDiagnosticCard(finding.diagnosisVi, finding.skipBreakdown),
+                            inlineButtons = TelegramCardFormatter.diagnosticActionButtons(finding.fixLabelVi, finding.fixToken)
+                        )
+                    }
+                }
 
                 val (overview, exPos) = fetchExchangeSyncData(restClient, liveCfg)
                 val missingSyms = exPos.map { it.symbol }.filter { it !in filters }
@@ -465,7 +651,9 @@ class BotRuntimeManager(
                     aiDailyQuotaText = ai.dailyQuotaText(),
                     shadowStatsText = ai.shadowStatsText(),
                     effectiveRiskPct = effRisk,
-                    missingSlSymbols = missingSlSyms.distinct()
+                    missingSlSymbols = missingSlSyms.distinct(),
+                    topSkipSummary = maintenance.currentSkipSummary(),
+                    lossStreakRiskHalf = st.lossStreakRiskHalf
                 )
                 maintenance.sendReportsIfDue(
                     statusLabel = _snapshot.value.status.name,
@@ -474,6 +662,8 @@ class BotRuntimeManager(
                     unrealizedPnl = _snapshot.value.unrealizedPnl,
                     openSlots = st.slots.values.toList(),
                     wsConnected = _snapshot.value.wsConnected,
+                    snapshots = snaps,
+                    cfg = liveCfg,
                     tradesProvider = { localStore.observeTrades().first().filter { it.mode == liveCfg.mode } },
                     startBalance = liveCfg.paperBalance.toDouble()
                 )
@@ -850,6 +1040,8 @@ class BotRuntimeManager(
     suspend fun deleteAiMemory(id: Long) = ai.deleteMemory(id)
     suspend fun clearAiMemories() = ai.clearMemories()
     suspend fun getCachedCandleSummary(symbols: List<String>): Int = symbols.sumOf { localStore.cachedCandleCount(it, "1m") }
+    fun estimatedRoundTripCost(cfg: BotConfig, strategy: StrategyId): Double =
+        SizingUtils.effectiveRoundTripCost(cfg, strategy).toDouble()
     fun computeAnalytics(trades: List<ClosedTradeRecord>, startEquity: Double): TradeAnalytics = AnalyticsCalculator.compute(trades, startEquity)
     fun buildTradesCsv(trades: List<ClosedTradeRecord>): String = formatTradesCsv(trades)
     fun buildSignalAuditsCsv(): String {

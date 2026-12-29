@@ -29,10 +29,7 @@ internal object MicroGridRangeHelper {
         strategies: List<TradingStrategy>,
         cfg: BotConfig
     ): MicroGridSignal? {
-        val isHyperScalp = cfg.activeScenarioPreset == com.nexo.binance.core.model.BotScenarioPreset.HYPER_SCALP
-        val allowedRegime = adaptiveRegime == AdaptiveRegime.QUIET_RANGE ||
-            (isHyperScalp && (adaptiveRegime == AdaptiveRegime.SQUEEZE_COIL || adaptiveRegime == AdaptiveRegime.CHOPPY_WHIPSAW))
-        if (!cfg.regimeRoutingEnabled || !allowedRegime) return null
+        if (!cfg.regimeRoutingEnabled || adaptiveRegime != AdaptiveRegime.QUIET_RANGE) return null
         if (signalFrame.size < 20) return null
 
         val owner = strategies.firstOrNull { it.id == StrategyId.MEAN_REVERSION }
@@ -57,11 +54,49 @@ internal object MicroGridRangeHelper {
             if (prev3Avg > 0.0 && widths.last() > prev3Avg * 1.15) return null
         }
 
+        val atrHistory = signalFrame.takeLast(120).mapNotNull { it.atrPct }
+        val atrPctRank = AdaptiveRegimeDetector.percentileRank(atrHistory, atrPct)
+        val expectedMakerCost = SizingUtils.expectedWorthCost(cfg, owner.id).toDouble().coerceAtLeast(0.0004)
+        val rsi = cur.rsi ?: 50.0
+
+        // Direct Bollinger Band rejection mode for calm night/range mean reversion
+        val bbLo = cur.bbLower
+        val bbMid = cur.bbMid
+        val bbHi = cur.bbUpper
+        if (bbLo != null && bbMid != null && bbHi != null && bbHi > bbLo && bbMid > 0.0) {
+            val bbWidth = bbHi - bbLo
+            val bbSpanPct = bbWidth / bbMid
+            if (bbSpanPct >= 4.0 * expectedMakerCost) {
+                val candleRange = cur.candle.high - cur.candle.low
+                val closeLocation = if (candleRange > 1e-12) ((close - cur.candle.low) / candleRange).coerceIn(0.0, 1.0) else 0.5
+                val bbSide = when {
+                    close <= bbLo + bbWidth * 0.20 && closeLocation >= 0.55 && rsi <= 48.0 -> PositionSide.LONG
+                    close >= bbHi - bbWidth * 0.20 && closeLocation <= 0.45 && rsi >= 52.0 -> PositionSide.SHORT
+                    else -> null
+                }
+                if (bbSide != null) {
+                    val targetPx = if (bbSide == PositionSide.LONG) {
+                        maxOf(bbMid, bbLo + bbWidth * 0.75)
+                    } else {
+                        minOf(bbMid, bbHi - bbWidth * 0.75)
+                    }
+                    val slPct = max(atrPct * 1.6, cfg.minSlPct).coerceIn(cfg.minSlPct, SizingUtils.effectiveMaxSlPct(cfg))
+                    val rawTp = kotlin.math.abs(targetPx - close) / close
+                    val tpPct = maxOf(rawTp, atrPct * 1.5, slPct * 1.15)
+                    val exitPlan = ProfitGuards.applyRunnerPlan(ExitPlan(slPct = slPct, tpPct = tpPct), cur.adx, cfg)
+                    val detail = "MicroGrid-BB ${bbSide.id} [${owner.id.shortCode}] bb=${"%.2f".format(bbLo)}..${"%.2f".format(bbHi)} span=${"%.2f".format(bbSpanPct * 100.0)}%"
+                    return MicroGridSignal(side = bbSide, owner = owner, plan = exitPlan, detail = detail)
+                }
+            }
+        }
+
         val boxBars = signalFrame.takeLast(24)
         val swingLo = boxBars.minOf { it.candle.low }
         val swingHi = boxBars.maxOf { it.candle.high }
         val boxMid = (swingLo + swingHi) * 0.5
-        val (lo, hi) = if (swingHi > swingLo * 1.012) {
+        val boxSpanPct = if (boxMid > 0.0) (swingHi - swingLo) / boxMid else 0.0
+        val allowNarrowNightBox = atrPctRank < 0.30 && boxSpanPct >= 4.0 * expectedMakerCost && swingHi > swingLo * 1.002
+        val (lo, hi) = if (swingHi > swingLo * 1.012 || allowNarrowNightBox) {
             swingLo to swingHi
         } else {
             GridBotPlanner.suggestedRange(boxMid, atrPct)
@@ -82,13 +117,9 @@ internal object MicroGridRangeHelper {
         if (gridPlan.profitPerGridPct <= 0.02) return null
 
         val step = (hi - lo) / gridPlan.gridCount.toDouble()
-        val rsi = cur.rsi ?: 50.0
-        val edgeMult = if (isHyperScalp) 2.0 else 1.6
-        val rsiLongMax = if (isHyperScalp) 49.0 else 46.0
-        val rsiShortMin = if (isHyperScalp) 51.0 else 54.0
         val side = when {
-            close <= lo + step * edgeMult && rsi <= rsiLongMax -> PositionSide.LONG
-            close >= hi - step * edgeMult && rsi >= rsiShortMin -> PositionSide.SHORT
+            close <= lo + step * 1.6 && rsi <= 46.0 -> PositionSide.LONG
+            close >= hi - step * 1.6 && rsi >= 54.0 -> PositionSide.SHORT
             else -> return null
         }
 

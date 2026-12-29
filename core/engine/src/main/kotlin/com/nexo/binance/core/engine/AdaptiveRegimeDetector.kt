@@ -99,33 +99,32 @@ object AdaptiveRegimeDetector {
     }
 
     fun strategyWeight(strategy: StrategyId, regime: AdaptiveRegime, cfg: BotConfig): Double {
-        val isHyperScalp = cfg.activeScenarioPreset == com.nexo.binance.core.model.BotScenarioPreset.HYPER_SCALP
         return when (regime) {
             AdaptiveRegime.QUIET_RANGE -> when (strategy) {
                 StrategyId.MEAN_REVERSION -> if (cfg.antiCrowdMode) 1.15 else 1.25
                 StrategyId.VWAP_REVERSION -> 1.25
                 StrategyId.LIQUIDITY_SWEEP -> if (cfg.antiCrowdMode) 1.30 else 1.05
                 StrategyId.SQUEEZE -> 0.85
-                else -> if (isHyperScalp) 0.55 else 0.0
+                else -> 0.0
             }
             AdaptiveRegime.SQUEEZE_COIL -> when (strategy) {
                 StrategyId.SQUEEZE -> 1.30
                 StrategyId.LIQUIDITY_SWEEP -> 1.00
                 StrategyId.MOMENTUM -> 0.90
                 StrategyId.MEAN_REVERSION -> 0.80
-                else -> if (isHyperScalp) 0.55 else 0.0
+                else -> 0.0
             }
             AdaptiveRegime.CLEAN_TREND -> when (strategy) {
                 StrategyId.TREND -> 1.35
                 StrategyId.MOMENTUM -> 1.20
                 StrategyId.SQUEEZE -> 1.05
-                StrategyId.LIQUIDITY_SWEEP -> if (cfg.antiCrowdMode) 1.15 else if (isHyperScalp) 0.55 else 0.0
-                else -> if (isHyperScalp) 0.55 else 0.0
+                StrategyId.LIQUIDITY_SWEEP -> if (cfg.antiCrowdMode) 1.15 else 0.0
+                else -> 0.0
             }
             AdaptiveRegime.CHOPPY_WHIPSAW -> when (strategy) {
                 StrategyId.LIQUIDITY_SWEEP -> 0.65
                 StrategyId.VWAP_REVERSION -> 0.55
-                else -> if (isHyperScalp) 0.50 else 0.0
+                else -> 0.0
             }
             AdaptiveRegime.VOLATILITY_SHOCK -> if (cfg.dangerMarketMode) {
                 when (strategy) {

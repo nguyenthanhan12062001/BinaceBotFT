@@ -180,9 +180,10 @@ Return STRICT JSON only:
         return """
 ${skillBlock}You are BotFT Regime Auto-Tuner. Recommend optimal BotConfig adjustments for the current market regime, avoiding configs that failed in LONG-TERM MEMORY and leaning into verified WIN_PATTERNs. Your proposal will be backtest-verified automatically before being applied.
 Allowed targetInterval: "1m", "5m", "15m", "30m", "1h".
+Allowed targetPreset: null | "ACTIVE_OVERNIGHT" | "HYPER_SCALP" | "GROWTH_RUNNER" | "CONSERVATIVE". Use "ACTIVE_OVERNIGHT" when night/quiet ATR stays low and range/mean-reversion fits best.
 Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION", "VOLATILITY_SPIKE".
 
-CURRENT CONFIG: tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, fee=${cfg.entryOrderType.name}, strict=${cfg.strictEntryFiltersEnabled}, runner=${cfg.runnerModeEnabled}, partialTpR=${cfg.partialTpR}
+CURRENT CONFIG: preset=${cfg.activeScenarioPreset?.name ?: "CUSTOM"}, tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, fee=${cfg.entryOrderType.name}, strict=${cfg.strictEntryFiltersEnabled}, runner=${cfg.runnerModeEnabled}, partialTpR=${cfg.partialTpR}
 LIVE SNAPSHOTS:
 $snapDesc
 RECENT SKIP HINTS: $skips
@@ -191,6 +192,7 @@ $memBlock
 Return STRICT JSON only:
 {
   "regimeLabel": "QUIET_RANGE"|"SQUEEZE_COIL"|"CLEAN_TREND"|"CHOPPY_WHIPSAW"|"VOLATILITY_SHOCK",
+  "targetPreset": "ACTIVE_OVERNIGHT"|"HYPER_SCALP"|"GROWTH_RUNNER"|"CONSERVATIVE"|null,
   "targetInterval": "1m"|"5m"|"15m"|"30m"|"1h",
   "targetStrategies": ["MEAN_REVERSION", "VWAP_REVERSION"],
   "useMakerFee": true|false,
@@ -223,6 +225,14 @@ Return STRICT JSON only:
         else json.optDouble("partialTpR", Double.NaN).takeIf { !it.isNaN() }?.coerceIn(0.6, 1.5)
         val slAtrOpt = if (json.isNull("slAtrOverride")) null
         else json.optDouble("slAtrOverride", Double.NaN).takeIf { !it.isNaN() }?.coerceIn(1.2, 3.5)
+        val rawPreset = if (json.isNull("targetPreset")) "" else json.optString("targetPreset", "").trim().uppercase()
+        val parsedPreset = when (rawPreset) {
+            "SMART_OVERNIGHT", "RANGE_MAKER", "ACTIVE_OVERNIGHT" -> com.nexo.binance.core.model.BotScenarioPreset.ACTIVE_OVERNIGHT
+            "SMART_SCALP_5M", "HYPER_SCALP" -> com.nexo.binance.core.model.BotScenarioPreset.HYPER_SCALP
+            else -> com.nexo.binance.core.model.BotScenarioPreset.entries.firstOrNull {
+                it.name.equals(rawPreset, true) || it.id.equals(rawPreset, true)
+            }
+        }
 
         return AiRegimeProposal(
             regimeLabel = json.optString("regimeLabel", "ADAPTIVE"),
@@ -234,7 +244,8 @@ Return STRICT JSON only:
             strictEntryFilters = strictOpt,
             runnerModeEnabled = runnerOpt,
             partialTpR = partialOpt,
-            slAtrOverride = slAtrOpt
+            slAtrOverride = slAtrOpt,
+            targetPreset = parsedPreset
         )
     }
 

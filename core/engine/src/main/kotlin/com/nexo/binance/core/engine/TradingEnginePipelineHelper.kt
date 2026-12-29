@@ -61,13 +61,21 @@ internal object TradingEnginePipelineHelper {
             else -> state.strategyCooldowns
         }
 
+        val lossStreakRiskHalf = if (isLoss) (losses >= 3 || state.lossStreakRiskHalf) else false
+        if (!state.lossStreakRiskHalf && lossStreakRiskHalf) {
+            onLog(LogLevel.WARN, "RISK", "Chuỗi $losses lệnh lỗ liên tiếp -> Tự động hạ Risk còn 0.5x cho tới khi thắng lại 1 lệnh", true)
+        } else if (state.lossStreakRiskHalf && !lossStreakRiskHalf) {
+            onLog(LogLevel.INFO, "RISK", "Đã thắng lại -> Khôi phục hệ số Risk 1.0x bình thường", false)
+        }
+
         return state.copy(
             consecutiveLosses = losses,
             cooldownUntilMs = cooldownUntil,
             symbolLossStreaks = state.symbolLossStreaks + (slot.symbol to symLoss),
             strategyLossStreaks = state.strategyLossStreaks + (scopedKey to symStratLoss),
             symbolCooldowns = symCooldowns,
-            strategyCooldowns = stratCooldowns
+            strategyCooldowns = stratCooldowns,
+            lossStreakRiskHalf = lossStreakRiskHalf
         )
     }
 

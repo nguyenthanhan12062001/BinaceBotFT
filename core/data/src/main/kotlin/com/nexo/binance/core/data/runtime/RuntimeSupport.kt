@@ -340,14 +340,27 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             maxFundingRateAbs = 0.0005
         )
         BotScenarioPreset.ACTIVE_OVERNIGHT -> base.copy(
+            signalInterval = "15m",
+            leverage = 3,
             riskPerTrade = java.math.BigDecimal("0.0035"),
             maxPortfolioMarginPct = java.math.BigDecimal("0.30"),
             maxMarginFraction = java.math.BigDecimal("0.30"),
             activeStrategies = setOf(
                 StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION,
-                StrategyId.SQUEEZE, StrategyId.LIQUIDITY_SWEEP, StrategyId.VWAP_REVERSION
+                StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP, StrategyId.SQUEEZE
             ),
-            minAtrPctBase = 0.0005,
+            entryOrderType = EntryOrderType.LIMIT_MAKER,
+            postOnlyMakerEnabled = true,
+            makerTpEnabled = true,
+            marketFallbackOnTimeoutEnabled = false,
+            orderflowFilterEnabled = true,
+            smartScannerEnabled = true,
+            slAtrOverride = 2.2,
+            rrOverride = 1.5,
+            breakevenR = 1.0,
+            partialTpR = 1.0,
+            maxCostROverride = 0.28,
+            minAtrPctBase = 0.00025,
             maxSpreadPct = 0.0012
         )
         BotScenarioPreset.GROWTH_RUNNER -> base.copy(
@@ -407,45 +420,46 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             maxFundingRateAbs = 0.0010
         )
         BotScenarioPreset.HYPER_SCALP -> base.copy(
-            signalInterval = "1m",
-            leverage = 5,
-            riskPerTrade = java.math.BigDecimal("0.0040"),
-            maxOpenRiskPct = java.math.BigDecimal("0.030"),
-            maxPortfolioMarginPct = java.math.BigDecimal("0.40"),
+            signalInterval = "5m",
+            leverage = 4,
+            riskPerTrade = java.math.BigDecimal("0.0035"),
+            maxOpenRiskPct = java.math.BigDecimal("0.020"),
+            maxPortfolioMarginPct = java.math.BigDecimal("0.30"),
             maxMarginFraction = java.math.BigDecimal("0.20"),
-            maxDailyLossPct = java.math.BigDecimal("0.03"),
-            maxDrawdownPct = java.math.BigDecimal("0.08"),
-            maxDailyTradesOverride = 120,
-            cooldownMinutesOverride = 3,
-            maxConsecutiveLosses = 5,
-            maxSameSidePositions = 4,
-            correlationPenalty = java.math.BigDecimal("0.85"),
+            maxDailyLossPct = java.math.BigDecimal("0.02"),
+            maxDrawdownPct = java.math.BigDecimal("0.06"),
+            maxDailyTradesOverride = 24,
+            cooldownMinutesOverride = 15,
+            maxConsecutiveLosses = 3,
+            maxSameSidePositions = 2,
+            correlationPenalty = java.math.BigDecimal("0.65"),
             activeStrategies = setOf(
-                StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE,
-                StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP
+                StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION,
+                StrategyId.LIQUIDITY_SWEEP, StrategyId.SQUEEZE, StrategyId.TREND
             ),
             entryOrderType = EntryOrderType.LIMIT_MAKER,
-            postOnlyMakerEnabled = false,
-            marketFallbackOnTimeoutEnabled = true,
-            strictEntryFiltersEnabled = false,
-            trendPullbackEnabled = false,
+            postOnlyMakerEnabled = true,
+            makerTpEnabled = true,
+            marketFallbackOnTimeoutEnabled = false,
+            strictEntryFiltersEnabled = true,
+            trendPullbackEnabled = true,
             requireConsensus = false,
-            btcMacroFilterEnabled = false,
+            btcMacroFilterEnabled = true,
             sessionFilterEnabled = false,
-            orderflowFilterEnabled = false,
-            rsFundingGuardEnabled = false,
+            orderflowFilterEnabled = true,
+            rsFundingGuardEnabled = true,
             runnerModeEnabled = false,
             freeRollRiskEnabled = false,
-            timeStopBars = 10,
-            breakevenR = 0.60,
-            partialTpR = 0.70,
-            slAtrOverride = 1.2,
-            rrOverride = 1.0,
-            maxCostROverride = 0.78,
-            minAtrPctBase = 0.00012,
-            maxAtrPctBase = 0.015,
-            maxSpreadPct = 0.0018,
-            maxFundingRateAbs = 0.0015
+            timeStopBars = 12,
+            breakevenR = 0.95,
+            partialTpR = 0.95,
+            slAtrOverride = 1.8,
+            rrOverride = 1.35,
+            maxCostROverride = 0.30,
+            minAtrPctBase = 0.0003,
+            maxAtrPctBase = 0.010,
+            maxSpreadPct = 0.0005,
+            maxFundingRateAbs = 0.0008
         )
         BotScenarioPreset.SMALL_CAPITAL -> base.copy(
             signalInterval = "15m",

@@ -180,7 +180,6 @@ object RegimeRouter {
         val winScore = maxOf(longScore, shortScore)
         val minScoreThreshold = when {
             cfg.requireConsensus && found.size >= 2 -> 1.50
-            cfg.activeScenarioPreset == com.nexo.binance.core.model.BotScenarioPreset.HYPER_SCALP -> 0.35
             cfg.activeProfile.intervalMinutes <= 1 -> 0.42
             else -> 0.55
         }

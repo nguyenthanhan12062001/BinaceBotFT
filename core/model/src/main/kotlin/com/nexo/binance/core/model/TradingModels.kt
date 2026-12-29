@@ -233,6 +233,8 @@ data class BotConfig(
         StrategyId.TREND,
         StrategyId.MOMENTUM,
         StrategyId.MEAN_REVERSION,
+        StrategyId.VWAP_REVERSION,
+        StrategyId.LIQUIDITY_SWEEP,
         StrategyId.SQUEEZE
     ),
     val leverage: Int = 3,
@@ -334,8 +336,8 @@ data class BotConfig(
         if (partialTpEnabled && effPartialR >= tpR) {
             issues += "partialTpR (${effPartialR}) phải nhỏ hơn TP R (${tpR})"
         }
-        if (breakevenEnabled && partialTpEnabled && breakevenR >= effPartialR) {
-            issues += "breakevenR (${breakevenR}) nên nhỏ hơn partialTpR (${effPartialR})"
+        if (breakevenEnabled && partialTpEnabled && breakevenR > effPartialR) {
+            issues += "breakevenR (${breakevenR}) nên nhỏ hơn hoặc bằng partialTpR (${effPartialR})"
         }
         if (mode != BotMode.PAPER && activeScenarioPreset == BotScenarioPreset.SCALP_HIGH_WR) {
             issues += "SCALP_HIGH_WR là preset thử nghiệm 1m, chỉ nên chạy trên Paper"
@@ -413,7 +415,9 @@ data class PositionSlot(
     val stopPrice: BigDecimal? = null,
     val targetPrice: BigDecimal? = null,
     val regime: String = "",
-    val invalidationThesisVi: String = ""
+    val invalidationThesisVi: String = "",
+    val convictionScore: Int? = null,
+    val aiEntryNote: String = ""
 ) {
     val unrealizedPnl: BigDecimal
         get() {
@@ -551,6 +555,7 @@ data class EngineState(
     val lastHeartbeatMs: Long = 0L,
     val consecutiveReconcileErrors: Map<String, Int> = emptyMap(),
     val closedTradeEquities: List<Double> = emptyList(),
+    val lossStreakRiskHalf: Boolean = false,
     val slots: Map<String, PositionSlot> = emptyMap(),
     val paperState: PaperStoreState = PaperStoreState()
 )

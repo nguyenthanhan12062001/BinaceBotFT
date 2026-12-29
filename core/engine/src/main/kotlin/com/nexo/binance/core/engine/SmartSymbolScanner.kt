@@ -143,4 +143,22 @@ object SmartSymbolScanner {
         }
         return if (result == currentSymbols) null else result
     }
+
+    /**
+     * Counts consecutive cycles where all pinned anchors (BTC/ETH) have ATR below the fee floor;
+     * after thresholdCycles (default 3), allows SmartSymbolScanner to rotate past anchors to Top-3 ATR/Cost alts.
+     */
+    fun evaluateAnchorSubFeeRotation(
+        seriesBySymbol: Map<String, List<AnalyzedCandle>>,
+        config: BotConfig,
+        previousStreak: Int,
+        thresholdCycles: Int = 3
+    ): Pair<Int, Boolean> {
+        val profile = config.activeProfile
+        val feeFloor = maxOf(config.minAtrPctBase * profile.atrScale, SizingUtils.minAtrForFee(config))
+        val anchorAtrs = PINNED_ANCHORS.mapNotNull { sym -> seriesBySymbol[sym]?.lastOrNull()?.atrPct }
+        val allBelowFee = anchorAtrs.isNotEmpty() && anchorAtrs.all { it < feeFloor }
+        val nextStreak = if (allBelowFee) previousStreak + 1 else 0
+        return nextStreak to (nextStreak >= thresholdCycles)
+    }
 }

@@ -41,7 +41,16 @@
 
 ## Current State
 - Complete multi-module Android project with persisted `scaledStep` & paper fees/exit prices, backtest single-trade partial aggregation & fill-bar SL check, resting maker fills, non-blocking/same-candle `reversal`, `ConcurrentHashMap` & diff-based feed cache, scoped `tradeResult`, `StrategyExitGroup` exits, 2-phase trailing, smart `timeStopBars`, unlocked `SmartSymbolScanner`, BOS + Retest, crash-proof `Đóng trên sàn` / `Nhận + Đặt SL/TP` / manual close handling with live position mode & `stepSize` quantization, and 15m/30m detailed Telegram reporting.
-- GitHub Actions release workflow created at `.github/workflows/android-release.yml` (unconfirmed on GitHub runner until pushed with the 4 secrets).
+- **CaiTien Bot 2.0 Upgrades Integrated:**
+  - Upgraded `HYPER_SCALP` preset to `SMART_SCALP_5M` (5m timeframe, `postOnly=true`, `marketFallback=false`, `slAtr=1.8`, `rr=1.35`, `maxCostR=0.30`, Maker-first).
+  - Upgraded `BOT_CONFIG` default strategies to 6 core strategies including Sideway/Maker (`TREND`, `MOMENTUM`, `MEAN_REVERSION`, `VWAP_REVERSION`, `LIQUIDITY_SWEEP`, `SQUEEZE`).
+  - Upgraded `MicroGridRangeHelper` with narrow-box ATR rank rule and direct Bollinger Band wick-rejection entry/TP mode.
+  - Upgraded `EntryExecutor` to disallow Market fallback on Reversal and bound Momentum chasing (`0.04%` / 2 ticks max).
+  - Upgraded `SmartSymbolScanner` with anchor sub-fee 3-cycle rotation into top ATR/Cost alts.
+  - Upgraded AI Autopilot with interval-aware OOS sample thresholds, targetPreset merging, and `Bác sĩ Kèo` trade starvation diagnostics with 1-tap fix buttons.
+  - Upgraded `TelegramNotifier` & `TelegramCardFormatter` with HTML formatting, Silent Digest (`disable_notification=true`), inline action buttons (`be:`, `pt:`, `cl:`, `ta:`, `tr:`, `df:`), and slash commands (`/positions`, `/pnl`, `/skip`, `/preset`).
+  - Upgraded UI/UX with `DashboardRegimeMindStrip` skip/risk badges, net R:R after fees on position cards, and `lossStreakRiskHalf` (0.5x risk scaling after 3 consecutive losses).
+- GitHub Actions release workflow created at `.github/workflows/android-release.yml`.
 
 ## Conventions & Gotchas
 - **API 24 safety:** `:core:engine` uses UTC `SimpleDateFormat` (`synchronized`) instead of `java.time.*` so `minSdk = 24` runs without desugaring.

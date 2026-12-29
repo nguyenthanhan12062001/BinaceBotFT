@@ -53,12 +53,10 @@ internal object EntryExecutor {
         signalCandle: com.nexo.binance.core.model.Candle? = null
     ): EntryExecutionOutcome {
         val antiCrowd = cfg.antiCrowdMode
-        val spreadSafe = spreadPct == null || spreadPct <= cfg.maxSpreadPct
+        val isReversal = strategy in REVERSAL_STRATEGIES
+        val isBreakout = strategy in MOMENTUM_STRATEGIES
         val tightSpreadSafe = spreadPct == null || spreadPct <= minOf(cfg.maxSpreadPct, 0.0008)
-        val allowMarketFallback = !antiCrowd && (
-            (strategy in MOMENTUM_STRATEGIES && spreadSafe) ||
-                (cfg.marketFallbackOnTimeoutEnabled && tightSpreadSafe)
-            )
+        val allowMarketFallback = !antiCrowd && !isReversal && cfg.marketFallbackOnTimeoutEnabled && tightSpreadSafe
         val usePostOnly = cfg.entryOrderType == EntryOrderType.LIMIT_MAKER && cfg.postOnlyMakerEnabled && !ufrWarning
         if (!usePostOnly) {
             val tag = if (ufrWarning) "UFR guard -> MARKET" else "MARKET"
@@ -77,16 +75,16 @@ internal object EntryExecutor {
         val isFastScalp = cfg.activeProfile.intervalMinutes <= 1
         val waitSteps = when {
             antiCrowd -> 10
-            isFastScalp && strategy in MOMENTUM_STRATEGIES -> 1
+            isFastScalp && isBreakout -> 1
             isFastScalp -> 3
-            strategy in REVERSAL_STRATEGIES -> 6
-            strategy in MOMENTUM_STRATEGIES -> 2
+            isReversal -> 6
+            isBreakout -> 2
             else -> 4
         }
         val pollMs = when {
             antiCrowd -> 2_500L
             isFastScalp -> 1_200L
-            strategy in REVERSAL_STRATEGIES -> 2_000L
+            isReversal -> 2_000L
             else -> 1_500L
         }
         val book = runCatching { exchange.bestBidAsk(symbol) }.getOrNull()
@@ -108,6 +106,8 @@ internal object EntryExecutor {
             var activePx = makerPx
             var filledSoFar = BigDecimal.ZERO
             var chasesLeft = if (chasingEnabled && !ufrWarning && !antiCrowd) 2 else 0
+            val chasePctLimit = if (isBreakout) 0.0004 else 0.0012
+            val chaseTickLimit = if (isBreakout) 2 else Int.MAX_VALUE
             repeat(waitSteps) { step ->
                 delay(pollMs)
                 val info = runCatching { exchange.orderStatusInfo(symbol, activeCid) }.getOrNull()
@@ -127,7 +127,26 @@ internal object EntryExecutor {
                 }
                 if (chasesLeft > 0 && (step == 0 || step == waitSteps / 2)) {
                     val liveBook = runCatching { exchange.bestBidAsk(symbol) }.getOrNull()
-                    val chased = SmartExecution.chaseLimitPrice(side, makerPx, liveBook?.first, liveBook?.second, filter.tickSize)
+                    val chased = SmartExecution.chaseLimitPrice(
+                        side = side,
+                        initialRefPrice = makerPx,
+                        liveBid = liveBook?.first,
+                        liveAsk = liveBook?.second,
+                        tickSize = filter.tickSize,
+                        maxChasePct = chasePctLimit,
+                        maxChaseTicks = chaseTickLimit
+                    )
+                    if (chased == null && isBreakout && !allowMarketFallback) {
+                        runCatching { exchange.cancelOrder(symbol, activeCid) }
+                        val abortCheck = runCatching { exchange.orderStatusInfo(symbol, activeCid) }.getOrNull()
+                        filledSoFar += (abortCheck?.executedQty ?: BigDecimal.ZERO)
+                        if (filledSoFar > BigDecimal.ZERO) {
+                            onLog(LogLevel.WARN, "EXEC", "Breakout đã khớp một phần ${DecimalMath.formatQty(filledSoFar)} trước khi trượt giá -> gắn SL ngay", false)
+                            return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+                        }
+                        onLog(LogLevel.INFO, "EXEC", "Bỏ kèo Breakout $symbol ${side.id}: giá trượt >0.04% hoặc >2 tick (không đuổi Market)", false)
+                        return EntryExecutionOutcome(placed = false, shouldManage = false, dropSlot = true)
+                    }
                     if (chased != null && chased.compareTo(activePx) != 0) {
                         runCatching { exchange.cancelOrder(symbol, activeCid) }
                         val verifyChase = runCatching { exchange.orderStatusInfo(symbol, activeCid) }.getOrNull()

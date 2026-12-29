@@ -78,6 +78,7 @@ class PositionsViewModel(
                 val unmanaged = snap.exchangePositions.filter { it.slotKey !in slots.keys }
                 val riskUsdt = slots.values.sumOf { it.riskUsdt.toDouble() }
                 val usedPct = if (eq > 0.0) (riskUsdt / eq) * 100.0 else 0.0
+                val estRtCosts = slots.values.associate { s -> s.key to runtime.estimatedRoundTripCost(cfg, s.strategy) }
                 _state.value.copy(
                     slots = slots.values.toList(),
                     unmanagedPositions = unmanaged,
@@ -85,7 +86,8 @@ class PositionsViewModel(
                     openRiskPctUsed = usedPct,
                     maxOpenRiskPct = cfg.maxOpenRiskPct?.let { it.toDouble() * 100.0 },
                     leverage = cfg.leverage,
-                    isBotRunning = snap.isServiceRunning
+                    isBotRunning = snap.isServiceRunning,
+                    estRtCostBySlot = estRtCosts
                 )
             }.collect { _state.value = it }
         }
@@ -252,6 +254,7 @@ fun PositionsScreen(viewModel: PositionsViewModel) {
             items(st.slots, key = { it.key }) { slot ->
                 PositionCard(
                     slot = slot,
+                    estRtCostRate = st.estRtCostBySlot[slot.key] ?: 0.0004,
                     onMoveBe = { viewModel.onEvent(PositionsUiEvent.RequestMoveBe(slot.key)) },
                     onTakePartial50 = { viewModel.onEvent(PositionsUiEvent.RequestTakePartial50(slot.key)) },
                     onClose = { viewModel.onEvent(PositionsUiEvent.RequestClose(slot.key)) }
@@ -315,6 +318,7 @@ fun PositionsScreen(viewModel: PositionsViewModel) {
 @Composable
 private fun PositionCard(
     slot: PositionSlot,
+    estRtCostRate: Double,
     onMoveBe: () -> Unit,
     onTakePartial50: () -> Unit,
     onClose: () -> Unit
@@ -388,6 +392,31 @@ private fun PositionCard(
             MetricCell(s.riskLabel, "${DecimalMath.formatUsdt(slot.riskUsdt.toDouble())} USDT", Modifier.weight(1f))
             MetricCell(s.riskMultLabel, "${DecimalMath.formatPlain(slot.riskMult)}x", Modifier.weight(1f))
         }
+        val slPctVal = slot.plan.slPct
+        val tpPctVal = slot.plan.tpPct
+        if (slPctVal > 0.0 && tpPctVal > 0.0) {
+            val notional = slot.entryPrice.toDouble() * slot.qty.toDouble()
+            val estFeeUsdt = notional * estRtCostRate
+            val netRr = (tpPctVal - estRtCostRate) / (slPctVal + estRtCostRate)
+            Spacer(Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricCell(
+                    if (s.isVi) "Phí dự kiến" else "Est. Fee",
+                    "-${DecimalMath.formatUsdt(estFeeUsdt)} $",
+                    Modifier.weight(1f)
+                )
+                MetricCell(
+                    if (s.isVi) "Net R:R (sau phí)" else "Net R:R",
+                    String.format(java.util.Locale.US, "1:%.2f", netRr),
+                    Modifier.weight(1f),
+                    valueColor = when {
+                        netRr < 1.0 -> BotColors.Loss
+                        netRr >= 1.25 -> BotColors.Profit
+                        else -> BotColors.Warning
+                    }
+                )
+            }
+        }
         if (slot.stopPrice != null && slot.targetPrice != null) {
             Spacer(Modifier.height(10.dp))
             PositionRangeBarV2(
@@ -454,10 +483,10 @@ private fun PositionCard(
 }
 
 @Composable
-private fun MetricCell(label: String, value: String, modifier: Modifier = Modifier) {
+private fun MetricCell(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color = BotColors.TextPrimary) {
     Column(modifier = modifier) {
         Text(label, fontSize = 10.sp, color = BotColors.TextSecondary)
-        Text(value, fontFamily = MonoFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BotColors.TextPrimary)
+        Text(value, fontFamily = MonoFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = valueColor)
     }
 }
 

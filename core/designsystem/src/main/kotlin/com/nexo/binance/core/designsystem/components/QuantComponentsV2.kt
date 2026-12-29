@@ -666,5 +666,25 @@ fun TradeRow(trade: ClosedTradeRecord, modifier: Modifier = Modifier) {
                 color = pnlColor
             )
         }
+        val totalFees = trade.feeUsdt + trade.fundingUsdt
+        val notional = trade.entryPrice * trade.qty
+        val estRisk = if (trade.slPct > 0.0 && notional > 0.0) notional * trade.slPct else 0.0
+        val realizedR = if (estRisk > 0.0) trade.netPnl / estRisk else null
+        Spacer(Modifier.height(4.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${trade.feeTier.ifBlank { "FEE" }} • Phí: -${DecimalMath.formatUsdt(totalFees)} $ • ${trade.exitReason}",
+                fontSize = 10.sp,
+                color = BotColors.TextMuted,
+                fontFamily = MonoFontFamily
+            )
+            Text(
+                text = realizedR?.let { String.format(java.util.Locale.US, "Net %+.2fR", it) } ?: "—",
+                fontSize = 10.sp,
+                fontFamily = MonoFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                color = pnlColor
+            )
+        }
     }
 }
