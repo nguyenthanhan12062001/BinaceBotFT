@@ -161,6 +161,13 @@ class SettingsViewModel(
                 runtime.resetDailyBaseline()
                 setStatus("Day/Peak baseline reset")
             }
+            SettingsUiEvent.RequestResetLossStreak -> _state.update { it.copy(showResetLossStreakDialog = true) }
+            SettingsUiEvent.DismissResetLossStreak -> _state.update { it.copy(showResetLossStreakDialog = false) }
+            SettingsUiEvent.ConfirmResetLossStreak -> viewModelScope.launch {
+                _state.update { it.copy(showResetLossStreakDialog = false) }
+                val res = runtime.resetLossStreak()
+                setStatus(res.fold({ "Đã reset chuỗi thua & cooldown" }, { e -> e.message ?: "Reset failed" }), isError = res.isFailure)
+            }
             SettingsUiEvent.RequestResetPaper -> _state.update { it.copy(showResetPaperDialog = true) }
             SettingsUiEvent.DismissResetPaper -> _state.update { it.copy(showResetPaperDialog = false) }
             SettingsUiEvent.ConfirmResetPaper -> viewModelScope.launch {
@@ -198,6 +205,8 @@ class SettingsViewModel(
                 BotScenarioPreset.SCALP_HIGH_WR -> "Lướt sóng 1m WR"
                 BotScenarioPreset.SMALL_CAPITAL -> "Vốn nhỏ (Small Capital)"
                 BotScenarioPreset.ANTI_CROWD -> "Chống bắt bài (Anti-Crowd)"
+                BotScenarioPreset.SMART_MONEY -> "Theo dòng tiền lớn (Smart Money)"
+                BotScenarioPreset.BTC_BETA -> "BTC Beta"
             }
             setStatus("Đã áp dụng: $label")
         }
@@ -228,6 +237,8 @@ class SettingsViewModel(
         BotToggle.BASIC_SETTINGS_MODE -> cur.copy(basicSettingsMode = on)
         BotToggle.SKIP_IF_SL_EXCEEDS_CAP -> cur.copy(skipIfSlExceedsCap = on, activeScenarioPreset = null)
         BotToggle.ANTI_CROWD_MODE -> cur.copy(antiCrowdMode = on, activeScenarioPreset = null)
+        BotToggle.SMART_MONEY_MODE -> cur.copy(smartMoneyMode = on, activeScenarioPreset = null)
+        BotToggle.BTC_BETA_MODE -> cur.copy(btcBetaMode = on, activeScenarioPreset = null)
         BotToggle.DANGER_MARKET -> if (on) {
             cur.copy(
                 dangerMarketMode = true,

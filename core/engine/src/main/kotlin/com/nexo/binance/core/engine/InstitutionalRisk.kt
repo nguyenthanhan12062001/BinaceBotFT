@@ -160,6 +160,15 @@ object InstitutionalRisk {
     }
 
     /**
+     * Scales position size inversely with BTC beta when btcBetaMode is enabled so high-beta
+     * altcoins keep balanced BTC-equivalent volatility risk (clamped 0.45x..1.0x).
+     */
+    fun betaSizeMultiplier(betaVsBtc: Double, cfg: com.nexo.binance.core.model.BotConfig): BigDecimal {
+        if (!cfg.btcBetaMode || betaVsBtc <= 1.0 || betaVsBtc.isNaN()) return BigDecimal.ONE
+        return BigDecimal.valueOf((1.0 / betaVsBtc).coerceIn(0.45, 1.0))
+    }
+
+    /**
      * Checks net directional BTC-beta-weighted open risk against equity * maxPortfolioBetaRiskPct.
      * Prevents stacking correlated altcoins in the same direction.
      */

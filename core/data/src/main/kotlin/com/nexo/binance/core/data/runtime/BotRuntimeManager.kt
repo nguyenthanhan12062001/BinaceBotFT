@@ -623,6 +623,21 @@ class BotRuntimeManager(
         else { _snapshot.value = _snapshot.value.copy(engineState = resetBaselineOffline(prefs.getConfig(), stateStore)); logEvent(LogLevel.WARN, "ENGINE", "Day/Peak baseline reset") }
     }
 
+    suspend fun resetLossStreak(): Result<Unit> = runCatching {
+        val cfg = prefs.getConfig()
+        require(cfg.mode != BotMode.LIVE) { "Reset chuỗi thua chỉ hỗ trợ trên PAPER và TESTNET" }
+        engineMutex.withLock {
+            val eng = engine
+            if (eng != null) {
+                eng.resetLossStreakAndCooldowns()
+                _snapshot.value = _snapshot.value.copy(engineState = eng.currentState())
+            } else {
+                _snapshot.value = _snapshot.value.copy(engineState = resetLossStreakOffline(cfg, stateStore))
+                logEvent(LogLevel.WARN, "ENGINE", "Loss streak and cooldowns reset")
+            }
+        }
+    }
+
     suspend fun refreshFilters(): Result<Int> = runCatching {
         val cfg = prefs.getConfig()
         filters = buildClient(cfg).fetchExchangeFilters(cfg.symbols)

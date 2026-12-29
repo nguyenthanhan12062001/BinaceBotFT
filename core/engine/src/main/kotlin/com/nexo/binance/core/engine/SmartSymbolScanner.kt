@@ -21,7 +21,8 @@ object SmartSymbolScanner {
         seriesBySymbol: Map<String, List<AnalyzedCandle>>,
         telemetryBySymbol: Map<String, Pair<Double?, Double?>>,
         config: BotConfig,
-        maxPicks: Int = 3
+        maxPicks: Int = 3,
+        betaBySymbol: Map<String, Double> = emptyMap()
     ): List<SmartScanPick> {
         val cost = max(0.0002, SizingUtils.effectiveRoundTripCost(config).toDouble())
         val profile = config.activeProfile
@@ -67,13 +68,28 @@ object SmartSymbolScanner {
                 score -= (spread / config.maxSpreadPct.coerceAtLeast(0.0001)) * 1.5
             }
 
+            if (config.btcBetaMode && !symbol.equals("BTCUSDT", ignoreCase = true)) {
+                val beta = betaBySymbol[symbol]
+                if (beta != null) {
+                    score += when {
+                        beta >= 1.15 -> minOf(4.0, (beta - 1.0) * 4.5)
+                        beta < 0.95 -> -4.0
+                        else -> 0.0
+                    }
+                }
+            }
+
+            val betaSuffix = if (config.btcBetaMode) {
+                betaBySymbol[symbol]?.let { String.format(Locale.US, " • β=%.2f", it) }.orEmpty()
+            } else ""
             val reason = String.format(
                 Locale.US,
-                "ATR %.2f%% • ADX %.0f • Vol %.1fx • Score %.1f",
+                "ATR %.2f%% • ADX %.0f • Vol %.1fx • Score %.1f%s",
                 atrPct * 100.0,
                 adx,
                 volRatio,
-                score
+                score,
+                betaSuffix
             )
             SmartScanPick(
                 symbol = symbol,

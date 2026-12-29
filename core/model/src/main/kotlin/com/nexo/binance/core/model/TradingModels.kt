@@ -60,7 +60,9 @@ enum class BotScenarioPreset(val id: String) {
     DANGER_HUNTER("danger_hunter"),
     SCALP_HIGH_WR("scalp_high_wr"),
     SMALL_CAPITAL("small_capital"),
-    ANTI_CROWD("anti_crowd")
+    ANTI_CROWD("anti_crowd"),
+    SMART_MONEY("smart_money"),
+    BTC_BETA("btc_beta")
 }
 
 enum class AppLanguage(val code: String) {
@@ -267,6 +269,8 @@ data class BotConfig(
     val maxCostROverride: Double? = null,
     val skipIfSlExceedsCap: Boolean = false,
     val antiCrowdMode: Boolean = false,
+    val smartMoneyMode: Boolean = false,
+    val btcBetaMode: Boolean = false,
     val regimeRoutingEnabled: Boolean = true,
     val postOnlyMakerEnabled: Boolean = true,
     val marketFallbackOnTimeoutEnabled: Boolean = false,

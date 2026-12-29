@@ -473,6 +473,31 @@ object BacktestEngine {
                             continue
                         }
                     }
+                    if (config.botConfig.smartMoneyMode) {
+                        if (ProfitGuards.checkSmartMoneyGuard(side, null, slice, config.botConfig) != null) {
+                            skippedCount++
+                            continue
+                        }
+                    }
+                    var symBeta = 1.0
+                    if (config.botConfig.btcBetaMode) {
+                        val btcTrendList = trendSeriesBySym["BTCUSDT"]?.filter {
+                            it.candle.closeTimeMs <= sigList[symIdx].candle.closeTimeMs
+                        }?.takeLast(10)
+                        if (!sym.equals("BTCUSDT", ignoreCase = true)) {
+                            val btcSigList = signalSeriesBySym["BTCUSDT"]
+                            val btcIdx = signalIndexBySymTime["BTCUSDT"]?.get(barTime)
+                            if (btcSigList != null && btcIdx != null && btcIdx >= 12) {
+                                val btcWin = btcSigList.subList(max(0, btcIdx - 96), btcIdx + 1).map { it.candle }
+                                val altWin = slice.takeLast(97).map { it.candle }
+                                symBeta = InstitutionalRisk.computeBetaVsBtc(altWin, btcWin)
+                            }
+                        }
+                        if (ProfitGuards.checkBtcBetaGuard(sym, side, slice, btcTrendList, symBeta, config.botConfig) != null) {
+                            skippedCount++
+                            continue
+                        }
+                    }
                     if (InstitutionalRisk.checkLiquidationBuffer(plan.slPct, config.botConfig.leverage, config.botConfig.minLiquidationBufferRatio) != null) {
                         skippedCount++
                         continue
@@ -484,7 +509,8 @@ object BacktestEngine {
                     val effMarginCap = if (hardCap > 0.0) min(marginCap, hardCap) else marginCap
                     val maxNotionalByMargin = effMarginCap * config.botConfig.leverage.coerceAtLeast(1)
                     val unitRisk = plan.slPct + lossCost
-                    val riskNotional = (equity * config.botConfig.riskPerTrade.toDouble()) / max(0.0005, unitRisk)
+                    val betaMult = InstitutionalRisk.betaSizeMultiplier(symBeta, config.botConfig).toDouble()
+                    val riskNotional = ((equity * config.botConfig.riskPerTrade.toDouble()) / max(0.0005, unitRisk)) * betaMult
                     val notional = min(maxNotionalByMargin, riskNotional)
                     val currentOpenRisk = openPositions.values.sumOf { it.notionalUsdt * it.riskFraction * it.sizeFraction }
                     if (currentOpenRisk + notional * unitRisk > equity * maxOpenRiskPct) {

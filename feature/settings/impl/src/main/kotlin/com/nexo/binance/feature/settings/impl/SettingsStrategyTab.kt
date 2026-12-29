@@ -58,10 +58,37 @@ internal fun SettingsStrategyTab(
     val cfg = st.config
     var symbolsDraft by remember(st.symbolsText) { mutableStateOf(st.symbolsText) }
     var editingSymbols by remember { mutableStateOf(false) }
+    var execExpanded by remember { mutableStateOf(true) }
+    var filtersExpanded by remember { mutableStateOf(false) }
+    var exitExpanded by remember { mutableStateOf(false) }
+
+    val execOn = listOf(
+        cfg.entryOrderType == EntryOrderType.LIMIT_MAKER,
+        cfg.postOnlyMakerEnabled,
+        cfg.marketFallbackOnTimeoutEnabled,
+        cfg.smartScannerEnabled,
+        cfg.regimeRoutingEnabled
+    ).count { it }
+    val filtersOn = listOf(
+        cfg.strictEntryFiltersEnabled,
+        cfg.trendPullbackEnabled,
+        cfg.requireConsensus,
+        cfg.btcMacroFilterEnabled,
+        cfg.sessionFilterEnabled,
+        cfg.dangerMarketMode
+    ).count { it }
+    val exitOn = listOf(
+        cfg.breakevenEnabled,
+        cfg.partialTpEnabled,
+        cfg.trailingStopEnabled,
+        cfg.timeStopBars > 0,
+        cfg.makerTpEnabled,
+        cfg.paperWickSimulation
+    ).count { it }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         QuantCard {
-            SettingsSectionHeader(Icons.Filled.Schedule, BotColors.Accent, if (s.isVi) "Cặp giao dịch & Khớp lệnh" else "Pairs & Execution")
+            SettingsSectionHeader(Icons.Filled.Schedule, BotColors.Accent, if (s.isVi) "Cặp giao dịch & Khung giờ" else "Pairs & Timeframe")
 
             SettingsRowFrame(Icons.Filled.Inventory2, BotColors.Accent, s.symbols) {
                 if (!editingSymbols) {
@@ -125,22 +152,6 @@ internal fun SettingsStrategyTab(
                 }
             }
 
-            HorizontalDivider(color = BotColors.Border, modifier = Modifier.padding(vertical = 4.dp))
-            SettingsToggleRow(Icons.Filled.SwapVert, BotColors.Accent, s.makerOrderToggle, cfg.entryOrderType == EntryOrderType.LIMIT_MAKER) { checked ->
-                onEvent(SettingsUiEvent.SetEntryOrderType(if (checked) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET))
-            }
-            SettingsToggleRow(Icons.Filled.SwapVert, BotColors.Profit, if (s.isVi) "Post-Only GTX thật (Chasing)" else "Post-Only LIMIT_MAKER (GTX)", cfg.postOnlyMakerEnabled) {
-                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.POST_ONLY_MAKER, it))
-            }
-            SettingsToggleRow(Icons.Filled.Bolt, BotColors.Cyan, if (s.isVi) "Fallback MARKET khi GTX quá giờ" else "Market fallback on GTX timeout", cfg.marketFallbackOnTimeoutEnabled) {
-                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.MARKET_FALLBACK_TIMEOUT, it))
-            }
-            SettingsToggleRow(Icons.Filled.Search, BotColors.Profit, s.smartScannerToggle, cfg.smartScannerEnabled) {
-                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.SMART_SCANNER, it))
-            }
-            SettingsToggleRow(Icons.Filled.AutoAwesome, BotColors.Cyan, if (s.isVi) "Regime Routing + Điểm tín hiệu" else "Regime Routing + Signal Score", cfg.regimeRoutingEnabled) {
-                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.REGIME_ROUTING, it))
-            }
         }
 
         QuantCard {
@@ -160,8 +171,39 @@ internal fun SettingsStrategyTab(
             }
         }
 
-        QuantCard {
-            SettingsSectionHeader(Icons.Filled.Shield, BotColors.Profit, if (s.isVi) "Bộ lọc vào lệnh & Thoát lệnh" else "Entry Filters & Exit Plan")
+        SettingsCollapsibleCard(
+            icon = Icons.Filled.SwapVert,
+            iconTint = BotColors.Cyan,
+            title = if (s.isVi) "Khớp lệnh & Quét thông minh ($execOn/5)" else "Execution & Scanner ($execOn/5)",
+            expanded = execExpanded,
+            onToggleExpand = { execExpanded = !execExpanded },
+            testTag = "settings_strategy_exec_toggle"
+        ) {
+            SettingsToggleRow(Icons.Filled.SwapVert, BotColors.Accent, s.makerOrderToggle, cfg.entryOrderType == EntryOrderType.LIMIT_MAKER) { checked ->
+                onEvent(SettingsUiEvent.SetEntryOrderType(if (checked) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET))
+            }
+            SettingsToggleRow(Icons.Filled.SwapVert, BotColors.Profit, if (s.isVi) "Post-Only GTX thật (Chasing)" else "Post-Only LIMIT_MAKER (GTX)", cfg.postOnlyMakerEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.POST_ONLY_MAKER, it))
+            }
+            SettingsToggleRow(Icons.Filled.Bolt, BotColors.Cyan, if (s.isVi) "Fallback MARKET khi GTX quá giờ" else "Market fallback on GTX timeout", cfg.marketFallbackOnTimeoutEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.MARKET_FALLBACK_TIMEOUT, it))
+            }
+            SettingsToggleRow(Icons.Filled.Search, BotColors.Profit, s.smartScannerToggle, cfg.smartScannerEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.SMART_SCANNER, it))
+            }
+            SettingsToggleRow(Icons.Filled.AutoAwesome, BotColors.Cyan, if (s.isVi) "Regime Routing + Điểm tín hiệu" else "Regime Routing + Signal Score", cfg.regimeRoutingEnabled) {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.REGIME_ROUTING, it))
+            }
+        }
+
+        SettingsCollapsibleCard(
+            icon = Icons.Filled.Shield,
+            iconTint = BotColors.Profit,
+            title = if (s.isVi) "Bộ lọc vào lệnh ($filtersOn/6)" else "Entry Filters ($filtersOn/6)",
+            expanded = filtersExpanded,
+            onToggleExpand = { filtersExpanded = !filtersExpanded },
+            testTag = "settings_strategy_filters_toggle"
+        ) {
             SettingsToggleRow(Icons.Filled.Shield, BotColors.Profit, s.strictFiltersToggle, cfg.strictEntryFiltersEnabled) {
                 onEvent(SettingsUiEvent.ToggleSetting(BotToggle.STRICT_FILTERS, it))
             }
@@ -180,8 +222,16 @@ internal fun SettingsStrategyTab(
             SettingsToggleRow(Icons.Filled.Warning, BotColors.Warning, s.dangerMarketToggle, cfg.dangerMarketMode) {
                 onEvent(SettingsUiEvent.ToggleSetting(BotToggle.DANGER_MARKET, it))
             }
+        }
 
-            HorizontalDivider(color = BotColors.Border, modifier = Modifier.padding(vertical = 4.dp))
+        SettingsCollapsibleCard(
+            icon = Icons.Filled.VerifiedUser,
+            iconTint = BotColors.Warning,
+            title = if (s.isVi) "Kế hoạch thoát lệnh ($exitOn/6)" else "Exit Plan ($exitOn/6)",
+            expanded = exitExpanded,
+            onToggleExpand = { exitExpanded = !exitExpanded },
+            testTag = "settings_strategy_exit_toggle"
+        ) {
             SettingsToggleRow(Icons.Filled.VerifiedUser, BotColors.Profit, s.breakevenToggle, cfg.breakevenEnabled) {
                 onEvent(SettingsUiEvent.ToggleSetting(BotToggle.BREAKEVEN, it))
             }

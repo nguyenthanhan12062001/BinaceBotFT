@@ -201,6 +201,16 @@ internal suspend fun resetBaselineOffline(
     }
 }
 
+internal suspend fun resetLossStreakOffline(
+    cfg: BotConfig,
+    stateStore: AtomicStateStore
+): EngineState = stateStore.load(cfg.mode, cfg.paperBalance).copy(
+    consecutiveLosses = 0,
+    cooldownUntilMs = 0L,
+    symbolCooldowns = emptyMap(),
+    strategyCooldowns = emptyMap()
+).also { stateStore.save(it) }
+
 internal suspend fun resetPaperOffline(
     cfg: BotConfig,
     stateStore: AtomicStateStore,

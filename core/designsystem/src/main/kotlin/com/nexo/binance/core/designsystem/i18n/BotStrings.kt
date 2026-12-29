@@ -170,6 +170,9 @@ data class BotStrings(
     val saveCredentials: String,
     val safetyActions: String,
     val resetBaseline: String,
+    val resetLossStreak: String,
+    val confirmResetLossStreakTitle: String,
+    val confirmResetLossStreakBody: String,
     val clearSafetyHalt: String,
     val savedAuto: String,
     // Live dialog
@@ -233,6 +236,8 @@ data class BotStrings(
     val presetScalpHighWr: String,
     val presetSmallCapital: String,
     val presetAntiCrowd: String,
+    val presetSmartMoney: String,
+    val presetBtcBeta: String,
     val restorePresetBtn: String,
     val presetDiffTitle: String,
     val dangerMarketToggle: String,

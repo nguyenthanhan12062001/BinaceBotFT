@@ -92,6 +92,18 @@ class TradingEngine(
         )
     }
 
+    suspend fun resetLossStreakAndCooldowns() {
+        onLog(LogLevel.WARN, "ENGINE", "Loss streak and cooldowns reset by operator", false)
+        commit(
+            state.copy(
+                consecutiveLosses = 0,
+                cooldownUntilMs = 0L,
+                symbolCooldowns = emptyMap(),
+                strategyCooldowns = emptyMap()
+            )
+        )
+    }
+
     /** Re-baselines peak/day equity after user deposit or withdrawal without clearing halt (P0-11). */
     suspend fun adjustBaselineForCashflow() {
         val equity = exchange.equityBalance()
@@ -571,6 +583,18 @@ class TradingEngine(
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
             return
         }
+        ProfitGuards.checkSmartMoneyGuard(side, flow, signalFrame, cfg)?.let { reason ->
+            emitSignalAudit(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), false, reason, signalFrame, plan, fundingRate, spreadPct, flow, cfg)
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
+            return
+        }
+        val betaMap = betaMapProvider()
+        val symBeta = betaMap[symbol] ?: 1.0
+        ProfitGuards.checkBtcBetaGuard(symbol, side, signalFrame, btcTrendProvider(), symBeta, cfg)?.let { reason ->
+            emitSignalAudit(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), false, reason, signalFrame, plan, fundingRate, spreadPct, flow, cfg)
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
+            return
+        }
         ProfitGuards.checkPreEntryGuards(symbol, side, fundingRate, spreadPct, flow, signalFrame, btcTrendProvider(), now, cfg, nextFundingTimeProvider(symbol))?.let { reason ->
             onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, currentRegimeLabel(signalFrame, trendFrame, cfg), false, reason))
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
@@ -614,10 +638,12 @@ class TradingEngine(
         val eqCurveMult = InstitutionalRisk.equityCurveMultiplier(eqHist)
         val ddTierMult = drawdownSizeMultiplier(equity)
         val liqMult = ProfitGuards.liquidationBoost(side, owner.id, flow, cfg, if (cfg.antiCrowdMode) ProfitGuards.avgBarQuoteVolume(signalFrame) else null)
+        val betaMult = InstitutionalRisk.betaSizeMultiplier(symBeta, cfg)
         var mult = ProfitGuards.applyEvBoost(
             riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
                 .multiply(liqMult)
                 .multiply(ddTierMult)
+                .multiply(betaMult)
                 .multiply(BigDecimal.valueOf(corrScale * eqCurveMult)),
             strategyWeightProvider(symbol, owner.id), cfg
         )
@@ -775,6 +801,18 @@ class TradingEngine(
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
             return
         }
+        ProfitGuards.checkSmartMoneyGuard(side, flow, signalFrame, cfg)?.let { reason ->
+            emitSignalAudit(now, symbol, side, owner.id, regimeLabel, false, reason, signalFrame, plan, fundingRate, spreadPct, flow, cfg)
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
+            return
+        }
+        val betaMap = betaMapProvider()
+        val symBeta = betaMap[symbol] ?: 1.0
+        ProfitGuards.checkBtcBetaGuard(symbol, side, signalFrame, btcTrendProvider(), symBeta, cfg)?.let { reason ->
+            emitSignalAudit(now, symbol, side, owner.id, regimeLabel, false, reason, signalFrame, plan, fundingRate, spreadPct, flow, cfg)
+            onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
+            return
+        }
         ProfitGuards.checkPreEntryGuards(symbol, side, fundingRate, spreadPct, flow, signalFrame, btcTrendProvider(), now, cfg, nextFundingTimeProvider(symbol))?.let { reason ->
             onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, reason))
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $reason", false)
@@ -824,8 +862,13 @@ class TradingEngine(
             val eqCurveMult = InstitutionalRisk.equityCurveMultiplier(eqHist)
             val ddTierMult = drawdownSizeMultiplier(equity)
             val liqMult = ProfitGuards.liquidationBoost(side, owner.id, flow, cfg, if (cfg.antiCrowdMode) ProfitGuards.avgBarQuoteVolume(signalFrame) else null)
+            val betaMult = InstitutionalRisk.betaSizeMultiplier(symBeta, cfg)
             val mult = ProfitGuards.applyEvBoost(
-                riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx).multiply(liqMult).multiply(ddTierMult).multiply(BigDecimal.valueOf(corrScale * eqCurveMult)),
+                riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
+                    .multiply(liqMult)
+                    .multiply(ddTierMult)
+                    .multiply(betaMult)
+                    .multiply(BigDecimal.valueOf(corrScale * eqCurveMult)),
                 strategyWeightProvider(symbol, owner.id), cfg
             )
             var qty = DecimalMath.roundStep(baseQty.multiply(mult), filter.stepSize, RoundingMode.DOWN)

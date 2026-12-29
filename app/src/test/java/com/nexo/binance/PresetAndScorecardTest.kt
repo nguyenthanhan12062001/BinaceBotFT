@@ -138,5 +138,41 @@ class PresetAndScorecardTest {
         assertFalse(safe.antiCrowdMode)
         assertEquals(BotScenarioPreset.CONSERVATIVE, safe.activeScenarioPreset)
     }
+
+    @Test
+    fun smartMoneyAndBtcBetaPresetsConfigureAndResetCleanly() {
+        val sm = mergeScenarioPreset(BotConfig(), BotScenarioPreset.SMART_MONEY)
+        assertEquals(BotScenarioPreset.SMART_MONEY, sm.activeScenarioPreset)
+        assertEquals("30m", sm.signalInterval)
+        assertTrue(sm.smartMoneyMode)
+        assertFalse(sm.btcBetaMode)
+        assertFalse(sm.antiCrowdMode)
+        assertTrue(sm.btcMacroFilterEnabled)
+        assertTrue(sm.orderflowFilterEnabled)
+        assertTrue(sm.runnerModeEnabled)
+        assertFalse(sm.marketFallbackOnTimeoutEnabled)
+        assertEquals(1.25, sm.breakevenR, 1e-9)
+        assertEquals(1.50, sm.partialTpR, 1e-9)
+        assertEquals(setOf(StrategyId.TREND, StrategyId.SQUEEZE, StrategyId.MOMENTUM), sm.activeStrategies)
+        assertTrue("SMART_MONEY constraints: ${sm.validateConstraints()}", sm.validateConstraints().isEmpty())
+
+        val beta = mergeScenarioPreset(sm, BotScenarioPreset.BTC_BETA)
+        assertEquals(BotScenarioPreset.BTC_BETA, beta.activeScenarioPreset)
+        assertEquals("30m", beta.signalInterval)
+        assertTrue(beta.btcBetaMode)
+        assertFalse(beta.smartMoneyMode)
+        assertTrue(beta.smartScannerEnabled)
+        assertEquals(0, beta.maxPortfolioBetaRiskPct.compareTo(BigDecimal("0.025")))
+        assertTrue(beta.btcMacroFilterEnabled)
+        assertTrue(beta.runnerModeEnabled)
+        assertFalse(beta.marketFallbackOnTimeoutEnabled)
+        assertEquals(setOf(StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE), beta.activeStrategies)
+        assertTrue("BTC_BETA constraints: ${beta.validateConstraints()}", beta.validateConstraints().isEmpty())
+
+        val safe = mergeScenarioPreset(beta, BotScenarioPreset.CONSERVATIVE)
+        assertFalse(safe.smartMoneyMode)
+        assertFalse(safe.btcBetaMode)
+        assertEquals(BotScenarioPreset.CONSERVATIVE, safe.activeScenarioPreset)
+    }
 }
 

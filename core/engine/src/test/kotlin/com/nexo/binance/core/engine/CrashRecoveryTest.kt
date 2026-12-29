@@ -145,6 +145,36 @@ class CrashRecoveryTest {
     }
 
     @Test
+    fun resetLossStreakClearsStreakAndCooldownsWithoutTouchingPeakOrHalt() = runBlocking {
+        var state = EngineState(
+            mode = BotMode.TESTNET,
+            peakEquity = BigDecimal("2500"),
+            haltReason = "kept",
+            consecutiveLosses = 3,
+            cooldownUntilMs = 9_999_999L,
+            symbolCooldowns = mapOf("BTCUSDT" to 9_999_999L),
+            strategyCooldowns = mapOf("trend" to 9_999_999L)
+        )
+        val engine = TradingEngine(
+            exchange = FaultyExchange(),
+            filtersProvider = { emptyMap() },
+            configProvider = { BotConfig(mode = BotMode.TESTNET) },
+            initialState = state,
+            onStateChanged = { state = it },
+            onTradeClosed = {},
+            onLog = { _, _, _, _ -> }
+        )
+
+        engine.resetLossStreakAndCooldowns()
+        assertEquals(0, state.consecutiveLosses)
+        assertEquals(0L, state.cooldownUntilMs)
+        assertTrue(state.symbolCooldowns.isEmpty())
+        assertTrue(state.strategyCooldowns.isEmpty())
+        assertEquals(0, state.peakEquity.compareTo(BigDecimal("2500")))
+        assertEquals("kept", state.haltReason)
+    }
+
+    @Test
     fun executionFeedbackComputesSlippagePercentilesAndMakerFillRate() {
         val trades = (1..10).map { i ->
             ClosedTradeRecord(

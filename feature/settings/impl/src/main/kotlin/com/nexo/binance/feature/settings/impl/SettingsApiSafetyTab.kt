@@ -139,6 +139,18 @@ internal fun SettingsApiSafetyTab(
                 SettingsOutlinePillAction(s.resetBaseline, Icons.Filled.Refresh, BotColors.Warning, Modifier.weight(1f)) { onEvent(SettingsUiEvent.RequestResetBaseline) }
                 SettingsOutlinePillAction(s.clearSafetyHalt, Icons.Filled.DeleteOutline, BotColors.Loss, Modifier.weight(1f)) { onEvent(SettingsUiEvent.ClearHalt) }
             }
+            if (st.config.mode == BotMode.PAPER || st.config.mode == BotMode.TESTNET) {
+                Spacer(Modifier.height(8.dp))
+                SettingsOutlinePillAction(
+                    label = s.resetLossStreak,
+                    icon = Icons.Filled.Refresh,
+                    color = BotColors.Cyan,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "settings_reset_loss_streak_btn"
+                ) {
+                    onEvent(SettingsUiEvent.RequestResetLossStreak)
+                }
+            }
             Spacer(Modifier.height(8.dp))
             SettingsOutlinePillAction(s.resetPaperAccount, Icons.Filled.AccountBalanceWallet, BotColors.Accent, Modifier.fillMaxWidth(), enabled = st.config.mode == BotMode.PAPER) {
                 onEvent(SettingsUiEvent.RequestResetPaper)

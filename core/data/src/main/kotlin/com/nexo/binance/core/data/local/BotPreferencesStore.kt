@@ -91,6 +91,8 @@ class BotPreferencesStore(private val context: Context) {
             maxCostROverride = prefs[KEY_MAX_COST_R_OVERRIDE]?.toDoubleOrNull()?.takeIf { it in 0.05..0.80 },
             skipIfSlExceedsCap = prefs[KEY_SKIP_IF_SL_EXCEEDS_CAP] ?: false,
             antiCrowdMode = prefs[KEY_ANTI_CROWD_MODE] ?: false,
+            smartMoneyMode = prefs[KEY_SMART_MONEY_MODE] ?: false,
+            btcBetaMode = prefs[KEY_BTC_BETA_MODE] ?: false,
             regimeRoutingEnabled = prefs[KEY_REGIME_ROUTING] ?: true,
             postOnlyMakerEnabled = prefs[KEY_POST_ONLY_MAKER] ?: true,
             marketFallbackOnTimeoutEnabled = prefs[KEY_MARKET_FALLBACK_TIMEOUT] ?: false,
@@ -250,6 +252,8 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_MAX_COST_R_OVERRIDE] = config.maxCostROverride?.toString().orEmpty()
             p[KEY_SKIP_IF_SL_EXCEEDS_CAP] = config.skipIfSlExceedsCap
             p[KEY_ANTI_CROWD_MODE] = config.antiCrowdMode
+            p[KEY_SMART_MONEY_MODE] = config.smartMoneyMode
+            p[KEY_BTC_BETA_MODE] = config.btcBetaMode
             p[KEY_MAX_SAME_SIDE] = config.maxSameSidePositions
             p[KEY_CORR_PENALTY] = config.correlationPenalty.toPlainString()
             p[KEY_MAX_MARGIN_FRACTION] = config.maxMarginFraction.toPlainString()
@@ -336,6 +340,8 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_MAX_COST_R_OVERRIDE = stringPreferencesKey("max_cost_r_override")
         private val KEY_SKIP_IF_SL_EXCEEDS_CAP = booleanPreferencesKey("skip_if_sl_exceeds_cap")
         private val KEY_ANTI_CROWD_MODE = booleanPreferencesKey("anti_crowd_mode")
+        private val KEY_SMART_MONEY_MODE = booleanPreferencesKey("smart_money_mode")
+        private val KEY_BTC_BETA_MODE = booleanPreferencesKey("btc_beta_mode")
         private val KEY_MAX_SAME_SIDE = intPreferencesKey("max_same_side_positions")
         private val KEY_CORR_PENALTY = stringPreferencesKey("correlation_penalty")
         private val KEY_MAX_MARGIN_FRACTION = stringPreferencesKey("max_margin_fraction")

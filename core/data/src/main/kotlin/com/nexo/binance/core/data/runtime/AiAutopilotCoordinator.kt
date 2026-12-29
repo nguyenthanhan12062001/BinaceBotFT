@@ -352,7 +352,19 @@ internal class AiAutopilotCoordinator(
                 }
             }.onFailure { err -> if (err is CancellationException) throw err }
         }
-        val ranked = SmartSymbolScanner.rankWatchlist(seriesBySym, telemetryBySym, cfg, maxPicks = 5)
+        val betaBySymbol = if (cfg.btcBetaMode) {
+            val candleMap = seriesBySym.mapValues { (_, list) -> list.map { it.candle } }.toMutableMap()
+            if ("BTCUSDT" !in candleMap) {
+                runCatching {
+                    val btcRaw = restClient.fetchKlines("BTCUSDT", cfg.signalInterval, limit = 120, dropForming = true)
+                    if (btcRaw.size >= 40) candleMap["BTCUSDT"] = btcRaw
+                }.onFailure { err -> if (err is CancellationException) throw err }
+            }
+            com.nexo.binance.core.engine.InstitutionalRisk.computeBetaMap(candleMap)
+        } else emptyMap()
+        val ranked = SmartSymbolScanner.rankWatchlist(
+            seriesBySym, telemetryBySym, cfg, maxPicks = 5, betaBySymbol = betaBySymbol
+        )
         onLog(
             LogLevel.INFO,
             "SCAN",

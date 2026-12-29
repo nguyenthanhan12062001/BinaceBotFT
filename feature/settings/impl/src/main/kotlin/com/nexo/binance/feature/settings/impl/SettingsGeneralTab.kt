@@ -82,89 +82,15 @@ internal fun SettingsGeneralTab(
             }
         }
 
-        QuantCard(borderColor = BotColors.Profit.copy(alpha = 0.45f)) {
-            SettingsSectionHeader(Icons.Filled.Bolt, BotColors.Profit, s.scenarioPresetsTitle)
-            SettingsPillButton(
-                label = s.presetSmallCapital,
-                selected = activePreset == BotScenarioPreset.SMALL_CAPITAL,
-                accent = BotColors.Accent,
-                modifier = Modifier.fillMaxWidth(),
-                leadingIcon = Icons.Filled.Shield,
-                testTag = "preset_small_capital"
-            ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.SMALL_CAPITAL)) }
-            Text(
-                text = if (s.isVi) "15m → 1h • Rủi ro 0.5% • Tối đa 1 lệnh cùng chiều • CostR ≤ 0.15 • Bỏ qua nếu SL > trần"
-                else "15m → 1h • 0.5% risk • Max 1 same-side • CostR ≤ 0.15 • Skip if SL > cap",
-                fontSize = 11.sp,
-                color = BotColors.TextSecondary,
-                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
-            )
-            SettingsPillButton(
-                label = s.presetAntiCrowd,
-                selected = activePreset == BotScenarioPreset.ANTI_CROWD,
-                accent = BotColors.Cyan,
-                modifier = Modifier.fillMaxWidth(),
-                leadingIcon = Icons.Filled.Shield,
-                testTag = "preset_anti_crowd"
-            ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.ANTI_CROWD)) }
-            Text(
-                text = if (s.isVi) "30m → 4h • Limit hồi (tắt chase/jitter) • SL né số tròn & râu • Failed Breakout 2 nến • Thanh lý 5m/Whipsaw"
-                else "30m → 4h • Passive Limit (no-chase/jitter) • Structural/round SL • 2-bar Failed Break • 5m Liq/Whipsaw",
-                fontSize = 11.sp,
-                color = BotColors.TextSecondary,
-                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
-            )
-            SettingsPillButton(
-                label = s.presetScalpHighWr,
-                selected = activePreset == BotScenarioPreset.SCALP_HIGH_WR,
-                accent = BotColors.Profit,
-                modifier = Modifier.fillMaxWidth(),
-                leadingIcon = Icons.Filled.Bolt,
-                testTag = "preset_scalp_high_wr"
-            ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.SCALP_HIGH_WR)) }
-
-            Text(
-                text = if (s.isVi) "1m → 5m • Scalping nhanh (khuyến nghị Paper) • BE/TP 0.65R • Giữ Halt-Guard"
-                else "1m → 5m • Fast scalping (Paper recommended) • BE/TP 0.65R • Halt-Guard kept on",
-                fontSize = 11.sp,
-                color = BotColors.TextSecondary,
-                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
-            )
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SettingsPillButton(s.presetConservative, activePreset == BotScenarioPreset.CONSERVATIVE, BotColors.Profit, Modifier.weight(1f), leadingIcon = Icons.Filled.Shield, testTag = "preset_conservative") {
-                    onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.CONSERVATIVE))
-                }
-                SettingsPillButton(s.presetOvernight, activePreset == BotScenarioPreset.ACTIVE_OVERNIGHT, BotColors.Cyan, Modifier.weight(1f), leadingIcon = Icons.Filled.Schedule, testTag = "preset_overnight") {
-                    onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.ACTIVE_OVERNIGHT))
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SettingsPillButton(
-                    label = if (s.isVi) "Tăng trưởng" else "Growth Runner",
-                    selected = activePreset == BotScenarioPreset.GROWTH_RUNNER,
-                    accent = BotColors.Purple,
-                    modifier = Modifier.weight(1f),
-                    leadingIcon = Icons.Filled.Bolt,
-                    testTag = "preset_growth_runner"
-                ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.GROWTH_RUNNER)) }
-                SettingsPillButton(s.presetDanger, activePreset == BotScenarioPreset.DANGER_HUNTER, BotColors.Warning, Modifier.weight(1f), leadingIcon = Icons.Filled.Warning, testTag = "preset_danger") {
-                    onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.DANGER_HUNTER))
-                }
-            }
-            if (st.hasPreviousPresetConfig) {
-                Spacer(Modifier.height(8.dp))
-                SettingsPillButton(
-                    label = s.restorePresetBtn,
-                    selected = false,
-                    accent = BotColors.Warning,
-                    modifier = Modifier.fillMaxWidth(),
-                    leadingIcon = Icons.Filled.Schedule,
-                    testTag = "preset_restore_previous"
-                ) { onEvent(SettingsUiEvent.RestorePreviousPreset) }
-            }
-        }
+        SettingsPresetListCard(
+            s = s,
+            activePreset = activePreset,
+            hasPreviousPresetConfig = st.hasPreviousPresetConfig,
+            title = s.scenarioPresetsTitle,
+            testTagPrefix = "preset_",
+            onSelect = { onEvent(SettingsUiEvent.ApplyScenarioPreset(it)) },
+            onRestorePrevious = { onEvent(SettingsUiEvent.RestorePreviousPreset) }
+        )
 
         QuantCard {
             SettingsSectionHeader(Icons.Filled.Palette, BotColors.Accent, s.langAppearance)

@@ -277,6 +277,123 @@ object ProfitGuards {
         return null
     }
 
+    /**
+     * Institutional footprint filter using Binance public Futures telemetry:
+     * - Live flow available: requires aligned non-crowded topTraderLongRatio, rising OI (>= 0.8%),
+     *   and aligned takerBuySellRatio.
+     * - No live flow (e.g. historical backtest): falls back to volume surge (>= 1.20x 20-bar avg)
+     *   and candle close conviction (closeLocationRatio >= 0.58 LONG / <= 0.42 SHORT).
+     */
+    fun checkSmartMoneyGuard(
+        side: PositionSide,
+        flow: OrderflowSnapshot?,
+        signalFrame: List<AnalyzedCandle>,
+        cfg: BotConfig
+    ): String? {
+        if (!cfg.smartMoneyMode) return null
+        val hasLiveFlow = flow != null && (
+            flow.topTraderLongRatio != null ||
+                flow.oiChangePct != null ||
+                flow.takerBuySellRatio != null
+            )
+        if (hasLiveFlow && flow != null) {
+            flow.topTraderLongRatio?.let { top ->
+                if (side == PositionSide.LONG) {
+                    if (top < 0.54) return "dòng tiền lớn chưa đồng thuận LONG (topTrader ${fmt2(top)} < 0.54)"
+                    if (top > 0.68) return "top trader quá đông LONG (${fmt2(top)} > 0.68) -> tránh bẫy thanh khoản"
+                } else {
+                    if (top > 0.46) return "dòng tiền lớn chưa đồng thuận SHORT (topTrader ${fmt2(top)} > 0.46)"
+                    if (top < 0.32) return "top trader quá đông SHORT (${fmt2(top)} < 0.32) -> tránh bẫy short squeeze"
+                }
+            }
+            flow.oiChangePct?.let { oi ->
+                if (oi < 0.8) return "OI tăng yếu (${fmt2(oi)}% < 0.80%) -> thiếu xác nhận dòng tiền mới"
+            }
+            flow.takerBuySellRatio?.let { taker ->
+                if (side == PositionSide.LONG && taker < 1.03) {
+                    return "lực mua chủ động yếu (taker ${fmt2(taker)} < 1.03)"
+                }
+                if (side == PositionSide.SHORT && taker > 0.97) {
+                    return "lực bán chủ động yếu (taker ${fmt2(taker)} > 0.97)"
+                }
+            }
+            return null
+        }
+
+        // Fallback when live orderflow is unavailable (historical backtest)
+        if (signalFrame.size < 21) return null
+        val last = signalFrame.last().candle
+        val prev20 = signalFrame.subList(signalFrame.size - 21, signalFrame.size - 1)
+        val avgVol = prev20.map { it.candle.volume }.average()
+        if (avgVol > 0.0 && last.volume < avgVol * 1.20) {
+            return "volume nến chưa đạt ngưỡng dòng tiền (${fmt2(last.volume / avgVol)}x < 1.20x)"
+        }
+        val range = last.high - last.low
+        if (range > 0.0) {
+            val closeLoc = (last.close - last.low) / range
+            if (side == PositionSide.LONG && closeLoc < 0.58) {
+                return "đóng nến thiếu lực mua (${fmt2(closeLoc)} < 0.58)"
+            }
+            if (side == PositionSide.SHORT && closeLoc > 0.42) {
+                return "đóng nến thiếu lực bán (${fmt2(closeLoc)} > 0.42)"
+            }
+        }
+        return null
+    }
+
+    /**
+     * BTC Beta leader-follower guard:
+     * 1) Requires clear BTC trend alignment with trade side.
+     * 2) For altcoins, requires beta >= 1.15 and relative strength keeping pace with BTC.
+     */
+    fun checkBtcBetaGuard(
+        symbol: String,
+        side: PositionSide,
+        signalFrame: List<AnalyzedCandle>,
+        btcTrend: List<TrendCandle>?,
+        betaVsBtc: Double,
+        cfg: BotConfig
+    ): String? {
+        if (!cfg.btcBetaMode) return null
+        if (btcTrend == null || btcTrend.size < 2) {
+            return "thiếu dữ liệu xu hướng BTC cho chế độ BTC Beta"
+        }
+        val btcLast = btcTrend.last()
+        val btcEma = btcLast.trendEma
+        if (btcEma == null || btcLast.candle.close <= 0.0) {
+            return "xu hướng BTC chưa rõ ràng"
+        }
+        val btcSide = if (btcLast.candle.close > btcEma) PositionSide.LONG else PositionSide.SHORT
+        val btcSlope = btcLast.slope
+        val clearSlope = btcSlope == null || (
+            kotlin.math.abs(btcSlope) / btcLast.candle.close >= 0.00002 &&
+                (btcSlope > 0.0) == (btcSide == PositionSide.LONG)
+            )
+        if (!clearSlope) return "BTC đang đi ngang (slope yếu) -> chờ BTC rõ sóng"
+        if (side != btcSide) return "ngược xu hướng BTC (${btcSide.id}) trong chế độ BTC Beta"
+        if (symbol.equals("BTCUSDT", ignoreCase = true)) return null
+
+        if (betaVsBtc.isNaN() || betaVsBtc < 1.15) {
+            return "beta so với BTC thấp (${fmt2(betaVsBtc)} < 1.15)"
+        }
+        if (signalFrame.size >= 2) {
+            val btcPrevCandle = btcTrend[btcTrend.size - 2].candle
+            val btcStart = btcPrevCandle.close
+            val btcRet = if (btcStart > 0.0) (btcLast.candle.close - btcStart) / btcStart else 0.0
+            val altStart = signalFrame.firstOrNull { it.candle.closeTimeMs >= btcPrevCandle.closeTimeMs }?.candle?.close
+                ?: signalFrame.takeLast(minOf(9, signalFrame.size)).first().candle.close
+            val altEnd = signalFrame.last().candle.close
+            val altRet = if (altStart > 0.0) (altEnd - altStart) / altStart else 0.0
+            if (side == PositionSide.LONG && btcRet > 0.002 && altRet < btcRet * 0.90) {
+                return "alt tăng chậm hơn BTC (${pct2(altRet)} vs BTC ${pct2(btcRet)})"
+            }
+            if (side == PositionSide.SHORT && btcRet < -0.002 && altRet > btcRet * 0.90) {
+                return "alt giảm yếu hơn BTC (${pct2(altRet)} vs BTC ${pct2(btcRet)})"
+            }
+        }
+        return null
+    }
+
     fun checkPreEntryGuards(
         symbol: String,
         side: PositionSide,

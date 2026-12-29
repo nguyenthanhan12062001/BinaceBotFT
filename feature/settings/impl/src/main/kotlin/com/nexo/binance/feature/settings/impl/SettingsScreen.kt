@@ -84,6 +84,14 @@ fun SettingsScreen(
             onConfirm = { viewModel.onEvent(SettingsUiEvent.ConfirmResetBaseline) }
         )
     }
+    if (st.showResetLossStreakDialog) {
+        ConfirmActionDialog(
+            title = s.confirmResetLossStreakTitle, body = s.confirmResetLossStreakBody,
+            confirmText = s.confirm, confirmColor = BotColors.Cyan,
+            onDismiss = { viewModel.onEvent(SettingsUiEvent.DismissResetLossStreak) },
+            onConfirm = { viewModel.onEvent(SettingsUiEvent.ConfirmResetLossStreak) }
+        )
+    }
     if (st.showResetPaperDialog) {
         ConfirmActionDialog(
             title = s.confirmResetPaperTitle, body = s.confirmResetPaperBody,
@@ -201,6 +209,7 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            SettingsActivePresetBanner(s = s, activePreset = st.config.activeScenarioPreset)
             if (st.config.basicSettingsMode) {
                 SettingsBasicContent(
                     s = s,
@@ -265,65 +274,16 @@ private fun SettingsBasicContent(
         }
     }
 
-    QuantCard(borderColor = BotColors.Profit.copy(alpha = 0.45f)) {
-        SettingsSectionHeader(Icons.Filled.Shield, BotColors.Profit, if (s.isVi) "Mức rủi ro" else "Risk Preset")
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SettingsPillButton(
-                label = if (s.isVi) "An toàn" else "Safe",
-                selected = cfg.activeScenarioPreset == BotScenarioPreset.CONSERVATIVE,
-                accent = BotColors.Profit,
-                modifier = Modifier.weight(1f),
-                leadingIcon = Icons.Filled.Shield,
-                testTag = "basic_preset_safe"
-            ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.CONSERVATIVE)) }
-            SettingsPillButton(
-                label = if (s.isVi) "Cân bằng" else "Balanced",
-                selected = cfg.activeScenarioPreset == BotScenarioPreset.ACTIVE_OVERNIGHT,
-                accent = BotColors.Accent,
-                modifier = Modifier.weight(1f),
-                leadingIcon = Icons.Filled.Schedule,
-                testTag = "basic_preset_balanced"
-            ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.ACTIVE_OVERNIGHT)) }
-            SettingsPillButton(
-                label = if (s.isVi) "Tăng trưởng" else "Growth",
-                selected = cfg.activeScenarioPreset == BotScenarioPreset.GROWTH_RUNNER,
-                accent = BotColors.Warning,
-                modifier = Modifier.weight(1f),
-                leadingIcon = Icons.Filled.Bolt,
-                testTag = "basic_preset_growth"
-            ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.GROWTH_RUNNER)) }
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SettingsPillButton(
-                label = s.presetSmallCapital,
-                selected = cfg.activeScenarioPreset == BotScenarioPreset.SMALL_CAPITAL,
-                accent = BotColors.Accent,
-                modifier = Modifier.weight(1f),
-                leadingIcon = Icons.Filled.Shield,
-                testTag = "basic_preset_small_capital"
-            ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.SMALL_CAPITAL)) }
-            SettingsPillButton(
-                label = s.presetAntiCrowd,
-                selected = cfg.activeScenarioPreset == BotScenarioPreset.ANTI_CROWD,
-                accent = BotColors.Cyan,
-                modifier = Modifier.weight(1f),
-                leadingIcon = Icons.Filled.Shield,
-                testTag = "basic_preset_anti_crowd"
-            ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.ANTI_CROWD)) }
-        }
-        if (st.hasPreviousPresetConfig) {
-            Spacer(Modifier.height(6.dp))
-            SettingsPillButton(
-                label = s.restorePresetBtn,
-                selected = false,
-                accent = BotColors.Warning,
-                modifier = Modifier.fillMaxWidth(),
-                leadingIcon = Icons.Filled.Schedule,
-                testTag = "basic_preset_restore"
-            ) { onEvent(SettingsUiEvent.RestorePreviousPreset) }
-        }
-    }
+    SettingsPresetListCard(
+        s = s,
+        activePreset = cfg.activeScenarioPreset,
+        hasPreviousPresetConfig = st.hasPreviousPresetConfig,
+        onlyPresets = basicModePresetOrder(),
+        title = if (s.isVi) "Chọn preset đề xuất" else "Recommended Presets",
+        testTagPrefix = "basic_preset_",
+        onSelect = { onEvent(SettingsUiEvent.ApplyScenarioPreset(it)) },
+        onRestorePrevious = { onEvent(SettingsUiEvent.RestorePreviousPreset) }
+    )
 
     QuantCard {
         SettingsSectionHeader(Icons.Filled.Lock, BotColors.Accent, if (s.isVi) "Vốn tối đa mỗi lệnh" else "Max Capital per Trade")
@@ -420,6 +380,10 @@ private fun buildPresetDiffSummary(
     addIfDiff("Max costR", cur.maxCostROverride?.toString() ?: "profile", next.maxCostROverride?.toString() ?: "profile")
     addIfDiff(if (isVi) "Bỏ qua SL > trần" else "Skip SL > cap", cur.skipIfSlExceedsCap.toString(), next.skipIfSlExceedsCap.toString())
     addIfDiff(if (isVi) "Chống bắt bài" else "Anti-Crowd mode", cur.antiCrowdMode.toString(), next.antiCrowdMode.toString())
+    addIfDiff(if (isVi) "Theo dòng tiền lớn" else "Smart Money mode", cur.smartMoneyMode.toString(), next.smartMoneyMode.toString())
+    addIfDiff("BTC Beta mode", cur.btcBetaMode.toString(), next.btcBetaMode.toString())
+    addIfDiff(if (isVi) "Trần rủi ro Beta" else "Beta risk cap", pct(cur.maxPortfolioBetaRiskPct), pct(next.maxPortfolioBetaRiskPct))
+    addIfDiff(if (isVi) "Runner Mode" else "Runner Mode", cur.runnerModeEnabled.toString(), next.runnerModeEnabled.toString())
     addIfDiff(if (isVi) "Trần SL" else "Max SL", optPct(cur.maxSlPct), optPct(next.maxSlPct))
     addIfDiff(if (isVi) "Chiến lược" else "Strategies", cur.activeStrategies.joinToString(",") { it.shortCode }, next.activeStrategies.joinToString(",") { it.shortCode })
     return if (lines.isEmpty()) {

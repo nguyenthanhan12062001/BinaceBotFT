@@ -55,7 +55,9 @@ enum class BotToggle {
     USE_DEMO_TESTNET,
     BASIC_SETTINGS_MODE,
     SKIP_IF_SL_EXCEEDS_CAP,
-    ANTI_CROWD_MODE
+    ANTI_CROWD_MODE,
+    SMART_MONEY_MODE,
+    BTC_BETA_MODE
 }
 
 data class SettingsUiState(
@@ -80,6 +82,7 @@ data class SettingsUiState(
     val statusIsError: Boolean = false,
     val showLiveDialog: Boolean = false,
     val showResetBaselineDialog: Boolean = false,
+    val showResetLossStreakDialog: Boolean = false,
     val showResetPaperDialog: Boolean = false,
     val pendingPresetPreview: BotScenarioPreset? = null,
     val hasPreviousPresetConfig: Boolean = false,
@@ -140,6 +143,9 @@ sealed interface SettingsUiEvent {
     data object RequestResetBaseline : SettingsUiEvent
     data object DismissResetBaseline : SettingsUiEvent
     data object ConfirmResetBaseline : SettingsUiEvent
+    data object RequestResetLossStreak : SettingsUiEvent
+    data object DismissResetLossStreak : SettingsUiEvent
+    data object ConfirmResetLossStreak : SettingsUiEvent
     data object RequestResetPaper : SettingsUiEvent
     data object DismissResetPaper : SettingsUiEvent
     data object ConfirmResetPaper : SettingsUiEvent

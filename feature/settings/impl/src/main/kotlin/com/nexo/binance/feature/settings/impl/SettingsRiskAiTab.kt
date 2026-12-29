@@ -146,6 +146,8 @@ internal fun SettingsRiskAiTab(
             SettingsToggleRow(Icons.Filled.PieChart, BotColors.Warning, if (s.isVi) "Free-Roll & EV Sizing" else "Free-Roll & EV Sizing", cfg.freeRollRiskEnabled) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.FREE_ROLL_RISK, it)) }
             SettingsToggleRow(Icons.Filled.Shield, BotColors.Cyan, if (s.isVi) "Bỏ qua lệnh nếu ATR SL > trần SL" else "Skip trade if ATR SL > SL cap", cfg.skipIfSlExceedsCap) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.SKIP_IF_SL_EXCEEDS_CAP, it)) }
             SettingsToggleRow(Icons.Filled.Shield, BotColors.Cyan, if (s.isVi) "Chế độ chống bắt bài (SL+18%, Room-to-TP, CHOP)" else "Anti-Crowd Mode (SL+18%, Room-to-TP, CHOP)", cfg.antiCrowdMode) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.ANTI_CROWD_MODE, it)) }
+            SettingsToggleRow(Icons.Filled.Balance, BotColors.Profit, if (s.isVi) "Chế độ theo dòng tiền lớn (Top trader, OI, Taker)" else "Smart Money Mode (Top trader, OI, Taker)", cfg.smartMoneyMode) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.SMART_MONEY_MODE, it)) }
+            SettingsToggleRow(Icons.Filled.Bolt, BotColors.Accent, if (s.isVi) "Chế độ BTC Beta (beta ≥1.15, tự giảm size)" else "BTC Beta Mode (beta ≥1.15, beta sizing)", cfg.btcBetaMode) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.BTC_BETA_MODE, it)) }
             HorizontalDivider(color = BotColors.Border, modifier = Modifier.padding(vertical = 4.dp))
             SettingsInlineInputRow(Icons.Filled.Bolt, BotColors.Accent, if (s.isVi) "ATR tối thiểu (%)" else "Min ATR (%)", minAtr, "0.025") { minAtr = it }
             SettingsInlineInputRow(Icons.Filled.Bolt, BotColors.Warning, if (s.isVi) "ATR tối đa (%)" else "Max ATR (%)", maxAtr, "1.00") { maxAtr = it }
