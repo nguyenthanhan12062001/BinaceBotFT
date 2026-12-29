@@ -108,8 +108,8 @@ internal fun SettingsGeneralTab(
                 testTag = "preset_anti_crowd"
             ) { onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.ANTI_CROWD)) }
             Text(
-                text = if (s.isVi) "30m → 4h • Limit Maker • SL đệm +18% • Room-to-TP • Lọc top-trader/BTC gắt • Vùng CHOP"
-                else "30m → 4h • Limit Maker • +18% SL buffer • Room-to-TP • Crowding/BTC veto • CHOP dead-zone",
+                text = if (s.isVi) "30m → 4h • Limit hồi (tắt chase/jitter) • SL né số tròn & râu • Failed Breakout 2 nến • Thanh lý 5m/Whipsaw"
+                else "30m → 4h • Passive Limit (no-chase/jitter) • Structural/round SL • 2-bar Failed Break • 5m Liq/Whipsaw",
                 fontSize = 11.sp,
                 color = BotColors.TextSecondary,
                 modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)

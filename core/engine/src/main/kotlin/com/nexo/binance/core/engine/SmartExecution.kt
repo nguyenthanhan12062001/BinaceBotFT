@@ -84,4 +84,51 @@ object SmartExecution {
         if (last >= minSliceQty) list += last else list[list.lastIndex] = list.last() + last
         return list
     }
+
+    /**
+     * Computes a passive maker entry price resting inside a 15% retracement of the signal bar
+     * (capped at 0.25% from ref book price) so Anti-Crowd orders never chase breakout closes.
+     */
+    fun passiveAntiCrowdLimitPrice(
+        side: PositionSide,
+        bookRefPrice: BigDecimal,
+        signalCandle: com.nexo.binance.core.model.Candle?,
+        tickSize: BigDecimal,
+        retracementFraction: Double = 0.15,
+        maxPullbackPct: Double = 0.0025
+    ): BigDecimal {
+        if (bookRefPrice <= BigDecimal.ZERO) return bookRefPrice
+        val refDouble = bookRefPrice.toDouble()
+        val rawTarget = if (signalCandle != null && signalCandle.high > signalCandle.low && signalCandle.close > 0.0) {
+            val barPullback = (signalCandle.high - signalCandle.low) * retracementFraction.coerceIn(0.05, 0.35)
+            val maxOffset = refDouble * maxPullbackPct.coerceIn(0.0005, 0.01)
+            val offset = minOf(barPullback, maxOffset)
+            if (side == PositionSide.LONG) minOf(refDouble, signalCandle.close - offset)
+            else maxOf(refDouble, signalCandle.close + offset)
+        } else {
+            refDouble
+        }
+        return DecimalMath.roundStep(
+            BigDecimal.valueOf(rawTarget),
+            tickSize,
+            if (side == PositionSide.LONG) RoundingMode.DOWN else RoundingMode.UP
+        )
+    }
+
+    /**
+     * Deterministic per-(symbol, candle) entry jitter in [minMs..maxMs] to avoid firing orders
+     * synchronously at the :00 candle-close stampede.
+     */
+    fun antiCrowdEntryJitterMs(
+        symbol: String,
+        candleOpenTimeMs: Long,
+        minMs: Long = 1_500L,
+        maxMs: Long = 6_500L
+    ): Long {
+        if (candleOpenTimeMs <= 0L || maxMs <= minMs) return 0L
+        val span = (maxMs - minMs) + 1L
+        val seed = (symbol.uppercase().hashCode().toLong() * 31L) xor (candleOpenTimeMs * 17L)
+        val bucket = ((seed % span) + span) % span
+        return minMs + bucket
+    }
 }

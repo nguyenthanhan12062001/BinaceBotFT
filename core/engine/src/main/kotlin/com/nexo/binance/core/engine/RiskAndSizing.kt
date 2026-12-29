@@ -150,6 +150,58 @@ object SizingUtils {
         return ExitPlan(slPct = sl, tpPct = tp, breakevenMoved = false)
     }
 
+    /**
+     * Nudges stop loss outward behind recent 3-bar structural wicks and away from crowded
+     * psychological round numbers when antiCrowdMode is active. Never tightens SL.
+     */
+    fun applyAntiCrowdStopOffset(
+        side: PositionSide,
+        entryPrice: Double,
+        plan: ExitPlan,
+        recentCandles: List<com.nexo.binance.core.model.AnalyzedCandle>,
+        config: BotConfig
+    ): ExitPlan {
+        if (!config.antiCrowdMode || entryPrice <= 0.0 || plan.slPct <= 0.0) return plan
+        val maxSl = effectiveMaxSlPct(config)
+        var rawSlPct = plan.slPct
+        if (recentCandles.isNotEmpty()) {
+            val tail = recentCandles.takeLast(3)
+            val atr = tail.lastOrNull()?.atr ?: (entryPrice * (plan.slPct / 2.0))
+            val wickAnchor = if (side == PositionSide.LONG) {
+                tail.minOf { it.candle.low } - atr * 0.25
+            } else {
+                tail.maxOf { it.candle.high } + atr * 0.25
+            }
+            val wickSlPct = if (side == PositionSide.LONG) (entryPrice - wickAnchor) / entryPrice else (wickAnchor - entryPrice) / entryPrice
+            if (wickSlPct > rawSlPct && wickSlPct <= maxSl) {
+                rawSlPct = wickSlPct
+            }
+        }
+        val stopPrice = if (side == PositionSide.LONG) entryPrice * (1.0 - rawSlPct) else entryPrice * (1.0 + rawSlPct)
+        val psychStep = roundNumberStep(stopPrice)
+        val nearestRound = kotlin.math.round(stopPrice / psychStep) * psychStep
+        val distToRoundPct = kotlin.math.abs(stopPrice - nearestRound) / stopPrice
+        if (distToRoundPct < 0.0015) {
+            val nudgedSlPct = (rawSlPct + 0.0018).coerceAtMost(maxSl)
+            if (nudgedSlPct > rawSlPct) rawSlPct = nudgedSlPct
+        }
+        if (rawSlPct <= plan.slPct + 1e-9) return plan
+        val rr = if (plan.slPct > 0.0) plan.tpPct / plan.slPct else config.effectiveRr
+        val rtCost = effectiveRoundTripCost(config).toDouble()
+        val nextTp = maxOf(plan.tpPct, rawSlPct * minOf(rr, 2.2) + rtCost)
+        return plan.copy(slPct = rawSlPct, tpPct = nextTp)
+    }
+
+    private fun roundNumberStep(price: Double): Double = when {
+        price >= 20_000.0 -> 1_000.0
+        price >= 1_000.0 -> 100.0
+        price >= 100.0 -> 10.0
+        price >= 10.0 -> 1.0
+        price >= 1.0 -> 0.1
+        price >= 0.1 -> 0.01
+        else -> 0.001
+    }
+
     fun effectiveMaxCostR(config: BotConfig): Double {
         config.maxCostROverride?.let { return it.coerceIn(0.05, 0.80) }
         return if (config.dangerMarketMode) maxOf(config.activeProfile.maxCostR, 0.42) else config.activeProfile.maxCostR

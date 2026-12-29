@@ -49,12 +49,16 @@ internal object EntryExecutor {
         ufrWarning: Boolean = false,
         spreadPct: Double? = null,
         chasingEnabled: Boolean = true,
-        twapSlices: Int = 1
+        twapSlices: Int = 1,
+        signalCandle: com.nexo.binance.core.model.Candle? = null
     ): EntryExecutionOutcome {
+        val antiCrowd = cfg.antiCrowdMode
         val spreadSafe = spreadPct == null || spreadPct <= cfg.maxSpreadPct
         val tightSpreadSafe = spreadPct == null || spreadPct <= minOf(cfg.maxSpreadPct, 0.0008)
-        val allowMarketFallback = (strategy in MOMENTUM_STRATEGIES && spreadSafe) ||
-            (cfg.marketFallbackOnTimeoutEnabled && tightSpreadSafe)
+        val allowMarketFallback = !antiCrowd && (
+            (strategy in MOMENTUM_STRATEGIES && spreadSafe) ||
+                (cfg.marketFallbackOnTimeoutEnabled && tightSpreadSafe)
+            )
         val usePostOnly = cfg.entryOrderType == EntryOrderType.LIMIT_MAKER && cfg.postOnlyMakerEnabled && !ufrWarning
         if (!usePostOnly) {
             val tag = if (ufrWarning) "UFR guard -> MARKET" else "MARKET"
@@ -62,8 +66,17 @@ internal object EntryExecutor {
             return executeMarketSlices(exchange, symbol, side, qty, fallbackPrice, filter, clientOrderId, twapSlices, onLog)
         }
 
+        if (antiCrowd && signalCandle != null && signalCandle.openTimeMs > 0L) {
+            val jitterMs = SmartExecution.antiCrowdEntryJitterMs(symbol, signalCandle.openTimeMs)
+            if (jitterMs > 0L) {
+                onLog(LogLevel.INFO, "EXEC", "Anti-Crowd jitter ${jitterMs}ms trước khi gửi lệnh $symbol ${side.id}", false)
+                delay(jitterMs)
+            }
+        }
+
         val isFastScalp = cfg.activeProfile.intervalMinutes <= 1
         val waitSteps = when {
+            antiCrowd -> 10
             isFastScalp && strategy in MOMENTUM_STRATEGIES -> 1
             isFastScalp -> 3
             strategy in REVERSAL_STRATEGIES -> 6
@@ -71,13 +84,18 @@ internal object EntryExecutor {
             else -> 4
         }
         val pollMs = when {
+            antiCrowd -> 2_500L
             isFastScalp -> 1_200L
             strategy in REVERSAL_STRATEGIES -> 2_000L
             else -> 1_500L
         }
         val book = runCatching { exchange.bestBidAsk(symbol) }.getOrNull()
         val rawPx = if (side == PositionSide.LONG) book?.first ?: fallbackPrice else book?.second ?: fallbackPrice
-        val makerPx = DecimalMath.roundStep(rawPx, filter.tickSize, if (side == PositionSide.LONG) RoundingMode.DOWN else RoundingMode.UP)
+        val makerPx = if (antiCrowd) {
+            SmartExecution.passiveAntiCrowdLimitPrice(side, rawPx, signalCandle, filter.tickSize)
+        } else {
+            DecimalMath.roundStep(rawPx, filter.tickSize, if (side == PositionSide.LONG) RoundingMode.DOWN else RoundingMode.UP)
+        }
 
         return try {
             onLog(LogLevel.INFO, "EXEC", "Gửi LIMIT_MAKER (GTX) $symbol ${side.id} [${strategy?.shortCode ?: "-"}] qty=${DecimalMath.formatQty(qty)} @ ${DecimalMath.formatQty(makerPx)}", false)
@@ -89,7 +107,7 @@ internal object EntryExecutor {
             var activeCid = clientOrderId
             var activePx = makerPx
             var filledSoFar = BigDecimal.ZERO
-            var chasesLeft = if (chasingEnabled && !ufrWarning) 2 else 0
+            var chasesLeft = if (chasingEnabled && !ufrWarning && !antiCrowd) 2 else 0
             repeat(waitSteps) { step ->
                 delay(pollMs)
                 val info = runCatching { exchange.orderStatusInfo(symbol, activeCid) }.getOrNull()

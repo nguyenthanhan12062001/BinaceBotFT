@@ -133,4 +133,100 @@ class AntiCrowdModeTest {
         val antiCfg = normalCfg.copy(antiCrowdMode = true)
         assertNull(MeanReversionStrategy().generateSignal(bars, bearTrend, profile, antiCfg))
     }
+
+    @Test
+    fun passiveAntiCrowdLimitPriceAndDeterministicJitterWorkCorrectly() {
+        val bar = candle(10, open = 100.0, high = 102.0, low = 99.0, close = 101.0)
+        // LONG: range=3.0, 15%=0.45, capped by 0.25% of 101.0 (=0.2525) -> <= 100.7475 rounded down to 0.01 tick
+        val longPx = SmartExecution.passiveAntiCrowdLimitPrice(
+            PositionSide.LONG, java.math.BigDecimal("101.00"), bar, java.math.BigDecimal("0.01")
+        )
+        assertTrue(longPx < java.math.BigDecimal("101.00"))
+        assertTrue(longPx >= java.math.BigDecimal("100.70"))
+
+        val shortPx = SmartExecution.passiveAntiCrowdLimitPrice(
+            PositionSide.SHORT, java.math.BigDecimal("101.00"), bar, java.math.BigDecimal("0.01")
+        )
+        assertTrue(shortPx > java.math.BigDecimal("101.00"))
+
+        val j1 = SmartExecution.antiCrowdEntryJitterMs("BTCUSDT", 1_700_000_000_000L)
+        val j2 = SmartExecution.antiCrowdEntryJitterMs("BTCUSDT", 1_700_000_000_000L)
+        val j3 = SmartExecution.antiCrowdEntryJitterMs("ETHUSDT", 1_700_000_000_000L)
+        assertEquals(j1, j2)
+        assertTrue(j1 in 1_500L..6_500L)
+        assertTrue(j3 in 1_500L..6_500L)
+        assertEquals(0L, SmartExecution.antiCrowdEntryJitterMs("BTCUSDT", 0L))
+    }
+
+    @Test
+    fun liquiditySweepDetectsTwoBarFailedBreakoutInAntiCrowdMode() {
+        val profile = TimeframeProfile.forInterval("30m")
+        val base = (0 until 21).map { analyzed(it, 100.0, 101.0, 99.0, 100.0, adx = 20.0, vol = 100.0) }
+        // Previous bar closed decisively ABOVE prior high (101.0 -> 102.0)
+        val breakoutBar = analyzed(21, 100.8, 102.5, 100.7, 102.0, adx = 20.0, vol = 120.0)
+        // Current bar closes decisively back BELOW prior high (101.0 -> 100.3) with strong bearish closeRatio
+        val failBar = analyzed(22, 102.0, 102.2, 100.1, 100.3, adx = 20.0, vol = 130.0)
+        val series = base + breakoutBar + failBar
+
+        assertNull(LiquiditySweepStrategy().generateSignal(series, null, profile, BotConfig(antiCrowdMode = false)))
+        assertEquals(
+            PositionSide.SHORT,
+            LiquiditySweepStrategy().generateSignal(series, null, profile, BotConfig(antiCrowdMode = true, strictEntryFiltersEnabled = true))
+        )
+    }
+
+    @Test
+    fun fiveMinLiquidationAndOiExhaustionFilterFake1mSpikes() {
+        val antiCfg = BotConfig(antiCrowdMode = true, orderflowFilterEnabled = true)
+        // 5m cascade still accelerating with rising OI -> blocked
+        val ongoing5m = OrderflowSnapshot(
+            symbol = "ETHUSDT",
+            liqLongUsd1m = 40_000.0,
+            liqLongUsd5m = 400_000.0,
+            oiChangePct = 3.2,
+            takerBuySellRatio = 0.80
+        )
+        assertNotNull(ProfitGuards.checkOrderflowGuard(PositionSide.LONG, ongoing5m, antiCfg))
+
+        // Isolated 1m spike (5m == 1m, OI still expanding) -> NO boost
+        val fake1m = OrderflowSnapshot(symbol = "ETHUSDT", liqLongUsd1m = 60_000.0, liqLongUsd5m = 60_000.0, oiChangePct = 2.0)
+        assertEquals(0, java.math.BigDecimal.ONE.compareTo(ProfitGuards.liquidationBoost(PositionSide.LONG, StrategyId.LIQUIDITY_SWEEP, fake1m, antiCfg)))
+
+        // Exhausted flush (5m sustained & OI dropped) -> boost allowed
+        val exhausted = OrderflowSnapshot(symbol = "ETHUSDT", liqLongUsd1m = 60_000.0, liqLongUsd5m = 120_000.0, oiChangePct = -0.8)
+        assertEquals(0, java.math.BigDecimal("1.12").compareTo(ProfitGuards.liquidationBoost(PositionSide.LONG, StrategyId.LIQUIDITY_SWEEP, exhausted, antiCfg)))
+    }
+
+    @Test
+    fun applyAntiCrowdStopOffsetAvoidsWicksAndRoundNumbers() {
+        val antiCfg = BotConfig(signalInterval = "30m", maxSlPct = 0.04, antiCrowdMode = true)
+        // Entry = 3030, initial SL = 1% -> stop = 2999.7 (within 0.15% of round 3000!)
+        val basePlan = ExitPlan(slPct = 0.01, tpPct = 0.02)
+        val candlesNearRound = listOf(analyzed(0, 3025.0, 3035.0, 3015.0, 3030.0, atr = 10.0))
+        val nudged = SizingUtils.applyAntiCrowdStopOffset(PositionSide.LONG, 3030.0, basePlan, candlesNearRound, antiCfg)
+        assertTrue(nudged.slPct > basePlan.slPct)
+        val nudgedStop = 3030.0 * (1.0 - nudged.slPct)
+        assertTrue(nudgedStop < 2995.5) // clearly pushed away from 3000
+
+        // Structural wick deeper than SL -> stop anchored outside wick
+        val deepWick = listOf(analyzed(1, 3020.0, 3032.0, 2975.0, 3030.0, atr = 12.0))
+        val anchored = SizingUtils.applyAntiCrowdStopOffset(PositionSide.LONG, 3030.0, basePlan, deepWick, antiCfg)
+        assertTrue(3030.0 * (1.0 - anchored.slPct) <= 2972.0)
+    }
+
+    @Test
+    fun whipsawGuardDetectsDualWickChopAndBartTrap() {
+        val antiCfg = BotConfig(antiCrowdMode = true)
+        val chopBars = (0 until 6).map {
+            analyzed(it, 100.0, 102.0, 98.0, 100.2, atr = 1.5) // upper~1.8, lower~2.0, range=4.0 -> >40% each wick
+        }
+        assertNotNull(ProfitGuards.checkWhipsawGuard(chopBars, antiCfg))
+        assertNull(ProfitGuards.checkWhipsawGuard(chopBars, antiCfg.copy(antiCrowdMode = false)))
+
+        val range = (0 until 11).map { analyzed(it, 100.0, 101.0, 99.0, 100.0, atr = 0.8) }
+        val bartTrap = range +
+            analyzed(11, 100.0, 102.5, 99.8, 101.2, atr = 0.8) + // sweeps prior high
+            analyzed(12, 101.2, 101.3, 97.5, 100.1, atr = 0.8)   // sweeps prior low & closes inside
+        assertNotNull(ProfitGuards.checkWhipsawGuard(bartTrap, antiCfg))
+    }
 }

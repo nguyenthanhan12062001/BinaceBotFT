@@ -453,7 +453,9 @@ object BacktestEngine {
                     } else {
                         owner.exitPlan(slice.last(), profile, config.botConfig)
                     } ?: continue
-                    val plan = ProfitGuards.applyRunnerPlan(basePlan, slice.last().adx, config.botConfig)
+                    val plan = ProfitGuards.applyRunnerPlan(basePlan, slice.last().adx, config.botConfig).let {
+                        SizingUtils.applyAntiCrowdStopOffset(side, slice.last().candle.close, it, slice, config.botConfig)
+                    }
                     if (useCostR && !SizingUtils.worthTrading(plan, config.botConfig, owner.id)) {
                         skippedCount++
                         continue

@@ -147,6 +147,31 @@ class LiquiditySweepStrategy : TradingStrategy {
             }
             return PositionSide.SHORT
         }
+
+        // Anti-Crowd 2-bar Failed Breakout: previous bar closed outside 20-bar range, trapping breakout bots,
+        // and current bar closed decisively back inside with conviction & volume.
+        if (config.antiCrowdMode && signal.size >= 23) {
+            val prev = signal[signal.lastIndex - 1]
+            val priorWindow = signal.subList(signal.size - 22, signal.size - 2)
+            val priorHigh = priorWindow.maxOf { it.candle.high }
+            val priorLow = priorWindow.minOf { it.candle.low }
+            val volOk = volAvg == null || volAvg <= 0.0 || c.volume >= volAvg * 1.05
+            if (volOk) {
+                val failedBreakShort = prev.candle.close > priorHigh &&
+                    c.close < priorHigh &&
+                    c.close < c.open &&
+                    closeRatio <= 0.45 &&
+                    (adx == null || adx < 32.0 || trendSide != PositionSide.LONG)
+                if (failedBreakShort) return PositionSide.SHORT
+
+                val failedBreakLong = prev.candle.close < priorLow &&
+                    c.close > priorLow &&
+                    c.close > c.open &&
+                    closeRatio >= 0.55 &&
+                    (adx == null || adx < 32.0 || trendSide != PositionSide.SHORT)
+                if (failedBreakLong) return PositionSide.LONG
+            }
+        }
         return null
     }
 

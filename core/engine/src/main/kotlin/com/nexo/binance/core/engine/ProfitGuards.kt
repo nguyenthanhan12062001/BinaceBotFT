@@ -51,6 +51,20 @@ object ProfitGuards {
             return "forceOrder long cascade đang xả (${fmt1(flow.liqLongUsd1m / 1000.0)}k$/1m)"
         }
         if (cfg.antiCrowdMode) {
+            val short5mThresh = if (avgBarQuoteVolUsd != null && avgBarQuoteVolUsd > 0.0) {
+                maxOf(150_000.0, avgBarQuoteVolUsd * 0.04)
+            } else 250_000.0
+            val long5mThresh = if (avgBarQuoteVolUsd != null && avgBarQuoteVolUsd > 0.0) {
+                maxOf(220_000.0, avgBarQuoteVolUsd * 0.06)
+            } else 350_000.0
+            val oiChgNow = flow.oiChangePct ?: 0.0
+            val takerNow = flow.takerBuySellRatio ?: 1.0
+            if (side == PositionSide.LONG && flow.liqLongUsd5m >= long5mThresh && oiChgNow > 2.0 && takerNow < 0.90) {
+                return "thanh lý LONG 5m chưa cạn (5m=${fmt1(flow.liqLongUsd5m / 1000.0)}k$, OI=+${fmt1(oiChgNow)}%)"
+            }
+            if (side == PositionSide.SHORT && flow.liqShortUsd5m >= short5mThresh && oiChgNow > 2.0 && takerNow > 1.10) {
+                return "short squeeze 5m còn tăng (5m=${fmt1(flow.liqShortUsd5m / 1000.0)}k$, OI=+${fmt1(oiChgNow)}%)"
+            }
             val topLong = flow.topTraderLongRatio
             val f7dCheck = flow.fundingAvg7d ?: 0.0
             if (topLong != null) {
@@ -88,9 +102,16 @@ object ProfitGuards {
         val flushThreshold = if (cfg.antiCrowdMode && avgBarQuoteVolUsd != null && avgBarQuoteVolUsd > 0.0) {
             maxOf(30_000.0, avgBarQuoteVolUsd * 0.010)
         } else 50_000.0
-        val flushOk = (side == PositionSide.LONG && flow.liqLongUsd1m >= flushThreshold) ||
-            (side == PositionSide.SHORT && flow.liqShortUsd1m >= flushThreshold)
-        return if (flushOk) BigDecimal("1.12") else BigDecimal.ONE
+        val flush1m = if (side == PositionSide.LONG) flow.liqLongUsd1m else flow.liqShortUsd1m
+        val flush5m = if (side == PositionSide.LONG) flow.liqLongUsd5m else flow.liqShortUsd5m
+        val confirmed = if (cfg.antiCrowdMode) {
+            val sustained = flush5m >= flush1m * 1.2 && flush5m >= flushThreshold * 1.5
+            val oiExhausted = (flow.oiChangePct ?: 0.0) <= 0.5
+            flush1m >= flushThreshold && (sustained || oiExhausted)
+        } else {
+            flush1m >= flushThreshold
+        }
+        return if (confirmed) BigDecimal("1.12") else BigDecimal.ONE
     }
 
     fun checkFundingWindowGuard(
@@ -213,6 +234,44 @@ object ProfitGuards {
             val roomPct = (close - swingLow) / close
             if (roomPct < minRoom) {
                 return "thiếu khoảng trống tới cản dưới (${pct2(roomPct)} < ${pct2(minRoom)})"
+            }
+        }
+        return checkWhipsawGuard(signalFrame, cfg)
+    }
+
+    /**
+     * Detects two-sided liquidity whipsaw / Bart chop:
+     * 1) >= 3 of the last 5 bars exhibit dual long wicks (>= 30% range each)
+     * 2) Last 2 bars swept BOTH the prior 10-bar high and low and closed back inside.
+     */
+    fun checkWhipsawGuard(signalFrame: List<AnalyzedCandle>, cfg: BotConfig): String? {
+        if (!cfg.antiCrowdMode || signalFrame.size < 6) return null
+        val tail5 = signalFrame.takeLast(5)
+        var dualWickBars = 0
+        for (ac in tail5) {
+            val c = ac.candle
+            val range = c.high - c.low
+            val atr = ac.atr ?: (c.close * 0.004)
+            if (range <= 0.0 || range < atr * 0.35) continue
+            val upperWick = c.high - maxOf(c.open, c.close)
+            val lowerWick = minOf(c.open, c.close) - c.low
+            if (upperWick / range >= 0.30 && lowerWick / range >= 0.30) {
+                dualWickBars++
+            }
+        }
+        if (dualWickBars >= 3) {
+            return "phát hiện nến quét 2 đầu (whipsaw $dualWickBars/5 nến) -> tạm tránh cặp"
+        }
+        if (signalFrame.size >= 13) {
+            val prior10 = signalFrame.subList(signalFrame.size - 12, signalFrame.size - 2)
+            val priorHigh = prior10.maxOf { it.candle.high }
+            val priorLow = prior10.minOf { it.candle.low }
+            val last2 = signalFrame.takeLast(2)
+            val sweptHigh = last2.any { it.candle.high > priorHigh }
+            val sweptLow = last2.any { it.candle.low < priorLow }
+            val lastClose = last2.last().candle.close
+            if (sweptHigh && sweptLow && lastClose in priorLow..priorHigh) {
+                return "phát hiện quét thanh khoản 2 đầu (Bart trap) -> tạm tránh cặp"
             }
         }
         return null

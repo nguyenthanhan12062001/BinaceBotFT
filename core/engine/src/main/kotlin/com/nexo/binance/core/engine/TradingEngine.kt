@@ -455,10 +455,19 @@ class TradingEngine(
             val symLoss = if (net < BigDecimal.ZERO) (state.symbolLossStreaks[slot.symbol] ?: 0) + 1 else 0
             val stratKey = slot.strategy.id
             val stratLoss = if (net < BigDecimal.ZERO) (state.strategyLossStreaks[stratKey] ?: 0) + 1 else 0
-            val symCooldowns = if (symLoss >= 2) {
-                onLog(LogLevel.WARN, "RISK", "Khóa cặp ${slot.symbol} ${cfg.cooldownMinutes}m sau $symLoss lệnh lỗ liên tiếp", false)
-                state.symbolCooldowns + (slot.symbol to now + cfg.cooldownMinutes * 60_000L)
-            } else state.symbolCooldowns
+            val fastStopOut = cfg.antiCrowdMode && net < BigDecimal.ZERO &&
+                (now - slot.openTimeMs) < 2L * cfg.activeProfile.intervalMinutes * 60_000L
+            val symCooldowns = when {
+                fastStopOut -> {
+                    onLog(LogLevel.WARN, "RISK", "Anti-Crowd: khóa ${slot.symbol} ${cfg.cooldownMinutes * 2}m sau SL nhanh (<2 nến)", false)
+                    state.symbolCooldowns + (slot.symbol to now + cfg.cooldownMinutes * 2L * 60_000L)
+                }
+                symLoss >= 2 -> {
+                    onLog(LogLevel.WARN, "RISK", "Khóa cặp ${slot.symbol} ${cfg.cooldownMinutes}m sau $symLoss lệnh lỗ liên tiếp", false)
+                    state.symbolCooldowns + (slot.symbol to now + cfg.cooldownMinutes * 60_000L)
+                }
+                else -> state.symbolCooldowns
+            }
             val stratCooldowns = if (stratLoss >= 3) {
                 onLog(LogLevel.WARN, "RISK", "Khóa chiến lược ${slot.strategy.displayLabel} ${cfg.cooldownMinutes * 2}m sau $stratLoss lệnh lỗ liên tiếp", false)
                 state.strategyCooldowns + (stratKey to now + cfg.cooldownMinutes * 2L * 60_000L)
@@ -536,6 +545,8 @@ class TradingEngine(
 
         val plan = owner.exitPlan(signalFrame.last(), profile, cfg)?.let {
             ProfitGuards.applyRunnerPlan(it, signalFrame.last().adx, cfg)
+        }?.let {
+            SizingUtils.applyAntiCrowdStopOffset(side, signalFrame.last().candle.close, it, signalFrame, cfg)
         }
         if (plan == null || !SizingUtils.worthTrading(plan, cfg, owner.id)) {
             logWorthTradingSkip(symbol, side, owner.id, plan, cfg, signalFrame, trendFrame)
@@ -683,7 +694,8 @@ class TradingEngine(
         val execOutcome = EntryExecutor.execute(
             exchange, symbol, side, sizing.qty, price, filter, cid, cfg, onLog,
             strategy = owner.id, ufrWarning = ufrWarningProvider(), spreadPct = spreadPct,
-            chasingEnabled = chasingLimitProvider(), twapSlices = twapSlicesProvider()
+            chasingEnabled = chasingLimitProvider(), twapSlices = twapSlicesProvider(),
+            signalCandle = signalFrame.last().candle
         )
         if (execOutcome.dropSlot) {
             dropSlot(key)
@@ -749,6 +761,8 @@ class TradingEngine(
 
         val plan = owner.exitPlan(signalFrame.last(), profile, cfg)?.let {
             ProfitGuards.applyRunnerPlan(it, signalFrame.last().adx, cfg)
+        }?.let {
+            SizingUtils.applyAntiCrowdStopOffset(side, signalFrame.last().candle.close, it, signalFrame, cfg)
         }
         if (plan == null || !SizingUtils.worthTrading(plan, cfg, owner.id)) {
             logWorthTradingSkip(symbol, side, owner.id, plan, cfg, signalFrame, trendFrame)
@@ -862,7 +876,8 @@ class TradingEngine(
         val execOutcome = EntryExecutor.execute(
             exchange, symbol, side, qty, priceAndFilter.first, priceAndFilter.second, cid, cfg, onLog,
             strategy = owner.id, ufrWarning = ufrWarningProvider(), spreadPct = spreadPct,
-            chasingEnabled = chasingLimitProvider(), twapSlices = twapSlicesProvider()
+            chasingEnabled = chasingLimitProvider(), twapSlices = twapSlicesProvider(),
+            signalCandle = signalFrame.last().candle
         )
         stateMutex.withLock {
             if (execOutcome.dropSlot) dropSlot(key)
