@@ -145,7 +145,7 @@ object SizingUtils {
         config: BotConfig = BotConfig()
     ): Boolean {
         if (entry <= BigDecimal.ZERO) return false
-        val rMult = if (config.runnerModeEnabled) 1.5 else 1.0
+        val rMult = if (config.runnerModeEnabled) 1.5 else config.partialTpR.coerceIn(0.6, 1.5)
         val dir = if (side == PositionSide.LONG) 1.0 else -1.0
         return (price.toDouble() / entry.toDouble() - 1.0) * dir + 1e-12 >= plan.slPct * rMult
     }

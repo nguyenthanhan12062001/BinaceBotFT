@@ -187,12 +187,23 @@ fun SettingsScreen(
             val cfg = st.config
             val activePreset = when {
                 cfg.dangerMarketMode -> BotScenarioPreset.DANGER_HUNTER
+                cfg.signalInterval == "5m" && !cfg.runnerModeEnabled && cfg.partialTpR <= 0.90 && (cfg.rrOverride ?: 1.6) <= 1.35 -> BotScenarioPreset.SCALP_HIGH_WR
                 cfg.runnerModeEnabled && cfg.freeRollRiskEnabled -> BotScenarioPreset.GROWTH_RUNNER
                 !cfg.strictEntryFiltersEnabled && cfg.activeStrategies.size >= 5 -> BotScenarioPreset.ACTIVE_OVERNIGHT
                 cfg.strictEntryFiltersEnabled && cfg.btcMacroFilterEnabled -> BotScenarioPreset.CONSERVATIVE
                 else -> null
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsPillButton(
+                    s.presetScalpHighWr,
+                    activePreset == BotScenarioPreset.SCALP_HIGH_WR,
+                    BotColors.Profit,
+                    Modifier.fillMaxWidth(),
+                    leadingIcon = Icons.Filled.Bolt,
+                    testTag = "preset_scalp_high_wr"
+                ) {
+                    viewModel.onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.SCALP_HIGH_WR))
+                }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SettingsPillButton(s.presetConservative, activePreset == BotScenarioPreset.CONSERVATIVE, BotColors.Profit, Modifier.weight(1f), leadingIcon = Icons.Filled.Shield, testTag = "preset_conservative") {
                         viewModel.onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.CONSERVATIVE))

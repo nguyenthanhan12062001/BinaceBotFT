@@ -69,6 +69,7 @@ sealed interface SettingsUiEvent {
     data class SetSmartScanner(val enabled: Boolean) : SettingsUiEvent
     data class SetRegimeRouting(val enabled: Boolean) : SettingsUiEvent
     data class SetPostOnlyMaker(val enabled: Boolean) : SettingsUiEvent
+    data class SetMarketFallbackOnTimeout(val enabled: Boolean) : SettingsUiEvent
     data class SetIntelligenceMode(val mode: BotIntelligenceMode) : SettingsUiEvent
     data class SetAutoFallbackPure(val enabled: Boolean) : SettingsUiEvent
     data class SetShadowAi(val enabled: Boolean) : SettingsUiEvent

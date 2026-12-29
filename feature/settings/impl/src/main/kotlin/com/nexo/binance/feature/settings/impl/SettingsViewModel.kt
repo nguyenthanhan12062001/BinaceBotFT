@@ -165,6 +165,9 @@ class SettingsViewModel(
             is SettingsUiEvent.SetPostOnlyMaker -> viewModelScope.launch {
                 runtime.prefs.saveConfig(_state.value.config.copy(postOnlyMakerEnabled = event.enabled))
             }
+            is SettingsUiEvent.SetMarketFallbackOnTimeout -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(marketFallbackOnTimeoutEnabled = event.enabled))
+            }
             is SettingsUiEvent.SetIntelligenceMode -> viewModelScope.launch {
                 runtime.setIntelligenceMode(event.mode)
                 _state.update { it.copy(statusMessage = "Đã chuyển chế độ: ${event.mode.labelVi}", statusIsError = false) }
@@ -227,6 +230,7 @@ class SettingsViewModel(
                     BotScenarioPreset.ACTIVE_OVERNIGHT -> "Cân bằng (Overnight)"
                     BotScenarioPreset.GROWTH_RUNNER -> "Tăng trưởng (Runner)"
                     BotScenarioPreset.DANGER_HUNTER -> "Biến động mạnh (Danger)"
+                    BotScenarioPreset.SCALP_HIGH_WR -> "Lướt sóng Winrate cao"
                 }
                 _state.update { it.copy(statusMessage = "Applied scenario: $label", statusIsError = false) }
             }

@@ -230,6 +230,7 @@ data class BotStrings(
     val presetConservative: String,
     val presetOvernight: String,
     val presetDanger: String,
+    val presetScalpHighWr: String,
     val dangerMarketToggle: String,
     val dangerActiveBadge: String
 )

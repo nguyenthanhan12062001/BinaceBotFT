@@ -144,9 +144,15 @@ internal fun SettingsAdvancedRulesCard(
         SettingsToggleRow(
             Icons.Filled.SwapVert,
             BotColors.Profit,
-            if (isVi) "Đặt lệnh LIMIT_MAKER GTX thật (chờ 6s rồi hủy, không đuổi giá)" else "True Post-Only LIMIT_MAKER (GTX)",
+            if (isVi) "Đặt lệnh LIMIT_MAKER GTX thật (Chasing 2 nhịp)" else "True Post-Only LIMIT_MAKER (GTX, 2x Chase)",
             cfg.postOnlyMakerEnabled
         ) { onEvent(SettingsUiEvent.SetPostOnlyMaker(it)) }
+        SettingsToggleRow(
+            Icons.Filled.Bolt,
+            BotColors.Cyan,
+            if (isVi) "Khớp MARKET nếu GTX quá giờ & spread ≤ 0.08%" else "Market fallback on GTX timeout (spread ≤ 0.08%)",
+            cfg.marketFallbackOnTimeoutEnabled
+        ) { onEvent(SettingsUiEvent.SetMarketFallbackOnTimeout(it)) }
 
         Text(
             text = if (isVi) "Nhóm 1 — Tối ưu hiệu suất (mặc định bật, không tăng rủi ro)" else "Group 1 — Edge & Fee Optimization (Default ON)",

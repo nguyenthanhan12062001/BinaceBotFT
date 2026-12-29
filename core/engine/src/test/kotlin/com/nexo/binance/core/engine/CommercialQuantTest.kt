@@ -119,7 +119,7 @@ class CommercialQuantTest {
         val (scale, msg) = InstitutionalRisk.correlationSizePenalty(
             "ETHUSDT", PositionSide.LONG, listOf("BTCUSDT" to PositionSide.LONG), matrix
         )
-        assertEquals(0.0, scale, 1e-6)
+        assertEquals(0.35, scale, 1e-6)
         assertNotNull(msg)
 
         val alert = InstitutionalRisk.evaluateLiquidationGuard("BTCUSDT", PositionSide.LONG, BigDecimal("60000"), BigDecimal("58200"))
@@ -170,5 +170,56 @@ class CommercialQuantTest {
         assertTrue(res.quantMetrics.intraBar1mUsed)
         assertTrue(res.quantMetrics.historicalFundingUsed)
         assertEquals(3, res.walkForwardWindows.size)
+    }
+
+    @Test
+    fun scalpHighWrGatesAndEntryFallbackWorkAsDesigned() = runBlocking {
+        // 1) RegimeRouter accepts single strategy across regimes when >= 0.55
+        val sidewayBar = AnalyzedCandle(
+            candle = Candle(0L, 100.0, 100.4, 99.6, 100.2, 120.0, 299_999L),
+            fastEma = 100.1, slowEma = 100.0, rsi = 54.0, volumeAvg = 100.0,
+            atr = 0.25, atrPct = 0.0025, plusDi = 18.0, minusDi = 16.0, adx = 15.0,
+            bbMid = 100.0, bbUpper = 100.8, bbLower = 99.2
+        )
+        val swOutcome = RegimeRouter.resolveWeightedVote(
+            mapOf(TrendStrategy() to PositionSide.LONG), sidewayBar, null, BotConfig(signalInterval = "5m")
+        )
+        assertEquals(MarketRegime.SIDEWAY, swOutcome.regime)
+        assertEquals(PositionSide.LONG, swOutcome.vote?.side)
+
+        // 2) Early partial TP at 0.85R when runnerModeEnabled = false
+        val scalpCfg = BotConfig(runnerModeEnabled = false, partialTpR = 0.85, breakevenR = 0.85)
+        val plan = ExitPlan(slPct = 0.01, tpPct = 0.013)
+        assertFalse(SizingUtils.reachedPartialTp(PositionSide.LONG, BigDecimal("100"), BigDecimal("100.70"), plan, scalpCfg))
+        assertTrue(SizingUtils.reachedPartialTp(PositionSide.LONG, BigDecimal("100"), BigDecimal("100.86"), plan, scalpCfg))
+
+        // 3) EntryExecutor falls back to MARKET on timeout within 0.08% spread, skips when spread > 0.08%
+        var marketOrders = 0
+        val fakeExchange = object : ExchangeClient {
+            override suspend fun setup() {}
+            override suspend fun equityBalance() = BigDecimal("2000")
+            override suspend fun positions() = emptyMap<Pair<String, PositionSide>, Pair<BigDecimal, BigDecimal>>()
+            override suspend fun price(symbol: String) = BigDecimal("100")
+            override suspend fun bestBidAsk(symbol: String) = BigDecimal("99.9") to BigDecimal("100.0")
+            override suspend fun market(symbol: String, side: PositionSide, qty: BigDecimal, clientOrderId: String, close: Boolean) {
+                marketOrders++
+            }
+            override suspend fun limitMakerEntry(symbol: String, side: PositionSide, qty: BigDecimal, price: BigDecimal, clientOrderId: String) = "NEW"
+            override suspend fun cancelOrder(symbol: String, clientOrderId: String) {}
+            override suspend fun orderStatus(symbol: String, clientOrderId: String) = "NEW"
+            override suspend fun protections(symbol: String, side: PositionSide) = emptyList<ProtectionOrder>()
+            override suspend fun protect(symbol: String, side: PositionSide, orderType: String, triggerPrice: BigDecimal, clientAlgoId: String) {}
+            override suspend fun cancelProtection(symbol: String, orderId: String) {}
+            override suspend fun tradeResult(symbol: String, side: PositionSide, entryClientOrderId: String, openTimeMs: Long): TradeFillSummary? = null
+        }
+        val f = ExchangeFilter("BTCUSDT", BigDecimal("0.001"), BigDecimal("0.001"), BigDecimal("10"), BigDecimal("0.1"), BigDecimal("5"))
+        val fbCfg = BotConfig(entryOrderType = EntryOrderType.LIMIT_MAKER, postOnlyMakerEnabled = true, marketFallbackOnTimeoutEnabled = true)
+        val okOut = EntryExecutor.execute(fakeExchange, "BTCUSDT", PositionSide.LONG, BigDecimal("0.1"), BigDecimal("100"), f, "C1", fbCfg, { _, _, _, _ -> }, strategy = StrategyId.TREND, spreadPct = 0.0005, chasingEnabled = false)
+        assertTrue(okOut.placed)
+        assertEquals(1, marketOrders)
+
+        val blockedOut = EntryExecutor.execute(fakeExchange, "BTCUSDT", PositionSide.LONG, BigDecimal("0.1"), BigDecimal("100"), f, "C2", fbCfg, { _, _, _, _ -> }, strategy = StrategyId.TREND, spreadPct = 0.0009, chasingEnabled = false)
+        assertFalse(blockedOut.placed)
+        assertEquals(1, marketOrders)
     }
 }

@@ -214,6 +214,7 @@ internal val EN_STRINGS = BotStrings(
     presetConservative = "Safe",
     presetOvernight = "Overnight",
     presetDanger = "Danger Hunt",
+    presetScalpHighWr = "Scalp High-WR",
     dangerMarketToggle = "Danger Market Mode (Wide ATR/SL + Keep News Gate)",
     dangerActiveBadge = "DANGER"
 )
@@ -432,6 +433,7 @@ internal val VI_STRINGS = BotStrings(
     presetConservative = "An toàn",
     presetOvernight = "Xuyên đêm",
     presetDanger = "Nguy hiểm",
+    presetScalpHighWr = "Lướt sóng WR",
     dangerMarketToggle = "Chế độ Thị trường Nguy hiểm (Mở trần ATR/SL)",
     dangerActiveBadge = "NGUY HIỂM"
 )

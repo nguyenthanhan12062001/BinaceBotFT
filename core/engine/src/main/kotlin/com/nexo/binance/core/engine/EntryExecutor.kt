@@ -52,7 +52,9 @@ internal object EntryExecutor {
         twapSlices: Int = 1
     ): EntryExecutionOutcome {
         val spreadSafe = spreadPct == null || spreadPct <= cfg.maxSpreadPct
-        val allowMarketFallback = strategy in MOMENTUM_STRATEGIES && spreadSafe
+        val tightSpreadSafe = spreadPct == null || spreadPct <= minOf(cfg.maxSpreadPct, 0.0008)
+        val allowMarketFallback = (strategy in MOMENTUM_STRATEGIES && spreadSafe) ||
+            (cfg.marketFallbackOnTimeoutEnabled && tightSpreadSafe)
         val usePostOnly = cfg.entryOrderType == EntryOrderType.LIMIT_MAKER && cfg.postOnlyMakerEnabled && !ufrWarning
         if (!usePostOnly) {
             val tag = if (ufrWarning) "UFR guard -> MARKET" else "MARKET"
@@ -75,7 +77,7 @@ internal object EntryExecutor {
             }
             var activeCid = clientOrderId
             var activePx = makerPx
-            var chasesLeft = if (chasingEnabled && !ufrWarning) 1 else 0
+            var chasesLeft = if (chasingEnabled && !ufrWarning) 2 else 0
             repeat(waitSteps) { step ->
                 delay(pollMs)
                 status = exchange.orderStatus(symbol, activeCid) ?: status
@@ -87,7 +89,7 @@ internal object EntryExecutor {
                     onLog(LogLevel.WARN, "EXEC", "LIMIT_MAKER kết thúc $status ($symbol ${side.id})", false)
                     return EntryExecutionOutcome(placed = false, shouldManage = false, dropSlot = true)
                 }
-                if (chasesLeft > 0 && step == waitSteps / 2 - 1) {
+                if (chasesLeft > 0 && (step == 0 || step == waitSteps / 2)) {
                     val liveBook = runCatching { exchange.bestBidAsk(symbol) }.getOrNull()
                     val chased = SmartExecution.chaseLimitPrice(side, makerPx, liveBook?.first, liveBook?.second, filter.tickSize)
                     if (chased != null && chased.compareTo(activePx) != 0) {

@@ -215,7 +215,7 @@ object BacktestEngine {
 
                 val favPct = ((bar.close / t.entry) - 1.0) * dir
                 val favReached = favPct + 1e-12 >= t.slPct * config.botConfig.breakevenR.coerceAtLeast(0.5)
-                val partialR = if (config.botConfig.runnerModeEnabled) 1.5 else 1.0
+                val partialR = if (config.botConfig.runnerModeEnabled) 1.5 else config.botConfig.partialTpR.coerceIn(0.6, 1.5)
                 val partialFrac = if (config.botConfig.runnerModeEnabled) 0.35 else 0.50
                 if (config.botConfig.breakevenEnabled && !t.breakevenMoved && favReached) {
                     t.stop = t.entry * (1.0 + rtCost * dir)

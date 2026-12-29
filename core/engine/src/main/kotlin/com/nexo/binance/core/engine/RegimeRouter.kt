@@ -61,8 +61,8 @@ object RegimeRouter {
             StrategyId.SQUEEZE -> 1.20
             StrategyId.LIQUIDITY_SWEEP -> 0.85
             StrategyId.VOLATILITY_SPIKE -> 0.70
-            StrategyId.VWAP_REVERSION -> 0.60
-            StrategyId.MEAN_REVERSION -> 0.50
+            StrategyId.VWAP_REVERSION -> 0.65
+            StrategyId.MEAN_REVERSION -> 0.58
         }
         MarketRegime.SIDEWAY -> when (strategy) {
             StrategyId.MEAN_REVERSION -> 1.40
@@ -70,8 +70,8 @@ object RegimeRouter {
             StrategyId.LIQUIDITY_SWEEP -> 1.25
             StrategyId.SQUEEZE -> 0.90
             StrategyId.VOLATILITY_SPIKE -> 0.65
-            StrategyId.TREND -> 0.45
-            StrategyId.MOMENTUM -> 0.45
+            StrategyId.TREND -> 0.55
+            StrategyId.MOMENTUM -> 0.55
         }
         MarketRegime.HIGH_VOL -> when (strategy) {
             StrategyId.VOLATILITY_SPIKE -> 1.45
@@ -119,9 +119,9 @@ object RegimeRouter {
             .sortedByDescending { it.second }
             .map { it.first }
         val winScore = maxOf(longScore, shortScore)
-        val minScoreThreshold = if (cfg.requireConsensus && found.size >= 2) 1.50 else 0.70
+        val minScoreThreshold = if (cfg.requireConsensus && found.size >= 2) 1.50 else 0.55
         val minMarginDiff = if (longEntries.isNotEmpty() && shortEntries.isNotEmpty()) {
-            if (cfg.requireConsensus) 0.90 else 0.35
+            if (cfg.requireConsensus) 0.90 else 0.30
         } else {
             0.0
         }

@@ -79,7 +79,7 @@ class BotPreferencesStore(private val context: Context) {
             smartScannerEnabled = prefs[KEY_SMART_SCANNER] ?: true,
             geminiModel = prefs[KEY_GEMINI_MODEL].orEmpty(),
             dangerMarketMode = prefs[KEY_DANGER_MODE] ?: false,
-            minAtrPctBase = prefs[KEY_MIN_ATR_BASE]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0005,
+            minAtrPctBase = prefs[KEY_MIN_ATR_BASE]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0004,
             maxAtrPctBase = prefs[KEY_MAX_ATR_BASE]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.007,
             maxSlPct = prefs[KEY_MAX_SL_PCT]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.018,
             maxSpreadPct = prefs[KEY_MAX_SPREAD_PCT]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0010,
@@ -88,6 +88,7 @@ class BotPreferencesStore(private val context: Context) {
             rrOverride = prefs[KEY_RR_OVERRIDE]?.toDoubleOrNull()?.takeIf { it > 0.0 },
             regimeRoutingEnabled = prefs[KEY_REGIME_ROUTING] ?: true,
             postOnlyMakerEnabled = prefs[KEY_POST_ONLY_MAKER] ?: true,
+            marketFallbackOnTimeoutEnabled = prefs[KEY_MARKET_FALLBACK_TIMEOUT] ?: false,
             hardMarginCapUsdt = prefs[KEY_HARD_MARGIN_CAP]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal.ZERO,
             intelligenceMode = BotIntelligenceMode.fromId(prefs[KEY_INTELLIGENCE_MODE] ?: BotIntelligenceMode.AI_HYBRID.id),
             autoFallbackToPureOnLimit = prefs[KEY_AUTO_FALLBACK_PURE] ?: true,
@@ -100,6 +101,7 @@ class BotPreferencesStore(private val context: Context) {
             rsFundingGuardEnabled = prefs[KEY_RS_FUNDING_GUARD] ?: true,
             runnerModeEnabled = prefs[KEY_RUNNER_MODE] ?: true,
             freeRollRiskEnabled = prefs[KEY_FREE_ROLL_RISK] ?: false,
+            partialTpR = prefs[KEY_PARTIAL_TP_R]?.toDoubleOrNull()?.coerceIn(0.6, 1.5) ?: 1.0,
             liveConfirmed = prefs[KEY_LIVE_CONFIRMED] ?: false
         )
     }
@@ -235,6 +237,7 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_MAX_MARGIN_FRACTION] = config.maxMarginFraction.toPlainString()
             p[KEY_REGIME_ROUTING] = config.regimeRoutingEnabled
             p[KEY_POST_ONLY_MAKER] = config.postOnlyMakerEnabled
+            p[KEY_MARKET_FALLBACK_TIMEOUT] = config.marketFallbackOnTimeoutEnabled
             p[KEY_HARD_MARGIN_CAP] = config.hardMarginCapUsdt.toPlainString()
             p[KEY_INTELLIGENCE_MODE] = config.intelligenceMode.id
             p[KEY_AUTO_FALLBACK_PURE] = config.autoFallbackToPureOnLimit
@@ -247,6 +250,8 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_RS_FUNDING_GUARD] = config.rsFundingGuardEnabled
             p[KEY_RUNNER_MODE] = config.runnerModeEnabled
             p[KEY_FREE_ROLL_RISK] = config.freeRollRiskEnabled
+            p[KEY_BREAKEVEN_R] = config.breakevenR.toString()
+            p[KEY_PARTIAL_TP_R] = config.partialTpR.toString()
             p[KEY_LIVE_CONFIRMED] = config.liveConfirmed
         }
     }
@@ -313,6 +318,8 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_RUNNER_MODE = booleanPreferencesKey("runner_mode_enabled")
         private val KEY_FREE_ROLL_RISK = booleanPreferencesKey("free_roll_risk_enabled")
         private val KEY_BREAKEVEN_R = stringPreferencesKey("breakeven_r")
+        private val KEY_PARTIAL_TP_R = stringPreferencesKey("partial_tp_r")
+        private val KEY_MARKET_FALLBACK_TIMEOUT = booleanPreferencesKey("market_fallback_timeout")
         private val KEY_BUBBLE_FILTER = stringPreferencesKey("ai_bubble_filter")
         private val KEY_TELEMETRY_PILL = booleanPreferencesKey("ai_telemetry_pill")
         private val KEY_AI_PERSONA = stringPreferencesKey("ai_persona")

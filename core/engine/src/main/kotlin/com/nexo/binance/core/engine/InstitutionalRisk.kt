@@ -86,9 +86,9 @@ object InstitutionalRisk {
             }
         }
         return when {
-            worstCorr >= 0.90 -> 0.0 to "tương quan quá cao (${"%.2f".format(worstCorr)}) với $worstSym"
-            worstCorr >= 0.80 -> 0.45 to "giảm size vì tương quan ${"%.2f".format(worstCorr)} với $worstSym"
-            worstCorr >= 0.65 -> 0.70 to null
+            worstCorr >= 0.90 -> 0.35 to "giảm mạnh size (0.35x) vì tương quan ${"%.2f".format(worstCorr)} với $worstSym"
+            worstCorr >= 0.80 -> 0.50 to "giảm size vì tương quan ${"%.2f".format(worstCorr)} với $worstSym"
+            worstCorr >= 0.65 -> 0.75 to null
             else -> 1.0 to null
         }
     }

@@ -56,7 +56,8 @@ enum class BotScenarioPreset(val id: String) {
     CONSERVATIVE("conservative"),
     ACTIVE_OVERNIGHT("active_overnight"),
     GROWTH_RUNNER("growth_runner"),
-    DANGER_HUNTER("danger_hunter")
+    DANGER_HUNTER("danger_hunter"),
+    SCALP_HIGH_WR("scalp_high_wr")
 }
 
 enum class AppLanguage(val code: String) {
@@ -106,30 +107,30 @@ data class TimeframeProfile(
                 signalInterval = "1m",
                 trendInterval = "5m",
                 intervalMinutes = 1,
-                slAtr = 2.5,
-                rr = 1.4,
-                minAdx = 20.0,
-                mrMaxAdx = 22.0,
-                volumeMult = 1.5,
-                maxCostR = 0.35,
+                slAtr = 2.2,
+                rr = 1.3,
+                minAdx = 18.0,
+                mrMaxAdx = 24.0,
+                volumeMult = 1.25,
+                maxCostR = 0.42,
                 loopSeconds = 5.0,
                 cooldownMinutes = 25,
-                maxDailyTrades = 16,
+                maxDailyTrades = 24,
                 recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM)
             ),
             TimeframeProfile(
                 signalInterval = "5m",
                 trendInterval = "30m",
                 intervalMinutes = 5,
-                slAtr = 2.5,
-                rr = 1.6,
-                minAdx = 18.0,
+                slAtr = 2.2,
+                rr = 1.4,
+                minAdx = 16.0,
                 mrMaxAdx = 25.0,
-                volumeMult = 1.3,
-                maxCostR = 0.30,
+                volumeMult = 1.15,
+                maxCostR = 0.38,
                 loopSeconds = 15.0,
                 cooldownMinutes = 20,
-                maxDailyTrades = 12,
+                maxDailyTrades = 18,
                 recommendedStrategies = setOf(StrategyId.TREND, StrategyId.MOMENTUM)
             ),
             TimeframeProfile(
@@ -193,7 +194,7 @@ data class BotConfig(
     val maxMarginFraction: BigDecimal = BigDecimal("0.05"),
     val minSlPct: Double = 0.002,
     val maxSlPct: Double = 0.012,
-    val minAtrPctBase: Double = 0.0008,
+    val minAtrPctBase: Double = 0.0004,
     val maxAtrPctBase: Double = 0.004,
     val biometricLockEnabled: Boolean = false,
     val aiAutoNewsGateEnabled: Boolean = false,
@@ -208,6 +209,7 @@ data class BotConfig(
     val rrOverride: Double? = null,
     val regimeRoutingEnabled: Boolean = true,
     val postOnlyMakerEnabled: Boolean = true,
+    val marketFallbackOnTimeoutEnabled: Boolean = false,
     val hardMarginCapUsdt: BigDecimal = BigDecimal.ZERO,
     val intelligenceMode: BotIntelligenceMode = BotIntelligenceMode.AI_HYBRID,
     val autoFallbackToPureOnLimit: Boolean = true,
@@ -220,6 +222,7 @@ data class BotConfig(
     val rsFundingGuardEnabled: Boolean = true,
     val runnerModeEnabled: Boolean = true,
     val freeRollRiskEnabled: Boolean = false,
+    val partialTpR: Double = 1.0,
     val liveConfirmed: Boolean = false,
     val version: String = "7.6.0"
 ) {
