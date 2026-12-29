@@ -43,9 +43,13 @@ import androidx.lifecycle.viewModelScope
 import com.nexo.binance.core.common.DecimalMath
 import com.nexo.binance.core.data.runtime.BotRuntimeManager
 import com.nexo.binance.core.designsystem.components.EquityAndDrawdownChart
+import com.nexo.binance.core.designsystem.components.FilterChipPill
+import com.nexo.binance.core.designsystem.components.KpiTile
+import com.nexo.binance.core.designsystem.components.MiniMetric
 import com.nexo.binance.core.designsystem.components.QuantCard
 import com.nexo.binance.core.designsystem.components.SignedPnlBarChart
 import com.nexo.binance.core.designsystem.components.StatusPill
+import com.nexo.binance.core.designsystem.components.TradeRow
 import com.nexo.binance.core.designsystem.i18n.LocalBotStrings
 import com.nexo.binance.core.designsystem.theme.BotColors
 import com.nexo.binance.core.designsystem.theme.MonoFontFamily

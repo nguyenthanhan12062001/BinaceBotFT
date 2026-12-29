@@ -13,7 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
@@ -25,7 +28,6 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -33,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -40,9 +43,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nexo.binance.core.designsystem.components.ElevatedQuantCard
 import com.nexo.binance.core.designsystem.components.QuantCard
 import com.nexo.binance.core.designsystem.i18n.BotStrings
 import com.nexo.binance.core.designsystem.theme.BotColors
+import com.nexo.binance.core.designsystem.theme.BotDesignTokens
 import com.nexo.binance.core.model.BotScenarioPreset
 
 internal enum class PresetGroup {
@@ -60,7 +65,10 @@ internal data class SettingsPresetMeta(
     val icon: ImageVector,
     val accent: Color,
     val badge: String? = null,
-    val testTagSuffix: String
+    val testTagSuffix: String,
+    val frequencyScore: Int = 3,
+    val riskScore: Int = 3,
+    val sidewayFitScore: Int = 3
 )
 
 internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
@@ -76,7 +84,10 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             timeframeChip = "15m→1h",
             icon = Icons.Filled.AccountBalanceWallet,
             accent = BotColors.Accent,
-            testTagSuffix = "small_capital"
+            testTagSuffix = "small_capital",
+            frequencyScore = 2,
+            riskScore = 1,
+            sidewayFitScore = 3
         ),
         SettingsPresetMeta(
             preset = BotScenarioPreset.CONSERVATIVE,
@@ -87,7 +98,10 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             timeframeChip = "15m→1h",
             icon = Icons.Filled.Shield,
             accent = BotColors.Profit,
-            testTagSuffix = "conservative"
+            testTagSuffix = "conservative",
+            frequencyScore = 2,
+            riskScore = 1,
+            sidewayFitScore = 2
         ),
         SettingsPresetMeta(
             preset = BotScenarioPreset.ACTIVE_OVERNIGHT,
@@ -98,7 +112,10 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             timeframeChip = "15m→1h",
             icon = Icons.Filled.Schedule,
             accent = BotColors.Cyan,
-            testTagSuffix = "overnight"
+            testTagSuffix = "overnight",
+            frequencyScore = 3,
+            riskScore = 2,
+            sidewayFitScore = 4
         ),
 
         // Flow & Momentum
@@ -111,7 +128,10 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             timeframeChip = "30m→4h",
             icon = Icons.Filled.Shield,
             accent = BotColors.Cyan,
-            testTagSuffix = "anti_crowd"
+            testTagSuffix = "anti_crowd",
+            frequencyScore = 2,
+            riskScore = 2,
+            sidewayFitScore = 5
         ),
         SettingsPresetMeta(
             preset = BotScenarioPreset.SMART_MONEY,
@@ -122,7 +142,10 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             timeframeChip = "30m→4h",
             icon = Icons.Filled.Balance,
             accent = BotColors.Profit,
-            testTagSuffix = "smart_money"
+            testTagSuffix = "smart_money",
+            frequencyScore = 3,
+            riskScore = 3,
+            sidewayFitScore = 3
         ),
         SettingsPresetMeta(
             preset = BotScenarioPreset.BTC_BETA,
@@ -133,7 +156,10 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             timeframeChip = "30m→4h",
             icon = Icons.AutoMirrored.Filled.ShowChart,
             accent = BotColors.Accent,
-            testTagSuffix = "btc_beta"
+            testTagSuffix = "btc_beta",
+            frequencyScore = 3,
+            riskScore = 4,
+            sidewayFitScore = 2
         ),
         SettingsPresetMeta(
             preset = BotScenarioPreset.GROWTH_RUNNER,
@@ -144,7 +170,10 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             timeframeChip = "15m→1h",
             icon = Icons.Filled.Bolt,
             accent = BotColors.Purple,
-            testTagSuffix = "growth_runner"
+            testTagSuffix = "growth_runner",
+            frequencyScore = 3,
+            riskScore = 4,
+            sidewayFitScore = 1
         ),
 
         // Volatility & Lab
@@ -157,7 +186,10 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             timeframeChip = "5m→30m",
             icon = Icons.Filled.Warning,
             accent = BotColors.Warning,
-            testTagSuffix = "danger"
+            testTagSuffix = "danger",
+            frequencyScore = 5,
+            riskScore = 5,
+            sidewayFitScore = 2
         ),
         SettingsPresetMeta(
             preset = BotScenarioPreset.SCALP_HIGH_WR,
@@ -169,7 +201,10 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             icon = Icons.Filled.Bolt,
             accent = BotColors.Profit,
             badge = "Paper",
-            testTagSuffix = "scalp_high_wr"
+            testTagSuffix = "scalp_high_wr",
+            frequencyScore = 5,
+            riskScore = 3,
+            sidewayFitScore = 4
         )
     )
 }
@@ -255,41 +290,37 @@ internal fun SettingsPresetListCard(
     val allItems = settingsPresetMetaList(s).let { list ->
         if (onlyPresets != null) list.filter { it.preset in onlyPresets } else list
     }
-    val groups = listOf(
-        PresetGroup.SAFE_SMALL to (if (s.isVi) "An toàn & Vốn nhỏ" else "Safe & Small Capital"),
-        PresetGroup.FLOW_MOMENTUM to (if (s.isVi) "Săn sóng & Dòng tiền" else "Flow & Momentum"),
-        PresetGroup.VOLATILE_LAB to (if (s.isVi) "Biến động & Thử nghiệm" else "Volatility & Lab")
-    )
 
-    QuantCard(borderColor = BotColors.Profit.copy(alpha = 0.40f)) {
-        SettingsSectionHeader(Icons.Filled.Bolt, BotColors.Profit, title)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            var renderedAny = false
-            groups.forEach { (group, groupLabel) ->
-                val items = allItems.filter { it.group == group }
-                if (items.isEmpty()) return@forEach
-                if (renderedAny) {
-                    HorizontalDivider(color = BotColors.Border.copy(alpha = 0.65f), modifier = Modifier.padding(vertical = 2.dp))
-                }
-                renderedAny = true
-                Text(
-                    text = groupLabel.uppercase(),
-                    color = BotColors.TextMuted,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
-                    modifier = Modifier.padding(start = 2.dp, top = 2.dp)
+    ElevatedQuantCard(
+        borderColor = BotColors.Profit.copy(alpha = 0.38f),
+        glowColor = BotColors.Profit.copy(alpha = 0.25f)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SettingsSectionHeader(Icons.Filled.Bolt, BotColors.Profit, title)
+            Text(
+                text = if (s.isVi) "Vuốt ngang →" else "Swipe →",
+                color = BotColors.TextMuted,
+                fontSize = 10.sp
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)
+        ) {
+            items(allItems, key = { it.preset.name }) { meta ->
+                SettingsPresetCarouselCard(
+                    meta = meta,
+                    isVi = s.isVi,
+                    selected = activePreset == meta.preset,
+                    testTag = "$testTagPrefix${meta.testTagSuffix}",
+                    onClick = { onSelect(meta.preset) }
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items.forEach { meta ->
-                        SettingsPresetListItem(
-                            meta = meta,
-                            selected = activePreset == meta.preset,
-                            testTag = "$testTagPrefix${meta.testTagSuffix}",
-                            onClick = { onSelect(meta.preset) }
-                        )
-                    }
-                }
             }
         }
         if (hasPreviousPresetConfig) {
@@ -307,78 +338,142 @@ internal fun SettingsPresetListCard(
 }
 
 @Composable
-private fun SettingsPresetListItem(
+private fun SettingsPresetCarouselCard(
     meta: SettingsPresetMeta,
+    isVi: Boolean,
     selected: Boolean,
     testTag: String,
     onClick: () -> Unit
 ) {
-    val bg = if (selected) meta.accent.copy(alpha = 0.14f) else BotColors.SurfaceTerminal
-    val border = if (selected) meta.accent else BotColors.Border
-    Row(
+    val bgBrush = if (selected) {
+        Brush.verticalGradient(listOf(meta.accent.copy(alpha = 0.20f), BotColors.SurfaceElevated))
+    } else {
+        BotDesignTokens.CardGradientBrush
+    }
+    val borderColor = if (selected) meta.accent else BotColors.BorderStrong.copy(alpha = 0.65f)
+    Column(
         modifier = Modifier
-            .fillMaxWidth()
+            .width(232.dp)
             .minimumInteractiveComponentSize()
-            .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(bg)
-            .border(if (selected) 1.5.dp else 1.dp, border, RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgBrush)
+            .border(if (selected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(12.dp)
             .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(meta.accent.copy(alpha = if (selected) 0.24f else 0.14f)),
-            contentAlignment = Alignment.Center
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Icon(
-                imageVector = meta.icon,
-                contentDescription = null,
-                tint = meta.accent,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Text(
-                    text = meta.title,
-                    color = if (selected) BotColors.TextPrimary else BotColors.TextPrimary.copy(alpha = 0.92f),
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                PresetMiniChip(meta.timeframeChip, meta.accent)
-                meta.badge?.let { badge ->
-                    PresetMiniChip(badge, BotColors.Warning)
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(meta.accent.copy(alpha = if (selected) 0.26f else 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = meta.icon,
+                        contentDescription = null,
+                        tint = meta.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = meta.title,
+                        color = BotColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        PresetMiniChip(meta.timeframeChip, meta.accent)
+                        meta.badge?.let { badge ->
+                            PresetMiniChip(badge, BotColors.Warning)
+                        }
+                    }
                 }
             }
-            Text(
-                text = meta.description,
-                color = BotColors.TextSecondary,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = "Selected",
+                    tint = meta.accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        Text(
+            text = meta.description,
+            color = BotColors.TextSecondary,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            maxLines = 2,
+            minLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            PresetRatingBar(
+                label = if (isVi) "Tần suất lệnh" else "Trade Frequency",
+                score = meta.frequencyScore,
+                color = BotColors.Accent
+            )
+            PresetRatingBar(
+                label = if (isVi) "Mức độ rủi ro" else "Risk Level",
+                score = meta.riskScore,
+                color = if (meta.riskScore >= 4) BotColors.Warning else BotColors.Profit
+            )
+            PresetRatingBar(
+                label = if (isVi) "Hợp Sideway" else "Sideway Fit",
+                score = meta.sidewayFitScore,
+                color = BotDesignTokens.AiSecondary
             )
         }
-        if (selected) {
-            Spacer(Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.Filled.CheckCircle,
-                contentDescription = "Selected",
-                tint = meta.accent,
-                modifier = Modifier.size(18.dp)
-            )
+    }
+}
+
+@Composable
+private fun PresetRatingBar(
+    label: String,
+    score: Int,
+    color: Color
+) {
+    val clamped = score.coerceIn(1, 5)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            color = BotColors.TextMuted,
+            modifier = Modifier.width(78.dp),
+            maxLines = 1
+        )
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            for (i in 1..5) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (i <= clamped) color else BotColors.BorderStrong.copy(alpha = 0.45f))
+                )
+            }
         }
     }
 }

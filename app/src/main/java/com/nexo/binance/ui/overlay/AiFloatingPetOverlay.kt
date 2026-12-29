@@ -36,7 +36,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Canvas
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import com.nexo.binance.core.designsystem.theme.BotColors
+import com.nexo.binance.core.designsystem.theme.BotDesignTokens
 import com.nexo.binance.core.designsystem.theme.MonoFontFamily
 import com.nexo.binance.core.model.*
 import kotlinx.coroutines.delay
@@ -189,6 +194,10 @@ private fun FloatingPetCanvas(
         initialValue = 1f, targetValue = if (thought.isThinking) 1.14f else 1f,
         animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Reverse), label = "pet_scale"
     )
+    val ringSpin by pulseTransition.animateFloat(
+        initialValue = 0f, targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart), label = "pet_ring_spin"
+    )
     val accent = toneColor(if (breakerTripped) AiThoughtTone.ERROR else thought.tone)
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -238,9 +247,9 @@ private fun FloatingPetCanvas(
                 IntOffset(bx.roundToInt(), (petYPx + with(density) { 4.dp.toPx() }).roundToInt())
             }
         ) {
-            Row(
+            Column(
                 modifier = Modifier
-                    .widthIn(min = 120.dp, max = 216.dp)
+                    .widthIn(min = 148.dp, max = 236.dp)
                     .frostedGlassSurface(accent = accent, cornerRadius = 14)
                     .pointerInput(bubbleText) {
                         var totalDx = 0f
@@ -248,9 +257,40 @@ private fun FloatingPetCanvas(
                     }
                     .clickable { lastTouchMs = System.currentTimeMillis(); expanded = true; onRead() }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(bubbleText.orEmpty(), fontSize = 10.sp, color = BotColors.TextPrimary, fontFamily = MonoFontFamily, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val pending = approvals.firstOrNull()
+                    if (pending != null) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(BotColors.Profit.copy(alpha = 0.22f))
+                                .border(1.dp, BotColors.Profit.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                                .clickable { lastTouchMs = System.currentTimeMillis(); onApproveCard(pending.id); onDismissBubble() }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("ai_bubble_approve"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Duyệt", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = BotColors.Profit)
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(BotDesignTokens.AiPrimary.copy(alpha = 0.20f))
+                            .border(1.dp, BotDesignTokens.AiSecondary.copy(alpha = 0.60f), RoundedCornerShape(8.dp))
+                            .clickable { lastTouchMs = System.currentTimeMillis(); expanded = true; onRead() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("ai_bubble_open_hub"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Mở Hub", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = BotDesignTokens.AiSecondary)
+                    }
+                }
             }
         }
 
@@ -336,15 +376,41 @@ private fun FloatingPetCanvas(
                     .testTag("ai_pet_fab")
             ) {
                 if (thought.isThinking || approvals.isNotEmpty()) {
-                    Box(Modifier.fillMaxSize().scale(pulseScale).alpha(0.35f).clip(CircleShape).background(accent))
+                    Box(Modifier.fillMaxSize().scale(pulseScale).alpha(0.32f).clip(CircleShape).background(if (thought.isThinking) BotDesignTokens.AiPrimary else accent))
                 }
                 Box(
-                    modifier = Modifier.fillMaxSize().shadow(12.dp, CircleShape, ambientColor = accent.copy(alpha = 0.45f)).clip(CircleShape)
-                        .background(Brush.radialGradient(listOf(BotColors.SurfaceElevated.copy(alpha = 0.92f), BotColors.SurfaceTerminal.copy(alpha = 0.82f))))
-                        .border(2.5.dp, accent.copy(alpha = 0.92f), CircleShape),
+                    modifier = Modifier.fillMaxSize().shadow(12.dp, CircleShape, ambientColor = (if (thought.isThinking) BotDesignTokens.AiPrimary else accent).copy(alpha = 0.50f)).clip(CircleShape)
+                        .background(Brush.radialGradient(listOf(BotColors.SurfaceElevated.copy(alpha = 0.94f), BotColors.SurfaceTerminal.copy(alpha = 0.86f))))
+                        .border(2.dp, if (thought.isThinking) BotDesignTokens.AiPrimary.copy(alpha = 0.25f) else accent.copy(alpha = 0.92f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = "AI Pet — chạm để mở Control Hub", tint = accent, modifier = Modifier.size(24.dp))
+                    if (thought.isThinking) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { rotationZ = ringSpin }
+                        ) {
+                            val strokeW = 3.dp.toPx()
+                            drawCircle(
+                                brush = Brush.sweepGradient(
+                                    listOf(
+                                        Color.Transparent,
+                                        BotDesignTokens.AiSecondary,
+                                        BotDesignTokens.AiPrimary,
+                                        Color.Transparent
+                                    )
+                                ),
+                                radius = (size.minDimension - strokeW) / 2f,
+                                style = Stroke(width = strokeW)
+                            )
+                        }
+                    }
+                    Icon(
+                        Icons.Filled.AutoAwesome,
+                        contentDescription = "AI Pet — chạm để mở Control Hub",
+                        tint = if (thought.isThinking) BotDesignTokens.AiSecondary else accent,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
                 if (unreadCount > 0) {
                     Box(

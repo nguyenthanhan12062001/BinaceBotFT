@@ -8,6 +8,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,7 +63,9 @@ import androidx.navigation.compose.rememberNavController
 import com.nexo.binance.core.data.runtime.BotRuntimeManager
 import com.nexo.binance.core.designsystem.i18n.LocalBotStrings
 import com.nexo.binance.core.designsystem.i18n.stringsFor
+import androidx.compose.ui.draw.shadow
 import com.nexo.binance.core.designsystem.theme.BotColors
+import com.nexo.binance.core.designsystem.theme.BotDesignTokens
 import com.nexo.binance.core.designsystem.theme.BotFTTheme
 import com.nexo.binance.core.model.AppLanguage
 import com.nexo.binance.core.model.BotConfig
@@ -209,52 +212,58 @@ private fun BotFTRootShell(
         contentWindowInsets = WindowInsets.statusBars,
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar(
-                    containerColor = BotColors.Surface,
-                    contentColor = BotColors.TextPrimary,
-                    tonalElevation = 0.dp,
-                    modifier = Modifier.navigationBarsPadding()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    val itemColors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = BotColors.Accent,
-                        selectedTextColor = BotColors.Accent,
-                        unselectedIconColor = BotColors.TextSecondary,
-                        unselectedTextColor = BotColors.TextSecondary,
-                        indicatorColor = BotColors.Accent.copy(alpha = 0.14f)
-                    )
-
-                    NavigationBarItem(
-                        selected = currentRoute == DashboardRoute.ROUTE || currentRoute == PositionsRoute.ROUTE,
-                        onClick = { navigateTab(DashboardRoute.ROUTE) },
-                        icon = { Icon(Icons.Filled.Dashboard, contentDescription = s.navDashboard) },
-                        label = { Text(s.navDashboard, fontSize = 11.sp, maxLines = 1) },
-                        colors = itemColors,
-                        modifier = Modifier.testTag("nav_dashboard")
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == ChartRoute.ROUTE,
-                        onClick = { navigateTab(ChartRoute.ROUTE) },
-                        icon = { Icon(Icons.AutoMirrored.Filled.ShowChart, contentDescription = s.navChart) },
-                        label = { Text(s.navChart, fontSize = 11.sp, maxLines = 1) },
-                        colors = itemColors,
-                        modifier = Modifier.testTag("nav_chart")
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == HistoryRoute.ROUTE || currentRoute == BacktestRoute.ROUTE || currentRoute == LogsRoute.ROUTE,
-                        onClick = { navigateTab(HistoryRoute.ROUTE) },
-                        icon = { Icon(Icons.Filled.History, contentDescription = s.navHistory) },
-                        label = { Text(s.navHistory, fontSize = 11.sp, maxLines = 1) },
-                        colors = itemColors,
-                        modifier = Modifier.testTag("nav_history")
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == SettingsRoute.ROUTE,
-                        onClick = { navigateTab(SettingsRoute.ROUTE) },
-                        icon = { Icon(Icons.Filled.Settings, contentDescription = s.navSettings) },
-                        label = { Text(s.navSettings, fontSize = 11.sp, maxLines = 1) },
-                        colors = itemColors,
-                        modifier = Modifier.testTag("nav_settings")
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(64.dp)
+                            .shadow(16.dp, RoundedCornerShape(24.dp), ambientColor = Color.Black.copy(alpha = 0.55f))
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color(0xE8131926))
+                            .border(1.dp, BotDesignTokens.GlassBorderBrush, RoundedCornerShape(24.dp))
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FloatingNavItem(
+                            selected = currentRoute == DashboardRoute.ROUTE || currentRoute == PositionsRoute.ROUTE,
+                            icon = Icons.Filled.Dashboard,
+                            label = s.navDashboard,
+                            testTag = "nav_dashboard",
+                            modifier = Modifier.weight(1f),
+                            onClick = { navigateTab(DashboardRoute.ROUTE) }
+                        )
+                        FloatingNavItem(
+                            selected = currentRoute == ChartRoute.ROUTE,
+                            icon = Icons.AutoMirrored.Filled.ShowChart,
+                            label = s.navChart,
+                            testTag = "nav_chart",
+                            modifier = Modifier.weight(1f),
+                            onClick = { navigateTab(ChartRoute.ROUTE) }
+                        )
+                        FloatingNavItem(
+                            selected = currentRoute == HistoryRoute.ROUTE || currentRoute == BacktestRoute.ROUTE || currentRoute == LogsRoute.ROUTE,
+                            icon = Icons.Filled.History,
+                            label = s.navHistory,
+                            testTag = "nav_history",
+                            modifier = Modifier.weight(1f),
+                            onClick = { navigateTab(HistoryRoute.ROUTE) }
+                        )
+                        FloatingNavItem(
+                            selected = currentRoute == SettingsRoute.ROUTE,
+                            icon = Icons.Filled.Settings,
+                            label = s.navSettings,
+                            testTag = "nav_settings",
+                            modifier = Modifier.weight(1f),
+                            onClick = { navigateTab(SettingsRoute.ROUTE) }
+                        )
+                    }
                 }
             }
         }
@@ -349,6 +358,44 @@ private fun BotFTRootShell(
 
     if (showAiCenter) {
         AiControlCenterSheet(runtime = runtime, onDismiss = { showAiCenter = false })
+    }
+}
+
+@Composable
+private fun FloatingNavItem(
+    selected: Boolean,
+    icon: ImageVector,
+    label: String,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val contentColor = if (selected) BotColors.Accent else BotColors.TextSecondary
+    Column(
+        modifier = modifier
+            .height(52.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (selected) BotColors.AccentSoft else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = contentColor,
+            modifier = Modifier.size(21.dp)
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1
+        )
     }
 }
 

@@ -364,6 +364,41 @@ class TradingEngine(
         )
     }
 
+    suspend fun moveSlotToBreakeven(key: String): Boolean {
+        val slot = state.slots[key] ?: return false
+        val cfg = configProvider()
+        val filter = filtersProvider()[slot.symbol] ?: return false
+        return TradingEngineQuickActions.moveToBreakeven(
+            key = key,
+            slot = slot,
+            filter = filter,
+            cfg = cfg,
+            exchange = exchange,
+            onCommit = { updated -> commit(state.copy(slots = state.slots + (key to updated))) },
+            onCloseEarly = ::closeSlot,
+            onHalt = ::halt,
+            onLog = onLog
+        )
+    }
+
+    suspend fun takePartialSlot(key: String, fraction: Double = 0.5): Boolean {
+        val slot = state.slots[key] ?: return false
+        val cfg = configProvider()
+        val filter = filtersProvider()[slot.symbol] ?: return false
+        return TradingEngineQuickActions.takePartial(
+            key = key,
+            slot = slot,
+            fraction = fraction,
+            filter = filter,
+            cfg = cfg,
+            exchange = exchange,
+            onCommit = { updated -> commit(state.copy(slots = state.slots + (key to updated))) },
+            onCloseEarly = ::closeSlot,
+            onHalt = ::halt,
+            onLog = onLog
+        )
+    }
+
     suspend fun closeSlot(key: String, reason: String) {
         val slot = state.slots[key] ?: return
         val closeCid = newEngineOrderId("CL")

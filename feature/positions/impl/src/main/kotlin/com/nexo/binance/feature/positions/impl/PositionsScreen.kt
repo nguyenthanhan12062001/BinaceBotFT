@@ -30,28 +30,33 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import androidx.compose.foundation.layout.PaddingValues
 import com.nexo.binance.core.common.DecimalMath
 import com.nexo.binance.core.data.runtime.BotRuntimeManager
+import com.nexo.binance.core.designsystem.components.AiBoostPill
 import com.nexo.binance.core.designsystem.components.ConfirmActionDialog
-import com.nexo.binance.core.designsystem.components.GuardMeter
-import com.nexo.binance.core.designsystem.components.PositionRangeBar
+import com.nexo.binance.core.designsystem.components.ElevatedQuantCard
+import com.nexo.binance.core.designsystem.components.ExchangeExternalPositionCard
+import com.nexo.binance.core.designsystem.components.GuardMeterV2
+import com.nexo.binance.core.designsystem.components.PositionRangeBarV2
 import com.nexo.binance.core.designsystem.components.QuantCard
 import com.nexo.binance.core.designsystem.components.StatusPill
 import com.nexo.binance.core.designsystem.i18n.LocalBotStrings
 import com.nexo.binance.core.designsystem.theme.BotColors
 import com.nexo.binance.core.designsystem.theme.MonoFontFamily
-import com.nexo.binance.core.model.ExchangePositionSnapshot
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.PositionSlot
 import com.nexo.binance.core.model.SlotStatus
 import com.nexo.binance.feature.positions.api.PositionsUiEvent
 import com.nexo.binance.feature.positions.api.PositionsUiState
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -94,6 +99,12 @@ class PositionsViewModel(
                 val key = _state.value.pendingCloseKey ?: return@launch
                 _state.update { it.copy(pendingCloseKey = null) }
                 runtime.closePosition(key)
+            }
+            is PositionsUiEvent.RequestMoveBe -> viewModelScope.launch {
+                runtime.movePositionToBreakeven(event.key)
+            }
+            is PositionsUiEvent.RequestTakePartial50 -> viewModelScope.launch {
+                runtime.takePartialPosition(event.key, 0.5)
             }
             is PositionsUiEvent.RequestAdoptExternal -> viewModelScope.launch {
                 runtime.adoptExchangePosition(event.pos.symbol, event.pos.side)
@@ -153,17 +164,16 @@ fun PositionsScreen(viewModel: PositionsViewModel) {
             }
             Spacer(Modifier.height(8.dp))
             val maxR = st.maxOpenRiskPct
-            GuardMeter(
+            GuardMeterV2(
                 label = s.openRisk,
                 valueText = "${DecimalMath.formatPct(st.openRiskPctUsed)} / ${maxR?.let { DecimalMath.formatPct(it) } ?: "UNSET"}",
-                progress = if (maxR != null && maxR > 0.0) (st.openRiskPctUsed / maxR).toFloat() else 1f,
-                barColor = if (maxR == null) BotColors.Loss else BotColors.Profit
+                progress = if (maxR != null && maxR > 0.0) (st.openRiskPctUsed / maxR).toFloat() else 1f
             )
         }
 
         if (st.slots.isEmpty() && st.unmanagedPositions.isEmpty()) {
             item {
-                QuantCard {
+                ElevatedQuantCard {
                     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
                         Text(s.noPositions, style = MaterialTheme.typography.bodyMedium, color = BotColors.TextMuted)
                     }
@@ -171,7 +181,12 @@ fun PositionsScreen(viewModel: PositionsViewModel) {
             }
         } else {
             items(st.slots, key = { it.key }) { slot ->
-                PositionCard(slot = slot, onClose = { viewModel.onEvent(PositionsUiEvent.RequestClose(slot.key)) })
+                PositionCard(
+                    slot = slot,
+                    onMoveBe = { viewModel.onEvent(PositionsUiEvent.RequestMoveBe(slot.key)) },
+                    onTakePartial50 = { viewModel.onEvent(PositionsUiEvent.RequestTakePartial50(slot.key)) },
+                    onClose = { viewModel.onEvent(PositionsUiEvent.RequestClose(slot.key)) }
+                )
             }
             items(st.unmanagedPositions, key = { "ext_${it.slotKey}" }) { pos ->
                 ExchangeExternalPositionCard(
@@ -223,33 +238,56 @@ fun PositionsScreen(viewModel: PositionsViewModel) {
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(96.dp))
         }
     }
 }
 
 @Composable
-private fun PositionCard(slot: PositionSlot, onClose: () -> Unit) {
+private fun PositionCard(
+    slot: PositionSlot,
+    onMoveBe: () -> Unit,
+    onTakePartial50: () -> Unit,
+    onClose: () -> Unit
+) {
     val s = LocalBotStrings.current
     val isLong = slot.side == PositionSide.LONG
     val pnl = slot.unrealizedPnl.toDouble()
     val pnlPct = slot.unrealizedPnlPct
     val sideColor = if (isLong) BotColors.Profit else BotColors.Loss
+    val isOpen = slot.status == SlotStatus.OPEN
+    val inProfit = if (isLong) slot.markPrice > slot.entryPrice else slot.markPrice < slot.entryPrice
+    val canMoveBe = isOpen && !slot.plan.breakevenMoved && inProfit
+    val canPartial = isOpen && !slot.plan.partialTpTaken
+    val riskMultVal = slot.riskMult.toDouble()
 
-    QuantCard {
+    ElevatedQuantCard(
+        glowColor = sideColor.copy(alpha = 0.75f),
+        cornerRadius = 18.dp,
+        contentPadding = 14.dp
+    ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(slot.symbol, style = MaterialTheme.typography.headlineSmall, fontFamily = MonoFontFamily)
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(slot.symbol, style = MaterialTheme.typography.headlineSmall, fontFamily = MonoFontFamily)
                     StatusPill(slot.side.id, sideColor)
-                    StatusPill(
-                        if (slot.status == SlotStatus.OPENING) s.syncingState else slot.status.id.uppercase(),
-                        if (slot.status == SlotStatus.OPEN) BotColors.Accent else BotColors.Warning
-                    )
-                    Text(slot.strategy.id, fontSize = 10.sp, color = BotColors.TextSecondary, modifier = Modifier.align(Alignment.CenterVertically))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (slot.plan.breakevenMoved) StatusPill(s.beActive, BotColors.Cyan)
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StatusPill("[${slot.strategy.shortCode}] ${slot.strategy.displayLabel}", BotColors.Accent)
+                    if (riskMultVal >= 1.05 || riskMultVal <= 0.90) {
+                        val deltaPct = ((riskMultVal - 1.0) * 100.0).roundToInt()
+                        AiBoostPill("AI ${if (deltaPct >= 0) "+" else ""}$deltaPct%")
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (slot.status != SlotStatus.OPEN) {
+                        StatusPill(
+                            if (slot.status == SlotStatus.OPENING) s.syncingState else slot.status.id.uppercase(),
+                            BotColors.Warning
+                        )
+                    }
+                    if (slot.plan.breakevenMoved) StatusPill(s.beActive, BotColors.Warning)
+                    if (slot.plan.partialTpTaken) StatusPill(if (s.isVi) "Đã chốt 1/2" else "PT Done", BotColors.Cyan)
                     if (slot.consensusCount >= 2) StatusPill("${slot.consensusCount}/${slot.totalStrategies} ${s.agree}", BotColors.Profit)
                 }
             }
@@ -283,26 +321,65 @@ private fun PositionCard(slot: PositionSlot, onClose: () -> Unit) {
         }
         if (slot.stopPrice != null && slot.targetPrice != null) {
             Spacer(Modifier.height(10.dp))
-            PositionRangeBar(
+            PositionRangeBarV2(
                 side = slot.side,
                 stop = slot.stopPrice!!.toDouble(),
                 entry = slot.entryPrice.toDouble(),
                 mark = slot.markPrice.toDouble(),
-                target = slot.targetPrice!!.toDouble()
+                target = slot.targetPrice!!.toDouble(),
+                isBreakeven = slot.plan.breakevenMoved
             )
         }
         Spacer(Modifier.height(10.dp))
-        OutlinedButton(
-            onClick = onClose,
-            enabled = slot.status == SlotStatus.OPEN,
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            border = BorderStroke(1.dp, if (slot.status == SlotStatus.OPEN) sideColor else BotColors.BorderStrong)
-        ) {
-            Text(
-                if (slot.status == SlotStatus.OPEN) s.closePosition else s.syncingState,
-                color = if (slot.status == SlotStatus.OPEN) sideColor else BotColors.TextMuted,
-                fontWeight = FontWeight.SemiBold
-            )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(
+                onClick = onMoveBe,
+                enabled = canMoveBe,
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                modifier = Modifier.weight(1f).height(48.dp),
+                border = BorderStroke(1.dp, if (canMoveBe) BotColors.Warning else BotColors.BorderStrong)
+            ) {
+                Text(
+                    if (s.isVi) "Dời BE" else "Move BE",
+                    color = if (canMoveBe) BotColors.Warning else BotColors.TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+            OutlinedButton(
+                onClick = onTakePartial50,
+                enabled = canPartial,
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                modifier = Modifier.weight(1f).height(48.dp),
+                border = BorderStroke(1.dp, if (canPartial) BotColors.Accent else BotColors.BorderStrong)
+            ) {
+                Text(
+                    if (s.isVi) "Chốt 50%" else "Take 50%",
+                    color = if (canPartial) BotColors.Accent else BotColors.TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+            Button(
+                onClick = onClose,
+                enabled = isOpen,
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                modifier = Modifier.weight(1f).height(48.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = sideColor,
+                    disabledContainerColor = BotColors.Border
+                )
+            ) {
+                Text(
+                    if (isOpen) (if (s.isVi) "Đóng" else "Close") else s.syncingState,
+                    color = if (isOpen) Color.White else BotColors.TextMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexo.binance.core.common.DecimalMath
 import com.nexo.binance.core.designsystem.theme.BotColors
+import com.nexo.binance.core.designsystem.theme.BotDesignTokens
 import com.nexo.binance.core.designsystem.theme.MonoFontFamily
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.PositionSlot
@@ -88,6 +89,17 @@ fun InteractiveCandlestickSuite(
     var expanded by remember { mutableStateOf(false) }
 
     val ema50Full = remember(candles) { computeEmaSeries(candles.map { it.candle.close }, 50) }
+    val bbSqueezeThreshold = remember(candles) {
+        val widths = candles.mapNotNull { ac ->
+            val u = ac.bbUpper
+            val l = ac.bbLower
+            if (u != null && l != null) {
+                val mid = (u + l) * 0.5
+                if (mid > 0.0) (u - l) / mid else null
+            } else null
+        }.sorted()
+        if (widths.size >= 20) widths[(widths.size * 0.20).toInt().coerceIn(0, widths.lastIndex)] else null
+    }
 
     val maxVisible = min(160, max(20, candles.size)).toFloat()
     val effectiveCount = visibleCountF.coerceIn(16f, maxVisible).roundToInt().coerceAtLeast(1)
@@ -234,6 +246,33 @@ fun InteractiveCandlestickSuite(
                         }
 
                         if (showBb) {
+                            bbSqueezeThreshold?.let { threshold ->
+                                var runStart = -1
+                                for (idx in slice.indices) {
+                                    val ac = slice[idx]
+                                    val u = ac.bbUpper
+                                    val l = ac.bbLower
+                                    val isSqueeze = if (u != null && l != null) {
+                                        val mid = (u + l) * 0.5
+                                        mid > 0.0 && ((u - l) / mid) <= threshold
+                                    } else false
+                                    if (isSqueeze && runStart == -1) {
+                                        runStart = idx
+                                    } else if (!isSqueeze && runStart != -1) {
+                                        val x0 = runStart * step
+                                        val w = (idx - runStart) * step
+                                        drawRect(BotDesignTokens.AiPrimary.copy(alpha = 0.08f), Offset(x0, padTop), Size(w, size.height - padTop - padBottom))
+                                        drawRect(BotDesignTokens.AiPrimary.copy(alpha = 0.42f), Offset(x0, padTop), Size(w, 4f))
+                                        runStart = -1
+                                    }
+                                }
+                                if (runStart != -1) {
+                                    val x0 = runStart * step
+                                    val w = (slice.size - runStart) * step
+                                    drawRect(BotDesignTokens.AiPrimary.copy(alpha = 0.08f), Offset(x0, padTop), Size(w, size.height - padTop - padBottom))
+                                    drawRect(BotDesignTokens.AiPrimary.copy(alpha = 0.42f), Offset(x0, padTop), Size(w, 4f))
+                                }
+                            }
                             val upper = Path(); val lower = Path(); val band = Path()
                             var started = false
                             val lowerPts = mutableListOf<Offset>()

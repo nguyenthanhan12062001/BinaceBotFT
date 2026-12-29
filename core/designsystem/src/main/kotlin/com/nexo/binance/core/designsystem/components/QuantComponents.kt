@@ -3,6 +3,7 @@ package com.nexo.binance.core.designsystem.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -109,7 +111,28 @@ fun BotStatusBadge(status: BotRuntimeStatus) {
         BotRuntimeStatus.HALT -> s.statusHalt to BotColors.Loss
         BotRuntimeStatus.STOPPED -> s.statusStopped to BotColors.TextSecondary
     }
-    StatusPill(label = label, color = color, dot = true)
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        LivePulseDot(
+            color = color,
+            active = status == BotRuntimeStatus.RUNNING,
+            size = 6.dp
+        )
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = MonoFontFamily,
+            color = color
+        )
+    }
 }
 
 @Composable
@@ -397,3 +420,6 @@ fun PositionRangeBar(
         }
     }
 }
+
+
+

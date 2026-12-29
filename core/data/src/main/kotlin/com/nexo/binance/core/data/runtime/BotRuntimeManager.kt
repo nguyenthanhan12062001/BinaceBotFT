@@ -549,6 +549,16 @@ class BotRuntimeManager(
     suspend fun closePosition(key: String) = engineMutex.withLock {
         engine?.closeSlot(key, "manual_close"); engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
     }
+    suspend fun movePositionToBreakeven(key: String): Boolean = engineMutex.withLock {
+        val ok = engine?.moveSlotToBreakeven(key) ?: false
+        engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
+        ok
+    }
+    suspend fun takePartialPosition(key: String, fraction: Double = 0.5): Boolean = engineMutex.withLock {
+        val ok = engine?.takePartialSlot(key, fraction) ?: false
+        engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
+        ok
+    }
     suspend fun adoptExchangePosition(symbol: String, side: PositionSide) = engineMutex.withLock {
         val eng = engine ?: return@withLock
         val client = activeClient ?: buildClient(prefs.getConfig())

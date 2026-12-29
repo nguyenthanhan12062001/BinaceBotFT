@@ -8,6 +8,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -42,6 +43,30 @@ object BotColors {
     val TextPrimary = Color(0xFFF1F5F9)
     val TextSecondary = Color(0xFF9AA8BC)
     val TextMuted = Color(0xFF6B7A90)
+}
+
+object BotDesignTokens {
+    val GlassBorderTop = Color(0x28FFFFFF)
+    val GlassBorderBottom = Color(0x0AFFFFFF)
+
+    // AI Copilot subtle accent (Cyan -> Violet)
+    val AiPrimary = Color(0xFF7C5CFF)
+    val AiSecondary = Color(0xFF4DA3FF)
+    val AiGlow = Color(0x227C5CFF)
+
+    val CardGradientBrush = Brush.verticalGradient(
+        colors = listOf(Color(0xFF1A2232), Color(0xFF121824))
+    )
+
+    val GlassBorderBrush = Brush.verticalGradient(
+        colors = listOf(GlassBorderTop, GlassBorderBottom)
+    )
+
+    val AiBorderBrush = Brush.linearGradient(
+        colors = listOf(AiSecondary, AiPrimary)
+    )
+
+    val AiPillBackground = Color(0x1F7C5CFF)
 }
 
 val InterFontFamily = FontFamily(Font(R.font.inter, FontWeight.Normal))

@@ -32,6 +32,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,19 +49,15 @@ import com.nexo.binance.core.common.DecimalMath
 import com.nexo.binance.core.designsystem.components.BotStatusBadge
 import com.nexo.binance.core.designsystem.components.ConfirmActionDialog
 import com.nexo.binance.core.designsystem.components.EquityAndDrawdownChart
-import com.nexo.binance.core.designsystem.components.MiniSparkline
 import com.nexo.binance.core.designsystem.components.QuantCard
 import com.nexo.binance.core.designsystem.components.StatusPill
 import com.nexo.binance.core.designsystem.i18n.LocalBotStrings
 import com.nexo.binance.core.designsystem.theme.BotColors
 import com.nexo.binance.core.designsystem.theme.MonoFontFamily
-import com.nexo.binance.core.model.PositionSide
-import com.nexo.binance.core.model.StrategyId
 import com.nexo.binance.core.model.SymbolMarketSnapshot
 import com.nexo.binance.feature.dashboard.api.ChartRange
 import com.nexo.binance.feature.dashboard.api.DashboardEffect
 import com.nexo.binance.feature.dashboard.api.DashboardUiEvent
-import java.util.Locale
 import kotlin.math.abs
 
 @Composable
@@ -74,6 +73,7 @@ fun DashboardScreen(
     val s = LocalBotStrings.current
     val st by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var inspectedSnap by remember { mutableStateOf<SymbolMarketSnapshot?>(null) }
 
     LaunchedEffect(Unit) {
         val pm = context.getSystemService(PowerManager::class.java)
@@ -87,6 +87,19 @@ fun DashboardScreen(
                 is DashboardEffect.NavigateToChart -> onOpenChart(eff.symbol)
             }
         }
+    }
+
+    inspectedSnap?.let { snap ->
+        SymbolSnapshotDetailDialog(
+            snap = snap,
+            isVi = s.isVi,
+            onDismiss = { inspectedSnap = null },
+            onOpenChart = {
+                val sym = snap.symbol
+                inspectedSnap = null
+                onOpenChart(sym)
+            }
+        )
     }
 
     val dayDeltaUsdt = st.equity - st.dayStartEquity
@@ -315,6 +328,9 @@ fun DashboardScreen(
         item {
             DashboardHeroEquityCard(st, s, dayDeltaUsdt, dayDeltaPct, ddPct, maxDayLossPct, maxDdPct)
         }
+        item {
+            DashboardRegimeMindStrip(st, s)
+        }
 
         item {
             QuantCard {
@@ -373,10 +389,11 @@ fun DashboardScreen(
                         st.marketSnapshots.chunked(2).forEach { rowSnaps ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 rowSnaps.forEach { snap ->
-                                    SymbolMatrixCard(
+                                    SymbolMatrixCardV2(
                                         snap = snap,
                                         modifier = Modifier.weight(1f),
-                                        onClick = { onOpenChart(snap.symbol) }
+                                        onOpenChart = { onOpenChart(snap.symbol) },
+                                        onInspect = { inspectedSnap = snap }
                                     )
                                 }
                                 if (rowSnaps.size == 1) Spacer(Modifier.weight(1f))
@@ -394,7 +411,7 @@ fun DashboardScreen(
             DashboardRecentEventsCard(st, s, onOpenLogs)
             Spacer(Modifier.height(8.dp))
             Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 96.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 Text(
@@ -414,89 +431,3 @@ fun DashboardScreen(
     }
 }
 
-@Composable
-private fun SymbolMatrixCard(
-    snap: SymbolMarketSnapshot,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val positive = snap.changePct >= 0.0
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(BotColors.SurfaceTerminal)
-            .border(1.dp, BotColors.Border, RoundedCornerShape(12.dp))
-            .clickable { onClick() }
-            .padding(10.dp)
-    ) {
-        Text(snap.symbol, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = BotColors.TextPrimary)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(DecimalMath.formatPrice(snap.price), fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Text(DecimalMath.formatPct(snap.changePct, true), fontFamily = MonoFontFamily, fontSize = 9.sp, color = if (positive) BotColors.Profit else BotColors.Loss)
-        }
-        Spacer(Modifier.height(4.dp))
-        MiniSparkline(snap.sparkline, positive, Modifier.fillMaxWidth().height(34.dp))
-        Spacer(Modifier.height(4.dp))
-        val arrow = when (snap.trendDirection) {
-            PositionSide.LONG -> "↑ EMA50"
-            PositionSide.SHORT -> "↓ EMA50"
-            null -> "– EMA50"
-        }
-        Text(
-            "$arrow  •  ${snap.atrRegimeLabel}",
-            fontFamily = MonoFontFamily,
-            fontSize = 9.sp,
-            color = when (snap.trendDirection) {
-                PositionSide.LONG -> BotColors.Profit
-                PositionSide.SHORT -> BotColors.Loss
-                null -> BotColors.TextMuted
-            }
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "ADX ${snap.adx?.let { "%.1f".format(it) } ?: "-"} • RSI ${snap.rsi?.let { "%.0f".format(it) } ?: "-"}",
-            fontFamily = MonoFontFamily,
-            fontSize = 9.sp,
-            color = BotColors.TextSecondary
-        )
-        Spacer(Modifier.height(4.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            StrategyId.entries.chunked(3).forEach { rowStrats ->
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    rowStrats.forEach { id ->
-                        val sig = snap.strategySignals[id]
-                        val symTxt = when (sig) {
-                            PositionSide.LONG -> "↑"
-                            PositionSide.SHORT -> "↓"
-                            null -> "–"
-                        }
-                        val col = when (sig) {
-                            PositionSide.LONG -> BotColors.Profit
-                            PositionSide.SHORT -> BotColors.Loss
-                            null -> BotColors.TextMuted
-                        }
-                        Text("${id.shortCode}:$symTxt", fontSize = 9.sp, fontFamily = MonoFontFamily, color = col)
-                    }
-                }
-            }
-            if (snap.consensusCount >= 2) {
-                Text("${snap.consensusCount}/${StrategyId.entries.size} AGREE", fontSize = 9.sp, fontFamily = MonoFontFamily, color = BotColors.Cyan, fontWeight = FontWeight.Bold)
-            }
-        }
-        val secsLeft = ((snap.nextCandleCloseMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
-        val hintColor = if (snap.skipHint == "SIGNAL READY") BotColors.Profit else BotColors.Warning
-        if (snap.skipHint.isNotBlank()) {
-            Spacer(Modifier.height(4.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(snap.skipHint, fontSize = 8.sp, fontFamily = MonoFontFamily, color = hintColor, maxLines = 1)
-                Text("${secsLeft}s", fontSize = 8.sp, fontFamily = MonoFontFamily, color = BotColors.TextMuted, maxLines = 1)
-            }
-        }
-        if (snap.fundingRate != null || snap.spreadPct != null) {
-            val fundTxt = snap.fundingRate?.let { String.format(Locale.US, "F:%.3f%%", it * 100.0) }.orEmpty()
-            val sprdTxt = snap.spreadPct?.let { String.format(Locale.US, "S:%.3f%%", it * 100.0) }.orEmpty()
-            val meta = listOf(fundTxt, sprdTxt).filter { it.isNotEmpty() }.joinToString(" ")
-            Text(meta, fontSize = 8.sp, fontFamily = MonoFontFamily, color = BotColors.TextMuted, maxLines = 1)
-        }
-    }
-}

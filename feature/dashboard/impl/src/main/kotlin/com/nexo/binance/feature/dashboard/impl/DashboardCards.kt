@@ -1,10 +1,14 @@
 package com.nexo.binance.feature.dashboard.impl
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,9 +58,13 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.nexo.binance.core.common.DecimalMath
-import com.nexo.binance.core.designsystem.components.GuardMeter
-import com.nexo.binance.core.designsystem.components.PositionRangeBar
-import com.nexo.binance.core.designsystem.components.QuantCard
+import com.nexo.binance.core.designsystem.components.AiBoostPill
+import com.nexo.binance.core.designsystem.components.ElevatedQuantCard
+import com.nexo.binance.core.designsystem.components.GuardMeterV2
+import com.nexo.binance.core.designsystem.components.LivePulseDot
+import com.nexo.binance.core.designsystem.components.MiniSparkline
+import com.nexo.binance.core.designsystem.components.PositionRangeBarV2
+import com.nexo.binance.core.designsystem.components.RegimeChip
 import com.nexo.binance.core.designsystem.components.StatusPill
 import com.nexo.binance.core.designsystem.i18n.BotStrings
 import com.nexo.binance.core.designsystem.theme.BotColors
@@ -63,6 +72,7 @@ import com.nexo.binance.core.designsystem.theme.MonoFontFamily
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.feature.dashboard.api.DashboardUiEvent
 import com.nexo.binance.feature.dashboard.api.DashboardUiState
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -76,70 +86,139 @@ internal fun DashboardHeroEquityCard(
     maxDayLossPct: Double,
     maxDdPct: Double
 ) {
-    QuantCard {
+    val pnlColor = if (dayDeltaUsdt >= 0.0) BotColors.Profit else BotColors.Loss
+    val animatedEquity by animateFloatAsState(
+        targetValue = st.equity.toFloat(),
+        animationSpec = tween(520, easing = FastOutSlowInEasing),
+        label = "hero_equity_anim"
+    )
+    val sparkValues = remember(st.equityCurve) {
+        st.equityCurve.takeLast(24).map { it.equity }
+    }
+
+    ElevatedQuantCard(glowColor = pnlColor, cornerRadius = 20.dp, contentPadding = 16.dp) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1.35f)) {
-                Text(s.equity, style = MaterialTheme.typography.bodySmall, color = BotColors.TextSecondary)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                LivePulseDot(
+                    color = if (st.isServiceRunning) BotColors.Profit else BotColors.TextMuted,
+                    active = st.isServiceRunning,
+                    size = 7.dp
+                )
                 Text(
-                    text = "${DecimalMath.formatUsdt(st.equity)} USDT",
+                    text = s.equity.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = BotColors.TextSecondary,
+                    letterSpacing = 0.8.sp,
+                    fontSize = 11.sp
+                )
+            }
+            StatusPill(
+                label = "${DecimalMath.formatPct(dayDeltaPct, true)} (${DecimalMath.formatUsdt(dayDeltaUsdt, true)})",
+                color = pnlColor
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom
+        ) {
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = DecimalMath.formatUsdt(animatedEquity.toDouble()),
                     fontFamily = MonoFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp,
+                    fontSize = 30.sp,
                     color = BotColors.TextPrimary
                 )
                 Text(
-                    text = "${s.realized} ${DecimalMath.formatUsdt(st.realizedBalance)} • uPnL ${DecimalMath.formatUsdt(st.unrealizedPnl, true)}",
+                    text = "USDT",
                     fontFamily = MonoFontFamily,
-                    fontSize = 10.sp,
-                    color = if (st.unrealizedPnl >= 0.0) BotColors.Profit else BotColors.Loss
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = BotColors.TextMuted,
+                    modifier = Modifier.padding(bottom = 5.dp)
                 )
             }
-            Column(modifier = Modifier.weight(0.95f), horizontalAlignment = Alignment.End) {
-                Text(s.dayPnl, style = MaterialTheme.typography.bodySmall, color = BotColors.TextSecondary)
-                Text(
-                    text = DecimalMath.formatPct(dayDeltaPct, true),
-                    fontFamily = MonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    color = if (dayDeltaPct >= 0.0) BotColors.Profit else BotColors.Loss
-                )
-                Text(
-                    text = "(${DecimalMath.formatUsdt(dayDeltaUsdt, true)})",
-                    fontFamily = MonoFontFamily,
-                    fontSize = 10.sp,
-                    color = if (dayDeltaUsdt >= 0.0) BotColors.Profit else BotColors.Loss
+            if (sparkValues.size >= 2) {
+                MiniSparkline(
+                    values = sparkValues,
+                    positive = dayDeltaUsdt >= 0.0,
+                    modifier = Modifier
+                        .width(86.dp)
+                        .height(34.dp)
                 )
             }
         }
+
+        Spacer(Modifier.height(12.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(BotColors.Border.copy(alpha = 0.65f))
+        )
         Spacer(Modifier.height(10.dp))
+
+        // 3 clear KPI columns
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            MetricMiniColumn(
+                label = s.realized,
+                value = "${DecimalMath.formatUsdt(st.realizedBalance)} $",
+                valueColor = BotColors.TextPrimary
+            )
+            MetricMiniColumn(
+                label = "uPnL",
+                value = "${DecimalMath.formatUsdt(st.unrealizedPnl, true)} $",
+                valueColor = if (st.unrealizedPnl >= 0.0) BotColors.Profit else BotColors.Loss,
+                center = true
+            )
+            val pfTxt = if (st.totalClosedTrades == 0) "—" else String.format(Locale.US, "%.0f%% / %.2f", st.winRatePct, st.profitFactor)
+            MetricMiniColumn(
+                label = "Win% / PF",
+                value = pfTxt,
+                valueColor = if (st.profitFactor >= 1.2 && st.totalClosedTrades > 0) BotColors.Profit else BotColors.TextSecondary,
+                alignEnd = true
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1.55f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Column(modifier = Modifier.weight(1.55f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val dayLossUsed = (-dayDeltaPct).coerceAtLeast(0.0).let { if (abs(it) < 0.0001) 0.0 else it }
-                GuardMeter(
+                GuardMeterV2(
                     label = s.dayLoss,
                     valueText = "${DecimalMath.formatPct(dayLossUsed)} / ${DecimalMath.formatPct(maxDayLossPct)}",
-                    progress = (dayLossUsed / max(0.01, maxDayLossPct)).toFloat(),
-                    barColor = if (dayLossUsed > maxDayLossPct * 0.7) BotColors.Loss else BotColors.Profit
+                    progress = (dayLossUsed / max(0.01, maxDayLossPct)).toFloat()
                 )
-                GuardMeter(
+                GuardMeterV2(
                     label = s.drawdown,
                     valueText = "${DecimalMath.formatPct(ddPct)} / ${DecimalMath.formatPct(maxDdPct)}",
-                    progress = (ddPct / max(0.01, maxDdPct)).toFloat(),
-                    barColor = if (ddPct > maxDdPct * 0.6) BotColors.Warning else BotColors.Accent
+                    progress = (ddPct / max(0.01, maxDdPct)).toFloat()
                 )
-                GuardMeter(
+                GuardMeterV2(
                     label = s.trades,
                     valueText = "${st.tradesToday} / ${st.config.maxDailyTrades}",
-                    progress = st.tradesToday.toFloat() / max(1, st.config.maxDailyTrades),
-                    barColor = BotColors.Purple
+                    progress = st.tradesToday.toFloat() / max(1, st.config.maxDailyTrades)
                 )
             }
             Column(
@@ -187,6 +266,71 @@ internal fun DashboardHeroEquityCard(
 }
 
 @Composable
+private fun MetricMiniColumn(
+    label: String,
+    value: String,
+    valueColor: Color,
+    center: Boolean = false,
+    alignEnd: Boolean = false
+) {
+    val align = when {
+        alignEnd -> Alignment.End
+        center -> Alignment.CenterHorizontally
+        else -> Alignment.Start
+    }
+    Column(horizontalAlignment = align) {
+        Text(text = label, fontSize = 11.sp, color = BotColors.TextMuted)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = value,
+            fontFamily = MonoFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp,
+            color = valueColor
+        )
+    }
+}
+
+/**
+ * Market Regime & Bot Mind Strip visualizing real-time regime, top conviction score,
+ * and AI Copilot status directly below the Hero Equity Card.
+ */
+@Composable
+internal fun DashboardRegimeMindStrip(
+    st: DashboardUiState,
+    s: BotStrings
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        st.activeRegime?.let { reg ->
+            RegimeChip(regime = reg, compact = false)
+        } ?: StatusPill(
+            label = if (s.isVi) "REGIME: CHỜ DỮ LIỆU" else "REGIME: WAITING",
+            color = BotColors.TextSecondary
+        )
+        val conv = st.topConvictionScore
+        StatusPill(
+            label = if (conv != null) "Conviction $conv/100" else "Conviction —",
+            color = when {
+                conv != null && conv >= 70 -> BotColors.Profit
+                conv != null && conv >= 50 -> BotColors.Warning
+                else -> BotColors.TextSecondary
+            }
+        )
+        val watchCount = st.activeSlots.size
+        AiBoostPill(
+            label = if (watchCount > 0) "${st.aiEffectiveModeLabel} • ${if (s.isVi) "Theo dõi $watchCount lệnh" else "Watch $watchCount"}"
+            else "${st.aiEffectiveModeLabel} • 0ms Cache"
+        )
+    }
+}
+
+@Composable
 internal fun DashboardRiskExposureCard(
     st: DashboardUiState,
     s: BotStrings,
@@ -194,22 +338,20 @@ internal fun DashboardRiskExposureCard(
     maxMarginPct: Double?
 ) {
     val profile = st.config.activeProfile
-    QuantCard {
+    ElevatedQuantCard(cornerRadius = 16.dp, contentPadding = 14.dp) {
         Text(s.portfolioRisk, style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            GuardMeter(
+            GuardMeterV2(
                 label = s.openRisk,
                 valueText = "${DecimalMath.formatPct(st.openRiskPctUsed)} / ${maxOpenRiskPct?.let { DecimalMath.formatPct(it) } ?: "UNSET"}",
                 progress = if (maxOpenRiskPct != null && maxOpenRiskPct > 0.0) (st.openRiskPctUsed / maxOpenRiskPct).toFloat() else 1f,
-                barColor = if (maxOpenRiskPct == null) BotColors.Loss else BotColors.Profit,
                 modifier = Modifier.weight(1f)
             )
-            GuardMeter(
+            GuardMeterV2(
                 label = s.margin,
                 valueText = "${DecimalMath.formatPct(st.marginPctUsed)} / ${maxMarginPct?.let { DecimalMath.formatPct(it) } ?: "UNSET"}",
                 progress = if (maxMarginPct != null && maxMarginPct > 0.0) (st.marginPctUsed / maxMarginPct).toFloat() else 1f,
-                barColor = if (maxMarginPct == null) BotColors.Loss else BotColors.Accent,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -311,7 +453,7 @@ internal fun DashboardPositionsPeekCard(
     onOpenPositions: () -> Unit
 ) {
     val totalCount = st.activeSlots.size + st.unmanagedExchangePositions.size
-    QuantCard {
+    ElevatedQuantCard(cornerRadius = 16.dp, contentPadding = 14.dp) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("${s.activePositions} ($totalCount)", style = MaterialTheme.typography.titleMedium)
             Text(
@@ -336,17 +478,18 @@ internal fun DashboardPositionsPeekCard(
                         Text(slot.symbol, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(slot.side.id, fontSize = 9.sp, fontFamily = MonoFontFamily, color = if (slot.side == PositionSide.LONG) BotColors.Profit else BotColors.Loss)
-                            Text(slot.strategy.displayLabel, fontSize = 9.sp, color = BotColors.TextSecondary)
+                            Text(slot.strategy.shortCode, fontSize = 9.sp, color = BotColors.TextSecondary)
                             if (slot.plan.breakevenMoved) Text("BE", fontSize = 9.sp, color = BotColors.Warning)
                         }
                     }
                     if (slot.stopPrice != null && slot.targetPrice != null) {
-                        PositionRangeBar(
+                        PositionRangeBarV2(
                             side = slot.side,
                             stop = slot.stopPrice!!.toDouble(),
                             entry = slot.entryPrice.toDouble(),
                             mark = slot.markPrice.toDouble(),
                             target = slot.targetPrice!!.toDouble(),
+                            isBreakeven = slot.plan.breakevenMoved,
                             modifier = Modifier.weight(1f)
                         )
                     } else {

@@ -25,6 +25,8 @@ sealed interface PositionsUiEvent {
     data class RequestClose(val key: String) : PositionsUiEvent
     data object DismissClose : PositionsUiEvent
     data object ConfirmClose : PositionsUiEvent
+    data class RequestMoveBe(val key: String) : PositionsUiEvent
+    data class RequestTakePartial50(val key: String) : PositionsUiEvent
     data class RequestAdoptExternal(val pos: ExchangePositionSnapshot) : PositionsUiEvent
     data class RequestCloseExternal(val pos: ExchangePositionSnapshot) : PositionsUiEvent
     data object DismissCloseExternal : PositionsUiEvent

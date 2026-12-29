@@ -25,10 +25,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexo.binance.core.data.runtime.BotRuntimeManager
+import com.nexo.binance.core.designsystem.components.ElevatedQuantCard
 import com.nexo.binance.core.designsystem.theme.BotColors
+import com.nexo.binance.core.designsystem.theme.BotDesignTokens
 import com.nexo.binance.core.designsystem.theme.MonoFontFamily
 import com.nexo.binance.core.model.*
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.shape.CircleShape
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -43,6 +48,10 @@ fun AiControlCenterSheet(
     val scorecard by runtime.control.scorecard.snapshot.collectAsState()
     val rules by runtime.control.customRules.collectAsState()
     val memories by runtime.aiMemoriesFlow.collectAsState(initial = emptyList())
+    val allLogs by runtime.logsFlow.collectAsState(initial = emptyList())
+    val aiTimeline = remember(allLogs) {
+        allLogs.filter { it.tag.startsWith("AI") }.take(60)
+    }
     val snap by runtime.snapshot.collectAsState()
 
     var section by remember { mutableIntStateOf(0) }
@@ -75,7 +84,7 @@ fun AiControlCenterSheet(
                 }
             }
 
-            val tabs = listOf("Vòng & LLM", "Scorecard", "Luật & Skill", "Bộ nhớ", "Quant Tools")
+            val tabs = listOf("Vòng & LLM", "Timeline", "Scorecard", "Luật & Skill", "Bộ nhớ", "Quant Tools")
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 tabs.forEachIndexed { idx, label ->
                     FilterChip(
@@ -148,7 +157,41 @@ fun AiControlCenterSheet(
                         }
                     }
 
-                    1 -> item {
+                    1 -> {
+                        item {
+                            ElevatedQuantCard(
+                                borderColor = BotDesignTokens.AiPrimary.copy(alpha = 0.45f),
+                                glowColor = BotDesignTokens.AiPrimary.copy(alpha = 0.35f)
+                            ) {
+                                Text("Nhật ký quyết định AI (Decision Timeline)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = BotColors.TextPrimary)
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    "Hiển thị ${aiTimeline.size} sự kiện AI gần nhất: Pre-Entry, Watcher, Auto-Tuner, News & Coach.",
+                                    fontSize = 11.sp,
+                                    color = BotColors.TextSecondary
+                                )
+                            }
+                        }
+                        if (aiTimeline.isEmpty()) {
+                            item {
+                                Text(
+                                    "Chưa có quyết định AI nào được ghi nhận.",
+                                    fontSize = 12.sp,
+                                    color = BotColors.TextMuted,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        } else {
+                            items(aiTimeline.size, key = { idx -> "${aiTimeline[idx].id}_$idx" }) { idx ->
+                                AiTimelineRow(
+                                    event = aiTimeline[idx],
+                                    isLast = idx == aiTimeline.lastIndex
+                                )
+                            }
+                        }
+                    }
+
+                    2 -> item {
                         SectionCard("AI Scorecard: BOT AI vs PURE BOT", if (scorecard.overBlockingWarning) BotColors.Loss else BotColors.Profit) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.05f)).padding(10.dp)) {
@@ -169,7 +212,7 @@ fun AiControlCenterSheet(
                         }
                     }
 
-                    2 -> {
+                    3 -> {
                         item {
                             SectionCard("Thêm luật cá nhân cho AI", BotColors.Accent) {
                                 OutlinedTextField(
@@ -208,7 +251,7 @@ fun AiControlCenterSheet(
                         }
                     }
 
-                    3 -> {
+                    4 -> {
                         if (memories.isEmpty()) {
                             item { Text("Chưa có ký ức AI nào được lưu.", fontSize = 12.sp, color = BotColors.TextMuted, modifier = Modifier.padding(12.dp)) }
                         } else {
@@ -250,7 +293,7 @@ fun AiControlCenterSheet(
                         }
                     }
 
-                    4 -> item { AiQuantToolsSection(runtime) }
+                    5 -> item { AiQuantToolsSection(runtime) }
                 }
             }
         }
@@ -262,5 +305,88 @@ private fun LoopSwitchRow(label: String, checked: Boolean, onCheckedChange: (Boo
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, fontSize = 12.sp, color = BotColors.TextPrimary, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun AiTimelineRow(event: LogEvent, isLast: Boolean) {
+    val msgUp = event.message.uppercase(Locale.US)
+    val (badgeText, badgeColor) = when {
+        event.level == LogLevel.CRITICAL || "SKIP" in msgUp || "BLOCK" in msgUp || "REJECT" in msgUp || "CLOSE_EARLY" in msgUp || "TỪ CHỐI" in msgUp || "CHẶN" in msgUp ->
+            "TỪ CHỐI" to BotColors.Loss
+        "PARTIAL" in msgUp || "CHỐT 50%" in msgUp || "TAKE_PARTIAL" in msgUp ->
+            "CHỐT 50%" to BotColors.Warning
+        "EXTEND" in msgUp || "APPROVE" in msgUp || "DUYỆT" in msgUp || "BOOST" in msgUp ->
+            "DUYỆT" to BotColors.Profit
+        event.tag.contains("TUNE", ignoreCase = true) ->
+            "TUNE" to BotDesignTokens.AiPrimary
+        event.tag.contains("WATCH", ignoreCase = true) ->
+            "WATCH" to BotDesignTokens.AiSecondary
+        event.level == LogLevel.WARN ->
+            "LƯU Ý" to BotColors.Warning
+        else ->
+            event.tag.removePrefix("AI-").take(8) to BotDesignTokens.AiSecondary
+    }
+    val timeText = remember(event.timestampMs) {
+        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(event.timestampMs))
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(
+            modifier = Modifier.width(16.dp).fillMaxHeight(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(badgeColor)
+                    .border(1.5.dp, BotColors.Surface, CircleShape)
+            )
+            if (!isLast) {
+                Box(
+                    modifier = Modifier
+                        .width(1.5.dp)
+                        .weight(1f)
+                        .background(BotDesignTokens.AiPrimary.copy(alpha = 0.28f))
+                )
+            }
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(bottom = 8.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(BotColors.SurfaceElevated)
+                .border(1.dp, badgeColor.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(badgeColor.copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(badgeText, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = badgeColor, fontFamily = MonoFontFamily)
+                    }
+                    Text(event.tag, fontSize = 10.sp, color = BotColors.TextSecondary, fontFamily = MonoFontFamily)
+                }
+                Text(timeText, fontSize = 10.sp, color = BotColors.TextMuted, fontFamily = MonoFontFamily)
+            }
+            Text(event.message, fontSize = 11.sp, color = BotColors.TextPrimary, lineHeight = 15.sp)
+        }
     }
 }
