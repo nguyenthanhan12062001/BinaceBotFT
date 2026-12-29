@@ -23,6 +23,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +41,7 @@ import com.nexo.binance.core.designsystem.components.StatusPill
 import com.nexo.binance.core.designsystem.i18n.LocalBotStrings
 import com.nexo.binance.core.designsystem.theme.BotColors
 import com.nexo.binance.core.designsystem.theme.MonoFontFamily
+import com.nexo.binance.core.model.BacktestExitMode
 import com.nexo.binance.core.model.BacktestMode
 import com.nexo.binance.core.model.BacktestPeriodStats
 import com.nexo.binance.core.model.StrategyId
@@ -95,12 +97,15 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
             }
         }
 
+        // Diverse Symbols + Preset Profiles + Advanced Overrides
+        BacktestDiverseControlsSection(s = s, st = st, onEvent = viewModel::onEvent)
+
         QuantCard {
             Text(s.timeframeProfile, style = MaterialTheme.typography.bodySmall, color = BotColors.TextSecondary)
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("5m" to "5m", "15m" to "15m", "30m" to "30m", "1h" to "1h", "4h" to "4h").forEach { (iv, lbl) ->
-                    SegPill(lbl, st.interval == iv, Modifier.weight(1f)) {
+                listOf("1m", "5m", "15m", "30m", "1h", "4h").forEach { iv ->
+                    SegPill(iv, st.interval == iv, Modifier.weight(1f)) {
                         viewModel.onEvent(BacktestUiEvent.SelectInterval(iv))
                     }
                 }
@@ -109,12 +114,12 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
             Text(if (s.isVi) "Chế độ thoát lệnh (ablation)" else "Exit Mode (ablation)", style = MaterialTheme.typography.bodySmall, color = BotColors.TextSecondary)
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                com.nexo.binance.core.model.BacktestExitMode.entries.forEach { mode ->
+                BacktestExitMode.entries.forEach { mode ->
                     val shortLbl = when (mode) {
-                        com.nexo.binance.core.model.BacktestExitMode.DEFAULT -> "Default"
-                        com.nexo.binance.core.model.BacktestExitMode.FIXED_TP -> "Fixed TP"
-                        com.nexo.binance.core.model.BacktestExitMode.TRAILING_ONLY -> "Trail"
-                        com.nexo.binance.core.model.BacktestExitMode.NO_PARTIAL -> "No Part"
+                        BacktestExitMode.DEFAULT -> "Default"
+                        BacktestExitMode.FIXED_TP -> "Fixed TP"
+                        BacktestExitMode.TRAILING_ONLY -> "Trail"
+                        BacktestExitMode.NO_PARTIAL -> "No Part"
                     }
                     SegPill(shortLbl, st.exitMode == mode, Modifier.weight(1f)) {
                         viewModel.onEvent(BacktestUiEvent.SelectExitMode(mode))
@@ -124,8 +129,9 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
             Spacer(Modifier.height(10.dp))
             Text(s.strategies, style = MaterialTheme.typography.bodySmall, color = BotColors.TextSecondary)
             Spacer(Modifier.height(6.dp))
+            val testableStrategies = StrategyId.entries.filter { it != StrategyId.EXTERNAL }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                StrategyId.entries.chunked(3).forEach { rowStrats ->
+                testableStrategies.chunked(3).forEach { rowStrats ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         rowStrats.forEach { id ->
                             SegPill(id.displayLabel, id in st.selectedStrategies, Modifier.weight(1f)) {
@@ -154,7 +160,7 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                 Spacer(Modifier.height(6.dp))
                 LinearProgressIndicator(progress = { st.progress }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)), color = BotColors.Accent, trackColor = BotColors.Border)
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = { viewModel.onEvent(BacktestUiEvent.Cancel) }, modifier = Modifier.fillMaxWidth(), border = BorderStroke(1.dp, BotColors.Loss)) {
+                OutlinedButton(onClick = { viewModel.onEvent(BacktestUiEvent.Cancel) }, modifier = Modifier.fillMaxWidth().height(48.dp), border = BorderStroke(1.dp, BotColors.Loss)) {
                     Text(s.cancel, color = BotColors.Loss)
                 }
             } else {
@@ -180,6 +186,9 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                 Text(it, color = BotColors.Loss, fontSize = 11.sp)
             }
         }
+
+        // Batch Multi-Scenario Benchmark Card & Leaderboard
+        BacktestBatchBenchmarkCard(s = s, st = st, onEvent = viewModel::onEvent)
 
         if (st.slippageSampleCount > 0 || st.makerFillRatePct != null) {
             QuantCard(containerColor = BotColors.SurfaceTerminal) {
@@ -357,7 +366,7 @@ fun BacktestScreen(viewModel: BacktestViewModel) {
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(92.dp))
     }
 }
 
@@ -385,6 +394,7 @@ private fun StatLine(label: String, value: String, valueColor: Color = BotColors
 private fun SegPill(label: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) BotColors.AccentSoft else BotColors.Surface)
             .border(1.dp, if (active) BotColors.Accent else BotColors.Border, RoundedCornerShape(10.dp))

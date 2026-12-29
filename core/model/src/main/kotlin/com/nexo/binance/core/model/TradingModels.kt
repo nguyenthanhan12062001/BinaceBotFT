@@ -635,6 +635,26 @@ data class BacktestGridCandidate(
     val score: Double
 )
 
+enum class BacktestBenchmarkType(val id: String, val labelVi: String, val labelEn: String) {
+    PRESETS("presets", "7 Hồ sơ Preset", "7 Presets"),
+    TIMEFRAMES("timeframes", "Đa khung giờ", "Timeframes"),
+    STRATEGIES("strategies", "7 Chiến lược", "7 Strategies"),
+    MODES("modes", "Thoát & Bộ lọc", "Exits & Filters")
+}
+
+data class BacktestBenchmarkEntry(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val preset: BotScenarioPreset? = null,
+    val btConfig: BacktestConfig,
+    val outOfSample: BacktestPeriodStats,
+    val sharpeRatio: Double,
+    val stressPositive: Boolean,
+    val score: Double,
+    val result: BacktestResult
+)
+
 data class StrategyMetrics(
     val trades: Int,
     val winRatePct: Double,

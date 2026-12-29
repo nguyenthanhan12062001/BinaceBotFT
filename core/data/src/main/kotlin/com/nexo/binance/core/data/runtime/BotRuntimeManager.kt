@@ -665,6 +665,12 @@ class BotRuntimeManager(
         runUnifiedBacktestWithFunding(localStore, buildClient(prefs.getConfig()), btConfig, onProgress)
     suspend fun runBacktestGridSearch(btConfig: BacktestConfig, onProgress: (Float, String) -> Unit): List<BacktestGridCandidate> =
         runGridSearchWithCache(localStore, btConfig, onProgress)
+    suspend fun runBacktestBenchmark(
+        type: com.nexo.binance.core.model.BacktestBenchmarkType,
+        btConfig: BacktestConfig,
+        onProgress: (Float, String) -> Unit
+    ): List<com.nexo.binance.core.model.BacktestBenchmarkEntry> =
+        runBatchBenchmarkWithFunding(localStore, buildClient(prefs.getConfig()), type, btConfig, onProgress)
     suspend fun applyCalibratedSlippage(rate: java.math.BigDecimal) {
         val cur = prefs.getConfig()
         prefs.saveConfig(cur.copy(slippageRate = rate))
@@ -688,9 +694,17 @@ class BotRuntimeManager(
     }
     suspend fun applyBacktestPreset(
         symbols: List<String>, interval: String, strategies: Set<StrategyId>, useMakerFee: Boolean,
-        strictFilters: Boolean? = null, trendPullback: Boolean? = null, slAtrOverride: Double? = null, rrOverride: Double? = null
+        strictFilters: Boolean? = null, trendPullback: Boolean? = null, slAtrOverride: Double? = null, rrOverride: Double? = null,
+        leverage: Int? = null, riskPerTrade: java.math.BigDecimal? = null, regimeRoutingEnabled: Boolean? = null
     ) {
-        prefs.saveConfig(mergeBacktestPreset(prefs.getConfig(), symbols, interval, strategies, useMakerFee, strictFilters, trendPullback, slAtrOverride, rrOverride))
+        prefs.saveConfig(
+            mergeBacktestPreset(
+                prefs.getConfig(), symbols, interval, strategies, useMakerFee,
+                strictFilters, trendPullback, slAtrOverride, rrOverride,
+                leverage, riskPerTrade, regimeRoutingEnabled
+            )
+        )
+        networkWakeChannel.trySend(Unit)
         logEvent(LogLevel.INFO, "BT", "Applied config [$interval | ${if (useMakerFee) "MAKER" else "TAKER"}]")
     }
     suspend fun auditTradesWithAi(trades: List<ClosedTradeRecord>): Result<AiPostTradeAudit> =

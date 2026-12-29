@@ -226,7 +226,10 @@ internal fun mergeBacktestPreset(
     strictFilters: Boolean?,
     trendPullback: Boolean?,
     slAtrOverride: Double?,
-    rrOverride: Double?
+    rrOverride: Double?,
+    leverage: Int? = null,
+    riskPerTrade: java.math.BigDecimal? = null,
+    regimeRoutingEnabled: Boolean? = null
 ): BotConfig = cur.copy(
     symbols = symbols.ifEmpty { cur.symbols },
     signalInterval = interval,
@@ -234,8 +237,11 @@ internal fun mergeBacktestPreset(
     entryOrderType = if (useMakerFee) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET,
     strictEntryFiltersEnabled = strictFilters ?: cur.strictEntryFiltersEnabled,
     trendPullbackEnabled = trendPullback ?: cur.trendPullbackEnabled,
-    slAtrOverride = slAtrOverride ?: cur.slAtrOverride,
-    rrOverride = rrOverride ?: cur.rrOverride
+    slAtrOverride = slAtrOverride,
+    rrOverride = rrOverride,
+    leverage = leverage ?: cur.leverage,
+    riskPerTrade = riskPerTrade ?: cur.riskPerTrade,
+    regimeRoutingEnabled = regimeRoutingEnabled ?: cur.regimeRoutingEnabled
 )
 
 internal fun mergePostTradeAuditConfig(cur: BotConfig, audit: AiPostTradeAudit): BotConfig = cur.copy(
@@ -635,6 +641,28 @@ internal suspend fun runGridSearchWithCache(
     onProgress: (Float, String) -> Unit
 ): List<com.nexo.binance.core.model.BacktestGridCandidate> =
     com.nexo.binance.core.engine.BacktestEngine.runGridSearch(btConfig, loadCandlesForBacktest(localStore, btConfig, onProgress), onProgress)
+
+internal suspend fun runBatchBenchmarkWithFunding(
+    localStore: LocalBotStore,
+    client: BinanceFuturesClient,
+    type: com.nexo.binance.core.model.BacktestBenchmarkType,
+    btConfig: BacktestConfig,
+    onProgress: (Float, String) -> Unit
+): List<com.nexo.binance.core.model.BacktestBenchmarkEntry> {
+    val candles = loadCandlesForBacktest(localStore, btConfig) { p, msg -> onProgress(p * 0.25f, msg) }
+    val endMs = System.currentTimeMillis()
+    val startMs = endMs - btConfig.days * 86_400_000L
+    val tel = com.nexo.binance.core.data.network.BinanceTelemetryClient(client)
+    val fundingMap = btConfig.symbols.associateWith { sym -> tel.fetchFundingHistory(sym, startMs, endMs) }
+    return com.nexo.binance.core.engine.BacktestEngine.runBatchBenchmark(
+        type = type,
+        baseConfig = btConfig,
+        candlesBySymbol = candles,
+        fundingRatesBySymbol = fundingMap,
+        presetMerger = ::mergeScenarioPreset,
+        onProgress = { p, msg -> onProgress(0.25f + p * 0.75f, msg) }
+    )
+}
 
 internal fun buildPersonaRulesInstruction(
     persona: com.nexo.binance.core.model.AiPersona,

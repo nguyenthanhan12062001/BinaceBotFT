@@ -332,6 +332,40 @@ fun DashboardScreen(
             DashboardRegimeMindStrip(st, s)
         }
 
+        item { DashboardPositionsPeekCard(st, s, onOpenPositions) }
+
+        item { DashboardRiskExposureCard(st, s, maxOpenRiskPct, maxMarginPct) }
+        item { DashboardControlBar(st, s, viewModel::onEvent) }
+
+        item {
+            QuantCard {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(s.marketMatrix, style = MaterialTheme.typography.titleMedium)
+                    Icon(Icons.Filled.Bolt, null, tint = BotColors.Accent, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.height(8.dp))
+                if (st.marketSnapshots.isEmpty()) {
+                    Text(s.noDataYet, style = MaterialTheme.typography.bodySmall, color = BotColors.TextSecondary)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        st.marketSnapshots.chunked(2).forEach { rowSnaps ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                rowSnaps.forEach { snap ->
+                                    SymbolMatrixCardV2(
+                                        snap = snap,
+                                        modifier = Modifier.weight(1f),
+                                        onOpenChart = { onOpenChart(snap.symbol) },
+                                        onInspect = { inspectedSnap = snap }
+                                    )
+                                }
+                                if (rowSnaps.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             QuantCard {
                 Row(
@@ -371,40 +405,6 @@ fun DashboardScreen(
                 }
             }
         }
-
-        item { DashboardRiskExposureCard(st, s, maxOpenRiskPct, maxMarginPct) }
-        item { DashboardControlBar(st, s, viewModel::onEvent) }
-
-        item {
-            QuantCard {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(s.marketMatrix, style = MaterialTheme.typography.titleMedium)
-                    Icon(Icons.Filled.Bolt, null, tint = BotColors.Accent, modifier = Modifier.size(18.dp))
-                }
-                Spacer(Modifier.height(8.dp))
-                if (st.marketSnapshots.isEmpty()) {
-                    Text(s.noDataYet, style = MaterialTheme.typography.bodySmall, color = BotColors.TextSecondary)
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        st.marketSnapshots.chunked(2).forEach { rowSnaps ->
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                rowSnaps.forEach { snap ->
-                                    SymbolMatrixCardV2(
-                                        snap = snap,
-                                        modifier = Modifier.weight(1f),
-                                        onOpenChart = { onOpenChart(snap.symbol) },
-                                        onInspect = { inspectedSnap = snap }
-                                    )
-                                }
-                                if (rowSnaps.size == 1) Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item { DashboardPositionsPeekCard(st, s, onOpenPositions) }
         item { DashboardStrategyBreakdownCard(st, s) }
 
         item {

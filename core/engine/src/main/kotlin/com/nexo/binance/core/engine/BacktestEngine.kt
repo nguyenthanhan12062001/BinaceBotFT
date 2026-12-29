@@ -1,12 +1,16 @@
 package com.nexo.binance.core.engine
 
 import com.nexo.binance.core.common.Indicators
+import com.nexo.binance.core.model.BacktestBenchmarkEntry
+import com.nexo.binance.core.model.BacktestBenchmarkType
 import com.nexo.binance.core.model.BacktestConfig
 import com.nexo.binance.core.model.BacktestExitMode
 import com.nexo.binance.core.model.BacktestGridCandidate
 import com.nexo.binance.core.model.BacktestMode
 import com.nexo.binance.core.model.BacktestPeriodStats
 import com.nexo.binance.core.model.BacktestResult
+import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotScenarioPreset
 import com.nexo.binance.core.model.Candle
 import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.EquityPoint
@@ -169,6 +173,184 @@ object BacktestEngine {
         val pullback: Boolean,
         val maker: Boolean
     )
+
+    private data class BenchmarkSpec(
+        val id: String,
+        val title: String,
+        val subtitle: String,
+        val preset: BotScenarioPreset?,
+        val btConfig: BacktestConfig
+    )
+
+    suspend fun runBatchBenchmark(
+        type: BacktestBenchmarkType,
+        baseConfig: BacktestConfig,
+        candlesBySymbol: Map<String, List<Candle>>,
+        fundingRatesBySymbol: Map<String, List<Pair<Long, Double>>> = emptyMap(),
+        presetMerger: (BotConfig, BotScenarioPreset) -> BotConfig,
+        onProgress: (Float, String) -> Unit
+    ): List<BacktestBenchmarkEntry> {
+        val specs = buildBenchmarkSpecs(type, baseConfig, presetMerger)
+        val entries = mutableListOf<BacktestBenchmarkEntry>()
+        specs.forEachIndexed { idx, spec ->
+            coroutineContext.ensureActive()
+            val baseProg = idx.toFloat() / specs.size.coerceAtLeast(1)
+            onProgress(baseProg.coerceIn(0f, 0.99f), "Benchmark ${idx + 1}/${specs.size}: ${spec.title}…")
+            val primaryBotCfg = spec.btConfig.botConfig.copy(
+                signalInterval = spec.btConfig.signalInterval,
+                entryOrderType = if (spec.btConfig.useMakerFee) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET
+            )
+            val runCfg = spec.btConfig.copy(botConfig = primaryBotCfg)
+            val res = runSingle(runCfg, candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol) { _, _ -> }
+            val stressCfg = primaryBotCfg.copy(
+                feeRate = primaryBotCfg.feeRate.multiply(java.math.BigDecimal("1.5")),
+                makerFeeRate = primaryBotCfg.makerFeeRate.multiply(java.math.BigDecimal("1.5")),
+                slippageRate = primaryBotCfg.slippageRate.multiply(java.math.BigDecimal("1.5"))
+            )
+            val stressRes = runSingle(runCfg.copy(botConfig = stressCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol) { _, _ -> }
+            val stressPos = (stressRes.lockedTestStats?.totalReturnPct ?: stressRes.outOfSample.totalReturnPct) > 0.0
+            val oos = res.lockedTestStats ?: res.outOfSample
+            val fullRes = res.copy(stressTestPositive = stressPos)
+            val tradeBonus = if (oos.trades >= 10) 0.5 else if (oos.trades >= 5) 0.0 else -50.0
+            val stressBonus = if (stressPos) 1.5 else -1.0
+            val score = if (oos.trades == 0) {
+                -999.0
+            } else {
+                oos.profitFactor * 2.0 + oos.totalReturnPct - oos.maxDrawdownPct * 0.6 +
+                    res.quantMetrics.sharpeRatio * 0.4 + tradeBonus + stressBonus
+            }
+            entries += BacktestBenchmarkEntry(
+                id = spec.id,
+                title = spec.title,
+                subtitle = spec.subtitle,
+                preset = spec.preset,
+                btConfig = runCfg,
+                outOfSample = oos,
+                sharpeRatio = res.quantMetrics.sharpeRatio,
+                stressPositive = stressPos,
+                score = score,
+                result = fullRes
+            )
+        }
+        onProgress(1f, "Benchmark complete (${specs.size} scenarios)")
+        return entries.sortedByDescending { it.score }
+    }
+
+    private fun buildBenchmarkSpecs(
+        type: BacktestBenchmarkType,
+        base: BacktestConfig,
+        presetMerger: (BotConfig, BotScenarioPreset) -> BotConfig
+    ): List<BenchmarkSpec> = when (type) {
+        BacktestBenchmarkType.PRESETS -> listOf(
+            BotScenarioPreset.CONSERVATIVE to "An toàn",
+            BotScenarioPreset.ACTIVE_OVERNIGHT to "Cân bằng",
+            BotScenarioPreset.GROWTH_RUNNER to "Gồng sóng",
+            BotScenarioPreset.HYPER_SCALP to "Siêu lướt sóng",
+            BotScenarioPreset.DANGER_HUNTER to "Săn biến động",
+            BotScenarioPreset.ANTI_CROWD to "Anti-Crowd",
+            BotScenarioPreset.SMART_MONEY to "Smart Money"
+        ).map { (preset, label) ->
+            val merged = presetMerger(base.botConfig, preset)
+            val isMaker = merged.entryOrderType == EntryOrderType.LIMIT_MAKER
+            val cfg = base.copy(
+                mode = BacktestMode.PORTFOLIO,
+                signalInterval = merged.signalInterval,
+                strategies = merged.activeStrategies,
+                useMakerFee = isMaker,
+                botConfig = merged
+            )
+            BenchmarkSpec(
+                id = "preset_${preset.id}",
+                title = label,
+                subtitle = "${merged.signalInterval} • ${merged.leverage}x • ${if (isMaker) "Maker" else "Taker"} • ${merged.activeStrategies.size} strat",
+                preset = preset,
+                btConfig = cfg
+            )
+        }
+        BacktestBenchmarkType.TIMEFRAMES -> listOf("1m", "5m", "15m", "30m", "1h").map { iv ->
+            val nextBot = base.botConfig.copy(signalInterval = iv)
+            val prof = nextBot.activeProfile
+            BenchmarkSpec(
+                id = "tf_$iv",
+                title = "Khung $iv",
+                subtitle = "Trend ${prof.trendInterval} • SL ${prof.slAtr}× • RR ${prof.rr} • ${if (base.useMakerFee) "Maker" else "Taker"}",
+                preset = null,
+                btConfig = base.copy(signalInterval = iv, botConfig = nextBot)
+            )
+        }
+        BacktestBenchmarkType.STRATEGIES -> {
+            val allReal = StrategyId.entries.filter { it != StrategyId.EXTERNAL }
+            val singles = allReal.map { sid ->
+                val cfg = base.copy(
+                    mode = BacktestMode.PORTFOLIO,
+                    strategies = setOf(sid),
+                    botConfig = base.botConfig.copy(
+                        activeStrategies = setOf(sid),
+                        regimeRoutingEnabled = false
+                    )
+                )
+                BenchmarkSpec(
+                    id = "strat_${sid.id}",
+                    title = sid.displayLabel,
+                    subtitle = "${base.signalInterval} • Đơn lẻ (${sid.shortCode}) • ${if (base.useMakerFee) "Maker" else "Taker"}",
+                    preset = null,
+                    btConfig = cfg
+                )
+            }
+            val portfolioSpec = BenchmarkSpec(
+                id = "strat_all",
+                title = "Hợp nhất (Regime)",
+                subtitle = "${base.signalInterval} • ${base.strategies.size} chiến lược • Regime ON",
+                preset = null,
+                btConfig = base.copy(botConfig = base.botConfig.copy(regimeRoutingEnabled = true))
+            )
+            singles + portfolioSpec
+        }
+        BacktestBenchmarkType.MODES -> listOf(
+            BenchmarkSpec(
+                id = "mode_def_maker",
+                title = "Default + Maker",
+                subtitle = "BE + Partial + Trail • Maker 0.02%",
+                preset = null,
+                btConfig = base.copy(useMakerFee = true, exitMode = BacktestExitMode.DEFAULT)
+            ),
+            BenchmarkSpec(
+                id = "mode_def_taker",
+                title = "Default + Taker",
+                subtitle = "BE + Partial + Trail • Taker 0.05%",
+                preset = null,
+                btConfig = base.copy(useMakerFee = false, exitMode = BacktestExitMode.DEFAULT)
+            ),
+            BenchmarkSpec(
+                id = "mode_fixed_tp",
+                title = "Fixed TP (Không dời BE)",
+                subtitle = "Giữ nguyên SL/TP gốc • Maker",
+                preset = null,
+                btConfig = base.copy(useMakerFee = true, exitMode = BacktestExitMode.FIXED_TP)
+            ),
+            BenchmarkSpec(
+                id = "mode_trail",
+                title = "Trailing Only",
+                subtitle = "Chốt theo ATR bám xu hướng • Maker",
+                preset = null,
+                btConfig = base.copy(useMakerFee = true, exitMode = BacktestExitMode.TRAILING_ONLY)
+            ),
+            BenchmarkSpec(
+                id = "mode_no_partial",
+                title = "No Partial (Gồng hết)",
+                subtitle = "BE + Trail, không cắt nửa • Maker",
+                preset = null,
+                btConfig = base.copy(useMakerFee = true, exitMode = BacktestExitMode.NO_PARTIAL)
+            ),
+            BenchmarkSpec(
+                id = "mode_no_regime",
+                title = "Tắt lọc Regime (Ablation)",
+                subtitle = "Bỏ RegimeRouter để đo hiệu quả lọc",
+                preset = null,
+                btConfig = base.copy(ablationSkipFilters = setOf("regime"))
+            )
+        )
+    }
 
     private suspend fun runSingle(
         config: BacktestConfig,
