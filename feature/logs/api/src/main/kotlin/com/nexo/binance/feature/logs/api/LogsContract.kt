@@ -9,6 +9,7 @@ object LogsRoute {
 
 data class LogsUiState(
     val levelFilter: LogLevel? = null,
+    val categoryFilter: String = "ALL",
     val query: String = "",
     val pauseScroll: Boolean = false,
     val events: List<LogEvent> = emptyList(),
@@ -17,6 +18,7 @@ data class LogsUiState(
 
 sealed interface LogsUiEvent {
     data class SelectLevel(val level: LogLevel?) : LogsUiEvent
+    data class SelectCategory(val category: String) : LogsUiEvent
     data class UpdateQuery(val query: String) : LogsUiEvent
     data object TogglePauseScroll : LogsUiEvent
     data object ClearLogs : LogsUiEvent

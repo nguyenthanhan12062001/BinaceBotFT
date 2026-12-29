@@ -1,0 +1,165 @@
+package com.nexo.binance.core.data.runtime
+
+import com.nexo.binance.core.data.local.BotPreferencesStore
+import com.nexo.binance.core.data.network.BinanceFuturesClient
+import com.nexo.binance.core.data.network.BinanceTelemetryClient
+import com.nexo.binance.core.engine.SizingUtils
+import com.nexo.binance.core.engine.SmartSymbolScanner
+import com.nexo.binance.core.model.AiEntryDecision
+import com.nexo.binance.core.model.AiNewsGateStatus
+import com.nexo.binance.core.model.AnalyzedCandle
+import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotIntelligenceMode
+import com.nexo.binance.core.model.ExchangeFilter
+import com.nexo.binance.core.model.LogLevel
+import com.nexo.binance.core.model.PositionSide
+import com.nexo.binance.core.model.SmartScanPick
+import com.nexo.binance.core.model.StrategyId
+import com.nexo.binance.core.model.SymbolMarketSnapshot
+import com.nexo.binance.core.model.TrendCandle
+import java.math.BigDecimal
+import java.util.Locale
+
+internal object RuntimeLoopHelper {
+    const val FGS_WARN_ELAPSED_MS: Long = 5L * 3_600_000L + 30L * 60_000L
+
+    fun shouldWarnFgsTimeout(alreadyWarned: Boolean, startedAtMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean =
+        !alreadyWarned && startedAtMs > 0L && nowMs - startedAtMs >= FGS_WARN_ELAPSED_MS
+
+    fun isAiAllowed(cfg: BotConfig, breakerTripped: Boolean): Boolean =
+        cfg.intelligenceMode == BotIntelligenceMode.AI_HYBRID &&
+            (!cfg.autoFallbackToPureOnLimit || !breakerTripped)
+
+    fun effectiveModeLabel(cfg: BotConfig, breakerTripped: Boolean): String = when {
+        cfg.intelligenceMode == BotIntelligenceMode.PURE_BOT && cfg.shadowAiEnabled -> "BOT THUẦN + Shadow"
+        cfg.intelligenceMode == BotIntelligenceMode.PURE_BOT -> "BOT THUẦN"
+        breakerTripped -> "BOT AI → TẠM VỀ THUẦN"
+        else -> "BOT AI"
+    }
+
+    fun formatBootMessage(cfg: BotConfig): String {
+        val marginPct = cfg.maxPortfolioMarginPct?.multiply(BigDecimal(100))?.stripTrailingZeros()?.toPlainString() ?: "-"
+        val riskPct = cfg.riskPerTrade.multiply(BigDecimal(100)).stripTrailingZeros().toPlainString()
+        val entryTag = if (cfg.entryOrderType.name == "LIMIT_MAKER") "MAKER-GTX" else "MARKET"
+        return "Khởi động BotFT [${cfg.mode.id.uppercase()} | ${cfg.signalInterval}→${cfg.activeProfile.trendInterval} | ${cfg.leverage}x | Margin≤${marginPct}% | Risk/lệnh=${riskPct}% | $entryTag | ${cfg.intelligenceMode.labelVi}]"
+    }
+
+    suspend fun routeEntryAdvisor(
+        sym: String,
+        side: PositionSide,
+        strat: StrategyId,
+        sigFrame: List<AnalyzedCandle>,
+        trFrame: List<TrendCandle>?,
+        liveCfg: BotConfig,
+        ai: AiRuntimeCoordinator,
+        marketFeed: MarketDataFeed,
+        newsGate: AiNewsGateStatus?
+    ): AiEntryDecision {
+        val (fund, sp) = marketFeed.telemetryFor(sym)
+        val flow = marketFeed.orderflowFor(sym)
+        return when {
+            isAiAllowed(liveCfg, ai.breakerStatus().tripped) ->
+                ai.evaluatePreEntry(sym, side, strat, sigFrame, trFrame, newsGate, fund, sp, flow)
+            liveCfg.shadowAiEnabled -> {
+                ai.evaluateShadowEntryAsync(sym, side, strat, sigFrame, trFrame, newsGate, fund, sp, flow)
+                AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "BOT THUẦN (Shadow AI)")
+            }
+            else -> AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "BOT THUẦN")
+        }
+    }
+
+    suspend fun processClosedCandles(
+        liveCfg: BotConfig,
+        analyzedMap: Map<String, List<AnalyzedCandle>>,
+        trendMap: Map<String, List<TrendCandle>>,
+        snaps: List<SymbolMarketSnapshot>,
+        marketFeed: MarketDataFeed,
+        paused: Boolean,
+        onLog: (LogLevel, String, String, Boolean) -> Unit,
+        onCandleClosed: suspend (String, List<AnalyzedCandle>, List<TrendCandle>) -> Unit
+    ) {
+        for (sym in liveCfg.symbols) {
+            val sigList = analyzedMap[sym].orEmpty()
+            val trList = trendMap[sym].orEmpty()
+            if (sigList.isNotEmpty()) {
+                val openTime = sigList.last().candle.openTimeMs
+                val prevOpen = marketFeed.lastCandleOpenTime(sym)
+                if (prevOpen != null && openTime != prevOpen) {
+                    snaps.firstOrNull { it.symbol == sym }?.let { snap ->
+                        onLog(LogLevel.INFO, "SCAN", formatCandleScanLog(snap, liveCfg, paused), false)
+                    }
+                    onCandleClosed(sym, sigList, trList)
+                }
+                marketFeed.setLastCandleOpenTime(sym, openTime)
+            }
+        }
+    }
+
+    fun formatCandleScanLog(snap: SymbolMarketSnapshot, cfg: BotConfig, paused: Boolean): String {
+        val stateTag = if (paused) " [ĐÃ TẠM DỪNG]" else ""
+        val feeFloorPct = SizingUtils.minAtrForFee(cfg) * 100.0
+        val atrPct = (snap.atrPct ?: 0.0) * 100.0
+        val adxStr = snap.adx?.let { String.format(Locale.US, "%.0f", it) } ?: "-"
+        return "Nến ${cfg.signalInterval} đóng $stateTag | ${snap.symbol} | ${snap.atrRegimeLabel} | ATR ${
+            String.format(Locale.US, "%.2f%%", atrPct)
+        } (sàn phí ${String.format(Locale.US, "%.2f%%", feeFloorPct)}) | ADX $adxStr | ${formatScanSummary(snap)} | ${snap.skipHint}"
+    }
+
+    suspend fun handleSmartScannerPicks(
+        picks: List<SmartScanPick>,
+        liveCfg: BotConfig,
+        hasOpenSlots: Boolean,
+        restClient: BinanceFuturesClient,
+        prefs: BotPreferencesStore,
+        onFiltersUpdated: (Map<String, ExchangeFilter>) -> Unit,
+        onLog: (LogLevel, String, String, Boolean) -> Unit
+    ) {
+        if (picks.isEmpty() || hasOpenSlots) {
+            if (hasOpenSlots && picks.isNotEmpty()) {
+                onLog(LogLevel.INFO, "SCAN", "SmartScanner tạm giữ cặp hiện tại vì đang có vị thế mở", false)
+            }
+            return
+        }
+        val nextSyms = SmartSymbolScanner.selectWithHysteresis(
+            currentSymbols = liveCfg.symbols,
+            picks = picks,
+            targetSize = maxOf(3, liveCfg.symbols.size.coerceAtMost(4)),
+            minScoreAdvantage = 2.0,
+            pinnedSymbols = SmartSymbolScanner.PINNED_ANCHORS
+        )
+        if (nextSyms == null) {
+            onLog(
+                LogLevel.INFO,
+                "SCAN",
+                "SmartScanner giữ nguyên watchlist ${liveCfg.symbols.joinToString()} (chưa có cặp vượt ngưỡng +2.0 điểm)",
+                false
+            )
+            return
+        }
+        val telemetry = BinanceTelemetryClient(restClient)
+        val validSyms = nextSyms.filter { sym ->
+            val bracket = telemetry.fetchLeverageBrackets(sym)
+            if (bracket != null && bracket.maxLeverage < liveCfg.leverage) {
+                onLog(LogLevel.WARN, "SCAN", "Loại $sym: trần đòn bẩy ${bracket.maxLeverage}x < cấu hình ${liveCfg.leverage}x", false)
+                false
+            } else {
+                true
+            }
+        }
+        if (validSyms.isEmpty()) return
+
+        val fetched = runCatching { restClient.fetchExchangeFilters(validSyms) }.getOrNull()
+        if (fetched.isNullOrEmpty()) {
+            onLog(LogLevel.WARN, "SCAN", "SmartScanner không tải được filter cho ${validSyms.joinToString()} — giữ watchlist cũ", false)
+            return
+        }
+        onFiltersUpdated(fetched)
+        prefs.saveConfig(liveCfg.copy(symbols = validSyms))
+        onLog(
+            LogLevel.INFO,
+            "SCAN",
+            "SmartScanner cập nhật watchlist: ${liveCfg.symbols.joinToString()} → ${validSyms.joinToString()} | giữ cố định ${SmartSymbolScanner.PINNED_ANCHORS.intersect(validSyms.toSet()).joinToString()}",
+            false
+        )
+    }
+}

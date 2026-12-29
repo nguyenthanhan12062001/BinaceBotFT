@@ -15,6 +15,7 @@ import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.GeminiModelOption
 import com.nexo.binance.core.model.NewsHeadline
+import com.nexo.binance.core.model.OrderflowSnapshot
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.PositionSlot
 import com.nexo.binance.core.model.StrategyId
@@ -160,10 +161,13 @@ class GeminiRestClient(
         sourceCount: Int,
         snapshots: List<SymbolMarketSnapshot>,
         macroCount: Int = 0,
-        memoryContext: String = ""
+        memoryContext: String = "",
+        isAuto: Boolean = false
     ): Result<AiNewsGateStatus> = withContext(Dispatchers.IO) {
         val prompt = GeminiPromptCodec.buildNewsGatePrompt(headlines, sourceCount, macroCount, snapshots, memoryContext)
-        generateJson(prompt, maxTokens = 550).map { json ->
+        val track = if (isAuto) AiModelTrack.FAST else AiModelTrack.DEEP
+        val prio = if (isAuto) AiQuotaPriority.STANDARD_AUTO else AiQuotaPriority.CRITICAL_OR_MANUAL
+        generateJson(prompt, maxTokens = 550, track = track, priority = prio).map { json ->
             GeminiPromptCodec.parseNewsGate(json, headlines, sourceCount, macroCount)
         }
     }
@@ -217,10 +221,11 @@ class GeminiRestClient(
         newsStatus: AiNewsGateStatus?,
         fundingRate: Double?,
         spreadPct: Double?,
-        memoryContext: String = ""
+        memoryContext: String = "",
+        orderflow: OrderflowSnapshot? = null
     ): Result<AiEntryDecision> = withContext(Dispatchers.IO) {
         val prompt = AiAutopilotCodec.buildPreEntryPrompt(
-            symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, memoryContext
+            symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, memoryContext, orderflow
         )
         generateJsonWithModel(
             prompt = prompt,
@@ -258,7 +263,7 @@ class GeminiRestClient(
         generateJson(
             prompt = prompt,
             maxTokens = 400,
-            track = AiModelTrack.DEEP,
+            track = AiModelTrack.FAST,
             priority = AiQuotaPriority.STANDARD_AUTO
         ).map { AiAutopilotCodec.parseRegimeProposal(it, cfg) }
     }
@@ -296,7 +301,13 @@ class GeminiRestClient(
             return Result.failure(IllegalStateException("Chưa có Gemini API Key. Nhập key miễn phí trong Cài đặt → API & Bảo mật."))
         }
         if (!quota.tryAcquire(priority, dedupKey)) {
-            return Result.failure(IllegalStateException("AI Quota Guard: tạm hoãn để bảo vệ giới hạn Free-Tier (${quota.statusSummary()})."))
+            val br = quota.breakerStatus()
+            val msg = if (br.tripped) {
+                "AI tạm ngắt (${br.reason}) — tự động chạy BOT THUẦN"
+            } else {
+                "AI Quota Guard: tạm hoãn (${quota.statusSummary()})."
+            }
+            return Result.failure(IllegalStateException(msg))
         }
         val activeClient = if (fastProbe) {
             client.newBuilder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
@@ -309,12 +320,18 @@ class GeminiRestClient(
         var transientRetries = 0
         for (modelId in candidates) {
             val res = callGeminiModel(activeClient, modelId, key, prompt, maxTokens)
-            if (res.isSuccess) return Result.success(modelId to res.getOrThrow())
+            if (res.isSuccess) {
+                quota.recordSuccess()
+                return Result.success(modelId to res.getOrThrow())
+            }
             lastFailure = res.exceptionOrNull()
             if (isModelNotFoundError(lastFailure)) continue
             if (isTransientModelError(lastFailure) && transientRetries < 2) {
                 transientRetries++
                 continue
+            }
+            if (lastFailure?.message?.contains("429") != true && lastFailure?.message?.contains("401") != true && lastFailure?.message?.contains("403") != true) {
+                quota.recordNetworkFailure()
             }
             return Result.failure(friendlyFailure(lastFailure!!))
         }
@@ -400,9 +417,11 @@ class GeminiRestClient(
             http.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (resp.code == 429) {
-                    error("Gemini Free-Tier đạt giới hạn tốc độ (HTTP 429). Vui lòng đợi 30–60s rồi thử lại.")
+                    val waitMin = quota.recordHttp429() / 60_000L
+                    error("Gemini Free-Tier đạt giới hạn (HTTP 429) — Circuit Breaker tạm nghỉ ${waitMin}p, bot vẫn chạy thuần.")
                 }
                 if (resp.code == 401 || resp.code == 403) {
+                    quota.recordAuthFailure(resp.code)
                     error("Gemini API Key không hợp lệ hoặc bị từ chối (HTTP ${resp.code}).")
                 }
                 if (!resp.isSuccessful) {

@@ -11,13 +11,16 @@ import com.nexo.binance.core.model.AiNewsGateStatus
 import com.nexo.binance.core.model.AiPositionWatchAdvice
 import com.nexo.binance.core.model.AiPostTradeAudit
 import com.nexo.binance.core.model.AiRegimeProposal
+import com.nexo.binance.core.model.AiThoughtTone
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BacktestConfig
 import com.nexo.binance.core.model.BacktestMode
 import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotIntelligenceMode
 import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.LogLevel
+import com.nexo.binance.core.model.OrderflowSnapshot
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.PositionSlot
 import com.nexo.binance.core.model.SmartScanPick
@@ -37,7 +40,8 @@ internal class AiAutopilotCoordinator(
     private val gemini: GeminiRestClient,
     private val localStore: LocalBotStore,
     private val memory: AiMemoryManager,
-    private val onLog: (LogLevel, String, String) -> Unit
+    private val onLog: (LogLevel, String, String) -> Unit,
+    private val onThought: (Boolean, String, String, AiThoughtTone) -> Unit = { _, _, _, _ -> }
 ) {
     private val lastWatchMs = AtomicLong(0L)
     private val lastTunerMs = AtomicLong(0L)
@@ -57,6 +61,13 @@ internal class AiAutopilotCoordinator(
         }
     }
 
+    fun strategyWeightFor(symbol: String, strategy: StrategyId): Double =
+        memory.weightFor(symbol, strategy)
+
+    suspend fun refreshMemoryWeights() {
+        memory.refreshWeightsCache(recentTradesSnapshot())
+    }
+
     suspend fun evaluatePreEntry(
         symbol: String,
         side: PositionSide,
@@ -65,16 +76,36 @@ internal class AiAutopilotCoordinator(
         trendFrame: List<TrendCandle>?,
         newsStatus: AiNewsGateStatus?,
         fundingRate: Double?,
-        spreadPct: Double?
+        spreadPct: Double?,
+        orderflow: OrderflowSnapshot? = null
     ): AiEntryDecision {
         if (!gemini.isConfigured()) {
-            return AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "No Gemini key")
+            onLog(LogLevel.INFO, "AI-ENTRY", "Bỏ qua lọc AI cho $symbol ${side.id} (chưa có Gemini key) → cho phép")
+            return AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "Chưa có Gemini key")
         }
+        val br = gemini.quota.breakerStatus()
+        if (br.tripped) {
+            onLog(LogLevel.WARN, "AI-GUARD", "AI đang tạm ngắt (${br.reason}) → chạy BOT THUẦN cho $symbol ${side.id}")
+            return AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "Circuit Breaker → PURE_BOT")
+        }
+        val t0 = System.currentTimeMillis()
+        onThought(true, "AI-ENTRY", "Đang thẩm định $symbol ${side.id}…", AiThoughtTone.THINKING)
+        onLog(LogLevel.INFO, "AI-ENTRY", "Đang hỏi AI thẩm định $symbol ${side.id} [${strategy.shortCode}]…")
         val memCtx = memory.buildMemoryContext(symbol, strategy, recentTradesSnapshot())
         val res = withTimeoutOrNull(3_500L) {
-            gemini.evaluatePreEntry(symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, memCtx)
+            gemini.evaluatePreEntry(symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, memCtx, orderflow)
         }
-        val decision = res?.getOrNull() ?: AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "Fail-open")
+        val ms = System.currentTimeMillis() - t0
+        val decision = res?.getOrNull() ?: run {
+            onThought(false, "AI-ENTRY", "AI timeout (${ms}ms) → fail-open", AiThoughtTone.WARNING)
+            onLog(LogLevel.WARN, "AI-ENTRY", "AI timeout/lỗi sau ${ms}ms cho $symbol ${side.id} → fail-open (scale=1.0x)")
+            AiEntryDecision(allow = true, riskScale = 1.0, confidence = 50, reasonVi = "Fail-open (${ms}ms)")
+        }
+        val tone = if (decision.allow) AiThoughtTone.POSITIVE else AiThoughtTone.WARNING
+        onThought(false, "AI-ENTRY", "${if (decision.allow) "Duyệt" else "Chặn"} $symbol ${side.id} (${decision.confidence}%)", tone)
+        if (decision.invalidationThesisVi.isNotBlank()) {
+            onLog(LogLevel.INFO, "AI-ENTRY", "Thesis $symbol ${side.id}: vô hiệu nếu ${decision.invalidationThesisVi}")
+        }
         if (decision.allow && decision.riskScale > 1.05) {
             aiScaledEntries.add("$symbol:${side.id}:${strategy.name}")
         }
@@ -93,16 +124,27 @@ internal class AiAutopilotCoordinator(
         if (now - prev < WATCHER_INTERVAL_MS) return
         if (!lastWatchMs.compareAndSet(prev, now)) return
 
+        onThought(true, "AI-WATCH", "Đang rà soát ${slots.size} vị thế mở…", AiThoughtTone.THINKING)
+        onLog(LogLevel.INFO, "AI-WATCH", "Đang rà soát ${slots.size} vị thế đang mở…")
         val memCtx = memory.buildMemoryContext(recentTrades = recentTradesSnapshot())
         gemini.watchOpenPositions(slots, analyzedBySymbol, newsStatus, memCtx)
             .onSuccess { advices ->
-                for (adv in advices) {
-                    applyAdvice(adv)
+                onThought(false, "AI-WATCH", if (advices.isEmpty()) "Giữ nguyên vị thế" else "Đã rà soát ${advices.size} vị thế", AiThoughtTone.IDLE)
+                if (advices.isEmpty()) {
+                    onLog(LogLevel.INFO, "AI-WATCH", "AI giữ nguyên tất cả vị thế (không có hành động cần thiết)")
+                } else {
+                    for (adv in advices) {
+                        val applied = applyAdvice(adv)
+                        if (!applied) {
+                            onLog(LogLevel.INFO, "AI-WATCH", "Nhận xét ${adv.slotKey}: ${adv.action.name} (${adv.confidence}%) — ${adv.reasonVi}")
+                        }
+                    }
                 }
             }
             .onFailure { err ->
                 if (err is CancellationException) throw err
-                onLog(LogLevel.WARN, "AI", "Watcher skipped: ${err.message}")
+                onThought(false, "AI-WATCH", "Bỏ qua rà soát vị thế", AiThoughtTone.WARNING)
+                onLog(LogLevel.WARN, "AI-WATCH", "Bỏ qua rà soát vị thế: ${err.message}")
             }
     }
 
@@ -121,11 +163,14 @@ internal class AiAutopilotCoordinator(
         if (now - prev < TUNER_INTERVAL_MS) return
         if (!lastTunerMs.compareAndSet(prev, now)) return
 
+        onThought(true, "AI-TUNE", "Đang kiểm định chế độ thị trường…", AiThoughtTone.THINKING)
+        onLog(LogLevel.INFO, "AI-TUNE", "Bắt đầu kiểm định thích nghi chế độ thị trường…")
         val memCtx = memory.buildMemoryContext(recentTrades = recentTradesSnapshot())
         val proposalRes = gemini.proposeRegimeAdaptation(cfg, snapshots, newsStatus, recentSkipHints.toList(), memCtx)
         val rawProposal = proposalRes.getOrElse { err ->
             if (err is CancellationException) throw err
-            onLog(LogLevel.WARN, "AI", "Auto-Tuner skipped: ${err.message}")
+            onThought(false, "AI-TUNE", "Bỏ qua Auto-Tuner", AiThoughtTone.WARNING)
+            onLog(LogLevel.WARN, "AI-TUNE", "Bỏ qua Auto-Tuner: ${err.message}")
             return
         }
 
@@ -133,6 +178,7 @@ internal class AiAutopilotCoordinator(
             rawProposal.targetStrategies == cfg.activeStrategies &&
             rawProposal.useMakerFee == (cfg.entryOrderType == EntryOrderType.LIMIT_MAKER)
         if (unchanged) {
+            onLog(LogLevel.INFO, "AI-TUNE", "AI khuyến nghị GIỮ NGUYÊN cấu hình [${rawProposal.regimeLabel}]: ${rawProposal.reasonVi}")
             onProposedOnly(rawProposal.copy(applied = true, reasonVi = "${rawProposal.reasonVi} (Giữ nguyên cấu hình hiện tại)"))
             return
         }
@@ -179,8 +225,8 @@ internal class AiAutopilotCoordinator(
             )
             onLog(
                 LogLevel.INFO,
-                "AI",
-                "Verified Auto-Tuner APPLIED [${verified.regimeLabel}]: ${verified.targetInterval} | ${verified.targetStrategies.joinToString { it.shortCode }} | OOS PF=${String.format(Locale.US, "%.2f", oos.profitFactor)} (${oos.trades} trades)"
+                "AI-TUNE",
+                "ÁP DỤNG [${verified.regimeLabel}]: ${verified.targetInterval} | ${verified.targetStrategies.joinToString { it.shortCode }} | OOS PF=${String.format(Locale.US, "%.2f", oos.profitFactor)} (${oos.trades} lệnh)"
             )
             memory.recordRegimeOutcome(verified)
             onVerifiedApply(verified, candidateBotCfg)
@@ -192,8 +238,8 @@ internal class AiAutopilotCoordinator(
             )
             onLog(
                 LogLevel.INFO,
-                "AI",
-                "Auto-Tuner đề xuất ${rejected.targetInterval} chưa đạt ngưỡng OOS (PF=${oos?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "-"}, ${oos?.trades ?: 0} trades) — giữ cấu hình cũ"
+                "AI-TUNE",
+                "TỪ CHỐI đề xuất ${rejected.targetInterval} (OOS PF=${oos?.profitFactor?.let { String.format(Locale.US, "%.2f", it) } ?: "-"}, ${oos?.trades ?: 0} lệnh) — giữ cấu hình cũ"
             )
             memory.recordRegimeOutcome(rejected)
             onProposedOnly(rejected)
@@ -211,19 +257,31 @@ internal class AiAutopilotCoordinator(
         val latestId = trades.first().id
         if (latestId == lastAutoAuditTradeId) return
         lastAutoAuditTradeId = latestId
+        onThought(true, "AI-COACH", "Đang mổ xẻ chuỗi $consecutiveLosses lệnh thua…", AiThoughtTone.THINKING)
+        onLog(LogLevel.INFO, "AI-COACH", "Đang phân tích chuỗi thua ($consecutiveLosses lệnh liên tiếp)…")
         val memCtx = memory.buildMemoryContext(recentTrades = trades)
         gemini.auditClosedTrades(trades, cfg, manual = false, memoryContext = memCtx)
             .onSuccess { audit ->
                 memory.recordCoachAuditLesson(audit, trades)
-                onLog(LogLevel.WARN, "AI", "Post-Trade Coach (Loss streak $consecutiveLosses): ${audit.summaryVi}")
+                onThought(false, "AI-COACH", "Đã rút bài học từ chuỗi thua", AiThoughtTone.WARNING)
+                onLog(LogLevel.WARN, "AI-COACH", "Kết luận sau thua $consecutiveLosses lệnh: ${audit.summaryVi}${audit.learnedRuleVi?.let { " | Bài học: $it" } ?: ""}")
                 onAudit(audit)
+            }
+            .onFailure { err ->
+                if (err is CancellationException) throw err
+                onThought(false, "AI-COACH", "Phân tích chuỗi thua lỗi", AiThoughtTone.ERROR)
+                onLog(LogLevel.WARN, "AI-COACH", "Phân tích lỗi thất bại: ${err.message}")
             }
     }
 
     suspend fun auditTradesManual(trades: List<ClosedTradeRecord>, cfg: BotConfig): Result<AiPostTradeAudit> {
+        onLog(LogLevel.INFO, "AI-COACH", "Đang kiểm toán thủ công ${trades.size} lệnh đã đóng…")
         val memCtx = memory.buildMemoryContext(recentTrades = trades)
         return gemini.auditClosedTrades(trades, cfg, manual = true, memoryContext = memCtx)
-            .onSuccess { audit -> memory.recordCoachAuditLesson(audit, trades) }
+            .onSuccess { audit ->
+                memory.recordCoachAuditLesson(audit, trades)
+                onLog(LogLevel.INFO, "AI-COACH", "Hoàn tất kiểm toán: ${audit.summaryVi}")
+            }
     }
 
     suspend fun onTradeClosed(closed: ClosedTradeRecord) {
@@ -233,9 +291,16 @@ internal class AiAutopilotCoordinator(
         cachedRecentTrades = trades
         cachedTradesLoadedMs = System.currentTimeMillis()
         memory.learnFromClosedTrade(closed, trades, wasScaled)
-        if (closed.netPnl < 0) {
-            onLog(LogLevel.INFO, "AI", "Memory updated from ${closed.symbol} ${closed.strategy.shortCode} loss (${String.format(Locale.US, "%.2f", closed.netPnl)} USDT)")
-        }
+        val newW = memory.weightFor(closed.symbol, closed.strategy)
+        val isWin = closed.netPnl > 0
+        val tag = if (isWin) "AI-WIN" else "AI-MEM"
+        val outcomeLabel = if (isWin) "lãi" else "lỗ"
+        onThought(false, tag, "Đã học lệnh $outcomeLabel ${closed.symbol} (${String.format(Locale.US, "%+.2f", closed.netPnl)})", if (isWin) AiThoughtTone.POSITIVE else AiThoughtTone.WARNING)
+        onLog(
+            LogLevel.INFO,
+            tag,
+            "Học từ lệnh $outcomeLabel ${closed.symbol} ${closed.strategy.shortCode} (${String.format(Locale.US, "%+.2f", closed.netPnl)} USDT) • trọng số=${String.format(Locale.US, "%.2f", newW)}x"
+        )
     }
 
     private suspend fun recentTradesSnapshot(): List<ClosedTradeRecord> {
@@ -265,18 +330,32 @@ internal class AiAutopilotCoordinator(
         val seriesBySym = mutableMapOf<String, List<AnalyzedCandle>>()
         val telemetryBySym = mutableMapOf<String, Pair<Double?, Double?>>()
 
+        var zeroVolFiltered = 0
         for (sym in universe) {
             runCatching {
                 val raw = restClient.fetchKlines(sym, cfg.signalInterval, limit = 120, dropForming = true)
                 if (raw.size >= 40) {
-                    seriesBySym[sym] = Indicators.analyzeSignal(raw)
-                    val feedTel = marketFeed.telemetryFor(sym)
-                    val spread = feedTel.second ?: restClient.fetchBookSpread(sym)
-                    telemetryBySym[sym] = feedTel.first to spread
+                    val analyzed = Indicators.analyzeSignal(raw)
+                    val last = analyzed.lastOrNull()
+                    val volRatio = last?.volumeAvg?.takeIf { it > 0.0 }?.let { last.candle.volume / it } ?: 0.0
+                    if (last == null || last.candle.volume <= 0.0 || volRatio <= 0.10) {
+                        zeroVolFiltered++
+                    } else {
+                        seriesBySym[sym] = analyzed
+                        val feedTel = marketFeed.telemetryFor(sym)
+                        val spread = feedTel.second ?: restClient.fetchBookSpread(sym)
+                        telemetryBySym[sym] = feedTel.first to spread
+                    }
                 }
             }.onFailure { err -> if (err is CancellationException) throw err }
         }
-        return SmartSymbolScanner.rankWatchlist(seriesBySym, telemetryBySym, cfg, maxPicks = 3)
+        val ranked = SmartSymbolScanner.rankWatchlist(seriesBySym, telemetryBySym, cfg, maxPicks = 5)
+        onLog(
+            LogLevel.INFO,
+            "SCAN",
+            "SmartScanner hoàn tất ${universe.size} cặp (loại $zeroVolFiltered cặp volume≈0): ${ranked.take(3).joinToString { "${it.symbol}(${String.format(Locale.US, "%.1f", it.score)})" }.ifBlank { "không có cặp đạt chuẩn" }}"
+        )
+        return ranked
     }
 
     suspend fun runCycle(
@@ -296,14 +375,19 @@ internal class AiAutopilotCoordinator(
         loadRecentTrades: suspend () -> List<ClosedTradeRecord>,
         onAutoAudit: (AiPostTradeAudit) -> Unit
     ) {
+        // SmartScanner is pure quant — always runs independently of AI mode/quota.
+        if (cfg.smartScannerEnabled) {
+            scanSmartWatchlistIfDue(cfg, restClient, marketFeed, force = false)?.let { onSmartPicks(it) }
+        }
+        val aiActive = cfg.intelligenceMode == BotIntelligenceMode.AI_HYBRID &&
+            (!cfg.autoFallbackToPureOnLimit || !gemini.quota.isBreakerTripped())
+        if (!aiActive) return
+
         if (cfg.aiPositionWatcherEnabled && slots.isNotEmpty()) {
             watchPositionsIfDue(slots, analyzedMap, newsGate, applyWatchAdvice)
         }
         if (cfg.aiAutoTunerEnabled && slots.isEmpty()) {
             runVerifiedAutoTunerIfDue(cfg, restClient, localStore, newsGate, snaps, onVerifiedTunerApply, onTunerProposalOnly)
-        }
-        if (cfg.smartScannerEnabled) {
-            scanSmartWatchlistIfDue(cfg, restClient, marketFeed, force = false)?.let { onSmartPicks(it) }
         }
         if (cfg.aiPostTradeCoachEnabled && consecutiveLosses >= 2) {
             maybeAutoAuditOnLossStreak(consecutiveLosses, loadRecentTrades(), cfg, onAutoAudit)
@@ -311,8 +395,8 @@ internal class AiAutopilotCoordinator(
     }
 
     companion object {
-        private const val WATCHER_INTERVAL_MS = 5 * 60_000L
-        private const val TUNER_INTERVAL_MS = 45 * 60_000L
-        private const val SCANNER_INTERVAL_MS = 15 * 60_000L
+        private const val WATCHER_INTERVAL_MS = 10 * 60_000L
+        private const val TUNER_INTERVAL_MS = 60 * 60_000L
+        private const val SCANNER_INTERVAL_MS = 45 * 60_000L
     }
 }

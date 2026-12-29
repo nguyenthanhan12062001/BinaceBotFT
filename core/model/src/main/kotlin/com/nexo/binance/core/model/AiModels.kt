@@ -77,11 +77,38 @@ data class GeminiModelOption(
     val description: String = ""
 )
 
+enum class BotIntelligenceMode(val id: String, val labelVi: String) {
+    PURE_BOT("pure_bot", "BOT THUẦN"),
+    AI_HYBRID("ai_hybrid", "BOT AI");
+
+    companion object {
+        fun fromId(id: String): BotIntelligenceMode =
+            entries.firstOrNull { it.id.equals(id, true) } ?: AI_HYBRID
+    }
+}
+
+data class OrderflowSnapshot(
+    val symbol: String,
+    val oiChangePct: Double? = null,
+    val takerBuySellRatio: Double? = null,
+    val topTraderLongRatio: Double? = null,
+    val fundingAvg7d: Double? = null,
+    val liqLongUsd1m: Double = 0.0,
+    val liqShortUsd1m: Double = 0.0,
+    val liqLongUsd5m: Double = 0.0,
+    val liqShortUsd5m: Double = 0.0,
+    val bestBid: Double? = null,
+    val bestAsk: Double? = null,
+    val spreadPct: Double? = null,
+    val updatedAtMs: Long = 0L
+)
+
 data class AiEntryDecision(
     val allow: Boolean = true,
     val riskScale: Double = 1.0,
     val confidence: Int = 50,
-    val reasonVi: String = ""
+    val reasonVi: String = "",
+    val invalidationThesisVi: String = ""
 )
 
 enum class AiWatchAction {
@@ -128,6 +155,7 @@ data class AiPostTradeAudit(
     val suggestedMaker: Boolean? = null,
     val learnedRuleVi: String? = null,
     val learnedRuleScope: String? = null,
+    val learnedCategory: String? = null,
     val generatedAtMs: Long = 0L
 )
 
@@ -139,7 +167,11 @@ data class AiMemoryLesson(
     val lessonVi: String = "",
     val confidence: Int = 65,
     val hitCount: Int = 1,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val usedCount: Int = 0,
+    val winAfterApplied: Int = 0,
+    val status: String = "ACTIVE",
+    val metaJson: String = ""
 )
 
 data class SmartScanPick(
@@ -149,4 +181,33 @@ data class SmartScanPick(
     val adx: Double,
     val reason: String
 )
+
+enum class AiOverlayMode(val id: String, val labelVi: String) {
+    OFF("off", "Tắt"),
+    COLLAPSIBLE_BAR("bar", "Thanh thu gọn"),
+    FLOATING_PET("pet", "Bóng nổi AI Pet");
+
+    companion object {
+        fun fromId(id: String): AiOverlayMode =
+            entries.firstOrNull { it.id.equals(id, true) } ?: FLOATING_PET
+    }
+}
+
+enum class AiThoughtTone {
+    IDLE,
+    THINKING,
+    POSITIVE,
+    WARNING,
+    SHADOW,
+    ERROR
+}
+
+data class AiActiveThought(
+    val isThinking: Boolean = false,
+    val labelVi: String = "Sẵn sàng theo dõi AI",
+    val tag: String = "AI",
+    val tone: AiThoughtTone = AiThoughtTone.IDLE,
+    val updatedAtMs: Long = 0L
+)
+
 

@@ -46,11 +46,22 @@ class PortfolioRiskManager(
 
         if (maxOpenRiskPct == null) return false to "MAX_OPEN_RISK_PCT_not_configured"
         if (maxMarginPct == null) return false to "MAX_PORTFOLIO_MARGIN_PCT_not_configured"
-        if (sameSideCount >= maxSameSidePositions) return false to "correlated_same_side_limit"
-        if (currentRisk + proposedRisk > equity * maxOpenRiskPct) return false to "portfolio_open_risk_limit"
-        if (currentMargin + proposedMargin > equity * maxMarginPct) return false to "portfolio_margin_limit"
+        if (sameSideCount >= maxSameSidePositions) {
+            return false to "correlated_same_side_limit (sameSide=$sameSideCount >= max=$maxSameSidePositions)"
+        }
+        val maxRiskLimit = equity * maxOpenRiskPct
+        if (currentRisk + proposedRisk > maxRiskLimit) {
+            return false to "portfolio_open_risk_limit (cur=${fmt(currentRisk)} + prop=${fmt(proposedRisk)} > limit=${fmt(maxRiskLimit)} USDT | eq=${fmt(equity)} | max=${pct(maxOpenRiskPct)})"
+        }
+        val maxMarginLimit = equity * maxMarginPct
+        if (currentMargin + proposedMargin > maxMarginLimit) {
+            return false to "portfolio_margin_limit (cur=${fmt(currentMargin)} + prop=${fmt(proposedMargin)} > limit=${fmt(maxMarginLimit)} USDT | eq=${fmt(equity)} | max=${pct(maxMarginPct)})"
+        }
         return true to "OK"
     }
+
+    private fun fmt(v: BigDecimal): String = v.setScale(2, RoundingMode.HALF_UP).toPlainString()
+    private fun pct(v: BigDecimal): String = "${v.multiply(DecimalMath.HUNDRED).setScale(1, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()}%"
 }
 
 class AdaptiveCooldown(
@@ -70,10 +81,13 @@ object SizingUtils {
         if (config.entryOrderType == com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER) config.makerFeeRate
         else config.feeRate
 
+    fun effectiveExitFeeRate(config: BotConfig): BigDecimal =
+        if (config.makerTpEnabled) config.makerFeeRate else config.feeRate
+
     fun effectiveRoundTripCost(config: BotConfig): BigDecimal {
         val isMaker = config.entryOrderType == com.nexo.binance.core.model.EntryOrderType.LIMIT_MAKER
         val entryCost = effectiveFeeRate(config) + if (isMaker) BigDecimal.ZERO else config.slippageRate
-        val exitCost = config.feeRate + config.slippageRate
+        val exitCost = effectiveExitFeeRate(config) + if (config.makerTpEnabled) BigDecimal.ZERO else config.slippageRate
         return entryCost + exitCost
     }
 
@@ -81,21 +95,34 @@ object SizingUtils {
         atrPct: Double?,
         slAtr: Double,
         rr: Double,
-        config: BotConfig
+        config: BotConfig,
+        adx: Double? = null
     ): ExitPlan? {
         if (atrPct == null || atrPct.isNaN() || atrPct <= 0.0) return null
         val slCap = if (config.dangerMarketMode) maxOf(config.maxSlPct, 0.025) else config.maxSlPct
         val sl = (atrPct * slAtr).coerceIn(config.minSlPct, slCap)
+        val effectiveRr = if (config.runnerModeEnabled && adx != null && !adx.isNaN() && adx >= 28.0) {
+            maxOf(rr, 3.2)
+        } else rr
         val roundTripCost = effectiveRoundTripCost(config).toDouble()
-        val tp = sl * rr + (rr + 1.0) * roundTripCost
+        val tp = sl * effectiveRr + (effectiveRr + 1.0) * roundTripCost
         return ExitPlan(slPct = sl, tpPct = tp, breakevenMoved = false)
+    }
+
+    fun effectiveMaxCostR(config: BotConfig): Double =
+        if (config.dangerMarketMode) maxOf(config.activeProfile.maxCostR, 0.42) else config.activeProfile.maxCostR
+
+    fun minAtrForFee(config: BotConfig): Double {
+        val slAtr = config.slAtrOverride ?: config.activeProfile.slAtr
+        val rtCost = effectiveRoundTripCost(config).toDouble()
+        val maxCostR = effectiveMaxCostR(config).coerceAtLeast(0.05)
+        return (rtCost / maxCostR) / slAtr.coerceAtLeast(0.5)
     }
 
     fun worthTrading(plan: ExitPlan?, config: BotConfig): Boolean {
         if (plan == null || plan.slPct <= 0.0) return false
         val cost = effectiveRoundTripCost(config).toDouble()
-        val maxCostR = if (config.dangerMarketMode) maxOf(config.activeProfile.maxCostR, 0.42) else config.activeProfile.maxCostR
-        return (cost / plan.slPct) <= maxCostR
+        return (cost / plan.slPct) <= effectiveMaxCostR(config)
     }
 
     fun reachedBreakeven(side: PositionSide, entry: BigDecimal, price: BigDecimal, plan: ExitPlan): Boolean {
@@ -104,8 +131,18 @@ object SizingUtils {
         return (price.toDouble() / entry.toDouble() - 1.0) * dir >= plan.slPct
     }
 
-    fun reachedPartialTp(side: PositionSide, entry: BigDecimal, price: BigDecimal, plan: ExitPlan): Boolean =
-        reachedBreakeven(side, entry, price, plan)
+    fun reachedPartialTp(
+        side: PositionSide,
+        entry: BigDecimal,
+        price: BigDecimal,
+        plan: ExitPlan,
+        config: BotConfig = BotConfig()
+    ): Boolean {
+        if (entry <= BigDecimal.ZERO) return false
+        val rMult = if (config.runnerModeEnabled) 1.5 else 1.0
+        val dir = if (side == PositionSide.LONG) 1.0 else -1.0
+        return (price.toDouble() / entry.toDouble() - 1.0) * dir + 1e-12 >= plan.slPct * rMult
+    }
 
     fun computeTrailingStop(
         side: PositionSide,
@@ -113,10 +150,14 @@ object SizingUtils {
         currentStop: BigDecimal?,
         atrPct: Double?,
         tickSize: BigDecimal,
-        config: BotConfig
+        config: BotConfig,
+        adx: Double? = null
     ): BigDecimal? {
         if (anchorPrice <= 0.0 || atrPct == null || atrPct <= 0.0) return null
-        val trailDist = (atrPct * config.trailingAtrMult).coerceIn(config.minSlPct, config.maxSlPct)
+        val atrMult = if (config.runnerModeEnabled && adx != null && !adx.isNaN() && adx >= 28.0) {
+            config.trailingAtrMult * 1.25
+        } else config.trailingAtrMult
+        val trailDist = (atrPct * atrMult).coerceIn(config.minSlPct, config.maxSlPct)
         val raw = if (side == PositionSide.LONG) {
             BigDecimal.valueOf(anchorPrice * (1.0 - trailDist))
         } else {
@@ -169,17 +210,29 @@ object SizingUtils {
         filter: ExchangeFilter,
         equity: BigDecimal,
         slPct: Double,
-        config: BotConfig
+        config: BotConfig,
+        currentMargin: BigDecimal = BigDecimal.ZERO
     ): Result<BigDecimal> {
-        val marginCap = BigDecimal("100").min(equity.multiply(config.maxMarginFraction))
+        val portfolioLimit = config.maxPortfolioMarginPct?.let { equity.multiply(it) }
+            ?: return Result.failure(IllegalArgumentException("MAX_PORTFOLIO_MARGIN_PCT chưa cấu hình"))
+        val perSlotLimit = equity.multiply(config.maxMarginFraction.max(BigDecimal("0.01")))
+        val remainingPortfolio = (portfolioLimit - currentMargin).max(BigDecimal.ZERO)
+        var marginCap = perSlotLimit.min(remainingPortfolio)
+        if (config.hardMarginCapUsdt > BigDecimal.ZERO) {
+            marginCap = marginCap.min(config.hardMarginCapUsdt)
+        }
         if (marginCap <= BigDecimal.ZERO) {
-            return Result.failure(IllegalArgumentException("Insufficient equity for position"))
+            return Result.failure(
+                IllegalArgumentException(
+                    "Hết dư địa ký quỹ (cur=${currentMargin.setScale(2, RoundingMode.HALF_UP)} / limit=${portfolioLimit.setScale(2, RoundingMode.HALF_UP)} USDT, eq=${equity.setScale(2, RoundingMode.HALF_UP)})"
+                )
+            )
         }
         var notional = marginCap.multiply(BigDecimal.valueOf(config.leverage.toLong()))
         if (slPct > 0.0) {
             val cost = effectiveRoundTripCost(config)
-            val riskNotional = equity.multiply(config.riskPerTrade)
-                .divide(BigDecimal.valueOf(slPct) + cost, 10, RoundingMode.DOWN)
+            val riskBudget = equity.multiply(config.riskPerTrade)
+            val riskNotional = riskBudget.divide(BigDecimal.valueOf(slPct) + cost, 10, RoundingMode.DOWN)
             notional = notional.min(riskNotional)
         }
         val qty = DecimalMath.roundStep(notional.divide(price, 10, RoundingMode.DOWN), filter.stepSize, RoundingMode.DOWN)
@@ -191,12 +244,47 @@ object SizingUtils {
             )
         )
         if (qty < floorQty) {
-            return Result.failure(IllegalArgumentException("Exchange min qty exceeds risk budget"))
+            return Result.failure(
+                IllegalArgumentException(
+                    "qty=${DecimalMath.formatQty(qty)} < floorQty=${DecimalMath.formatQty(floorQty)} (notional=${notional.setScale(1, RoundingMode.HALF_UP)} < min=${filter.minNotional.setScale(1, RoundingMode.UP)} | marginCap=${marginCap.setScale(2, RoundingMode.HALF_UP)} | eq=${equity.setScale(2, RoundingMode.HALF_UP)} | risk=${config.riskPerTrade.multiply(DecimalMath.HUNDRED).stripTrailingZeros().toPlainString()}%)"
+                )
+            )
         }
         if (qty > filter.maxQty) {
-            return Result.failure(IllegalArgumentException("Qty exceeds exchange max qty"))
+            return Result.failure(IllegalArgumentException("Qty ${DecimalMath.formatQty(qty)} > maxQty ${DecimalMath.formatQty(filter.maxQty)}"))
         }
         return Result.success(qty)
+    }
+
+    fun clampQtyToHeadroom(
+        desiredQty: BigDecimal,
+        floorQty: BigDecimal,
+        price: BigDecimal,
+        slPct: Double,
+        equity: BigDecimal,
+        currentRisk: BigDecimal,
+        currentMargin: BigDecimal,
+        filter: ExchangeFilter,
+        config: BotConfig
+    ): BigDecimal? {
+        if (price <= BigDecimal.ZERO) return null
+        val maxMarginPct = config.maxPortfolioMarginPct ?: return null
+        val maxOpenRiskPct = config.maxOpenRiskPct ?: return null
+        val cost = effectiveRoundTripCost(config)
+        val unitRisk = BigDecimal.valueOf(slPct) + cost
+
+        val availMargin = (equity * maxMarginPct - currentMargin).max(BigDecimal.ZERO)
+        val maxNotionalByMargin = availMargin * BigDecimal.valueOf(config.leverage.toLong())
+        val maxQtyByMargin = maxNotionalByMargin.divide(price, 10, RoundingMode.DOWN)
+
+        val availRisk = (equity * maxOpenRiskPct - currentRisk).max(BigDecimal.ZERO)
+        val maxQtyByRisk = if (unitRisk > BigDecimal.ZERO) {
+            availRisk.divide(price * unitRisk, 10, RoundingMode.DOWN)
+        } else desiredQty
+
+        val hardCap = desiredQty.min(maxQtyByMargin).min(maxQtyByRisk).min(filter.maxQty)
+        val clamped = DecimalMath.roundStep(hardCap, filter.stepSize, RoundingMode.DOWN)
+        return if (clamped >= floorQty) clamped else null
     }
 
     fun resolveCandleExit(
@@ -233,6 +321,23 @@ object HedgeModeParams {
         "symbol" to symbol,
         "side" to if (side == PositionSide.LONG) "BUY" else "SELL",
         "type" to "MARKET",
+        "quantity" to DecimalMath.formatQty(qty),
+        "positionSide" to side.id,
+        "newClientOrderId" to clientOrderId
+    )
+
+    fun limitMakerEntryParams(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        price: BigDecimal,
+        clientOrderId: String
+    ): Map<String, String> = mapOf(
+        "symbol" to symbol,
+        "side" to if (side == PositionSide.LONG) "BUY" else "SELL",
+        "type" to "LIMIT",
+        "timeInForce" to "GTX",
+        "price" to DecimalMath.formatQty(price),
         "quantity" to DecimalMath.formatQty(qty),
         "positionSide" to side.id,
         "newClientOrderId" to clientOrderId

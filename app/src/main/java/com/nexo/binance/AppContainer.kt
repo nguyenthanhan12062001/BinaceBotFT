@@ -8,6 +8,7 @@ import com.nexo.binance.core.data.local.LocalBotStore
 import com.nexo.binance.core.data.network.CryptoNewsAggregator
 import com.nexo.binance.core.data.network.GeminiRestClient
 import com.nexo.binance.core.data.network.TelegramNotifier
+import com.nexo.binance.core.data.runtime.AiSkillLoader
 import com.nexo.binance.core.data.runtime.BotRuntimeManager
 import com.nexo.binance.core.data.security.SecureCredentialVault
 
@@ -16,6 +17,10 @@ import com.nexo.binance.core.data.security.SecureCredentialVault
  */
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
+
+    init {
+        AiSkillLoader.init(appContext)
+    }
 
     val database: BotDatabase by lazy { BotDatabase.get(appContext) }
     val localStore: LocalBotStore by lazy { LocalBotStore(database) }

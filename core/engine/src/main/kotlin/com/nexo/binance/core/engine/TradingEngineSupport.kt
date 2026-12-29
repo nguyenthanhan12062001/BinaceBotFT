@@ -134,7 +134,9 @@ internal fun buildClosedTradeRecord(
     signalInterval = cfg.signalInterval,
     slPct = slot.plan.slPct,
     tpPct = slot.plan.tpPct,
-    feeTier = if (cfg.entryOrderType == EntryOrderType.LIMIT_MAKER) "MAKER" else "TAKER"
+    feeTier = if (cfg.entryOrderType == EntryOrderType.LIMIT_MAKER) "MAKER" else "TAKER",
+    mfePct = slot.plan.mfePct,
+    maePct = slot.plan.maePct
 )
 
 internal suspend fun verifyAndProtectSlot(
@@ -195,7 +197,8 @@ internal suspend fun evaluateTrailingStopUpdate(
     atrPct: Double?,
     filter: ExchangeFilter,
     cfg: BotConfig,
-    onLog: (LogLevel, String, String, Boolean) -> Unit
+    onLog: (LogLevel, String, String, Boolean) -> Unit,
+    adx: Double? = null
 ): PositionSlot? {
     val markD = currentMark.toDouble()
     val prevAnchor = slot.plan.trailingAnchorPrice
@@ -212,7 +215,8 @@ internal suspend fun evaluateTrailingStopUpdate(
         currentStop = slot.stopPrice,
         atrPct = atrPct,
         tickSize = filter.tickSize,
-        config = cfg
+        config = cfg,
+        adx = adx
     )
     val tightened = trailed != null && (slot.stopPrice == null || trailed.compareTo(slot.stopPrice) != 0)
     if (!tightened && nextAnchor == prevAnchor) return null

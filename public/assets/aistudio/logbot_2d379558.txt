@@ -1,0 +1,282 @@
+[1798500611203] [INFO] [SCAN] Scan XRPUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798500611203] [INFO] [SCAN] Scan DOGEUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798500611203] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798500560315] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798500544488] [INFO] [SCAN] Smart Scanner auto-selected: DOGEUSDT(ATR 0.22% • ADX 24 • Vol 1.3x), XRPUSDT(ATR 0.17% • ADX 25 • Vol 0.4x), AVAXUSDT(ATR 0.23% • ADX 14 • Vol 1.2x)
+[1798500299613] [INFO] [SCAN] Scan DOGEUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798500299612] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798500299612] [INFO] [SCAN] Scan XRPUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798500003091] [INFO] [SCAN] Scan DOGEUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798500003090] [INFO] [SCAN] Scan XRPUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798500003090] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798499706607] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798499706607] [INFO] [SCAN] Scan DOGEUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798499706606] [INFO] [SCAN] Scan XRPUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798499658054] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798499658007] [INFO] [SCAN] Scan XRPUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798499657724] [WARN] [WS] Closed candle overdue for XRPUSDT; synced via REST fallback
+[1798499642060] [INFO] [SCAN] Smart Scanner auto-selected: XRPUSDT(ATR 0.18% • ADX 22 • Vol 0.8x), AVAXUSDT(ATR 0.25% • ADX 13 • Vol 1.6x), DOGEUSDT(ATR 0.24% • ADX 19 • Vol 1.1x)
+[1798499408246] [INFO] [SCAN] Scan DOGEUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798499408245] [INFO] [SCAN] Scan ETHUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798499408242] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798499107271] [INFO] [SCAN] Scan DOGEUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798499107270] [INFO] [SCAN] Scan ETHUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:↓ VS:-
+[1798499107269] [INFO] [RISK] Skip ETHUSDT SHORT: portfolio_margin_limit
+[1798499106593] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798498814273] [INFO] [SCAN] Scan DOGEUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798498814273] [INFO] [SCAN] Scan ETHUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798498814272] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798498744704] [INFO] [SCAN] Scan DOGEUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798498744703] [INFO] [SCAN] Scan ETHUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798498743706] [WARN] [WS] Closed candle overdue for ETHUSDT; synced via REST fallback
+[1798498743180] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798498727538] [INFO] [SCAN] Smart Scanner auto-selected: AVAXUSDT(ATR 0.27% • ADX 14 • Vol 2.6x), ETHUSDT(ATR 0.17% • ADX 15 • Vol 2.1x), DOGEUSDT(ATR 0.25% • ADX 15 • Vol 1.4x)
+[1798498502639] [INFO] [SCAN] Scan XRPUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798498502639] [INFO] [SCAN] Scan BNBUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798498502638] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798498200695] [INFO] [SCAN] Scan BNBUSDT [5m] • LOW VOL • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798498200696] [INFO] [SCAN] Scan XRPUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798498200693] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497913829] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497913829] [INFO] [SCAN] Scan BNBUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497913828] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497833027] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497833027] [INFO] [SCAN] Scan BNBUSDT [5m] • SIDEWAY • T:- M:- MR:↑ SQ:- SW:- VW:- VS:-
+[1798497832455] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798497832059] [WARN] [WS] Closed candle overdue for BNBUSDT; synced via REST fallback
+[1798497816359] [INFO] [SCAN] Smart Scanner auto-selected: AVAXUSDT(ATR 0.29% • ADX 11 • Vol 2.7x), BNBUSDT(ATR 0.14% • ADX 13 • Vol 1.6x), XRPUSDT(ATR 0.18% • ADX 16 • Vol 1.5x)
+[1798497605385] [INFO] [SCAN] Scan DOGEUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497605385] [INFO] [SCAN] Scan ADAUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497605384] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497314309] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497314309] [INFO] [SCAN] Scan DOGEUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497298811] [INFO] [SCAN] Scan ADAUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497005603] [INFO] [SCAN] Scan DOGEUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497005602] [INFO] [SCAN] Scan ADAUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798497005602] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496924713] [INFO] [SCAN] Scan DOGEUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496924712] [INFO] [SCAN] Scan ADAUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496924383] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798496924158] [WARN] [WS] Closed candle overdue for ADAUSDT; synced via REST fallback
+[1798496908716] [INFO] [SCAN] Smart Scanner auto-selected: AVAXUSDT(ATR 0.32% • ADX 12 • Vol 3.0x), ADAUSDT(ATR 0.27% • ADX 13 • Vol 1.0x), DOGEUSDT(ATR 0.20% • ADX 10 • Vol 0.9x)
+[1798496713427] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496713426] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496713426] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496406863] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496406862] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496406861] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:↓ VS:-
+[1798496406861] [INFO] [RISK] Skip ETHUSDT SHORT: portfolio_margin_limit
+[1798496099988] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496099988] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496099987] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496018664] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496018664] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798496018449] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798496017825] [WARN] [WS] Closed candle overdue for AVAXUSDT; synced via REST fallback
+[1798496002377] [INFO] [SCAN] Smart Scanner auto-selected: ETHUSDT(ATR 0.16% • ADX 21 • Vol 1.8x), AVAXUSDT(ATR 0.36% • ADX 14 • Vol 0.0x), XRPUSDT(ATR 0.17% • ADX 17 • Vol 0.9x)
+[1798495806215] [INFO] [SCAN] Scan BNBUSDT [5m] • LOW VOL • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798495806214] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:↑ M:- MR:- SQ:- SW:- VW:- VS:-
+[1798495806214] [INFO] [SCAN] Scan BTCUSDT [5m] • LOW VOL • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798495513744] [INFO] [SCAN] Scan BNBUSDT [5m] • LOW VOL • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798495513744] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798495513744] [INFO] [SCAN] Scan BTCUSDT [5m] • LOW VOL • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798495208400] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798495208400] [INFO] [SCAN] Scan BNBUSDT [5m] • LOW VOL • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798495208400] [INFO] [SCAN] Scan BTCUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798495111697] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798495095805] [INFO] [SCAN] Smart Scanner auto-selected: BTCUSDT(ATR 0.14% • ADX 21 • Vol 1.8x), ETHUSDT(ATR 0.17% • ADX 26 • Vol 1.2x), BNBUSDT(ATR 0.14% • ADX 21 • Vol 1.1x)
+[1798494900211] [INFO] [SCAN] Scan BTCUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:↓ VS:-
+[1798494900211] [INFO] [ENGINE] Skip BTCUSDT SHORT: cost/SL too high (costR=0.46 > max 0.30)
+[1798494900209] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:↓ VS:-
+[1798494900209] [INFO] [RISK] Skip ETHUSDT SHORT: portfolio_margin_limit
+[1798494899802] [INFO] [SCAN] Scan XRPUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798494609729] [INFO] [SCAN] Scan BTCUSDT [5m] • LOW VOL • T:- M:- MR:- SQ:- SW:- VW:↓ VS:-
+[1798494609729] [INFO] [ENGINE] Skip BTCUSDT SHORT: cost/SL too high (costR=0.49 > max 0.30)
+[1798494609728] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:↓ VS:-
+[1798494609726] [INFO] [RISK] Skip ETHUSDT SHORT: portfolio_margin_limit
+[1798494609132] [INFO] [SCAN] Scan XRPUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798494303509] [INFO] [SCAN] Scan XRPUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798494303513] [INFO] [SCAN] Scan BTCUSDT [5m] • LOW VOL • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798494303512] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798494207078] [INFO] [SCAN] Scan BTCUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798494207077] [INFO] [SCAN] Scan XRPUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798494206774] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798494206274] [WARN] [WS] Closed candle overdue for XRPUSDT; synced via REST fallback
+[1798494190843] [INFO] [SCAN] Smart Scanner auto-selected: XRPUSDT(ATR 0.19% • ADX 22 • Vol 0.7x), ETHUSDT(ATR 0.17% • ADX 28 • Vol 0.2x), BTCUSDT(ATR 0.14% • ADX 22 • Vol 0.6x)
+[1798494008693] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798494008692] [INFO] [SCAN] Scan SUIUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798494008684] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798493701396] [INFO] [SCAN] Scan SUIUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798493701397] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798493701396] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:↓ VS:-
+[1798493701395] [INFO] [RISK] Skip ETHUSDT SHORT: portfolio_margin_limit
+[1798493407595] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798493407594] [INFO] [SCAN] Scan SUIUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798493407594] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798493293747] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798493293517] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798493293375] [WARN] [WS] Closed candle overdue for ADAUSDT; synced via REST fallback
+[1798493277871] [INFO] [SCAN] Smart Scanner auto-selected: ETHUSDT(ATR 0.18% • ADX 25 • Vol 1.0x), SUIUSDT(ATR 0.27% • ADX 19 • Vol 2.7x), ADAUSDT(ATR 0.24% • ADX 19 • Vol 2.1x)
+[1798493112594] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798493112594] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798493112566] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798492801035] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798492801035] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798492801033] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:↑ MR:- SQ:- SW:- VW:- VS:-
+[1798492801032] [INFO] [RISK] Skip ETHUSDT LONG: portfolio_margin_limit
+[1798492507243] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798492507243] [INFO] [SCAN] Scan AVAXUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798492507242] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798492377923] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798492361774] [INFO] [SCAN] Smart Scanner auto-selected: ETHUSDT(ATR 0.18% • ADX 21 • Vol 1.7x), SUIUSDT(ATR 0.29% • ADX 21 • Vol 0.8x), AVAXUSDT(ATR 0.27% • ADX 16 • Vol 2.6x)
+[1798492213569] [INFO] [RISK] Skip ETHUSDT LONG: portfolio_margin_limit
+[1798492213569] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:↑ MR:- SQ:- SW:- VW:- VS:-
+[1798492213103] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:↑ SQ:- SW:- VW:- VS:-
+[1798492213103] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798491905088] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798491905088] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798491905087] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798491612171] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798491612163] [INFO] [RISK] Skip ADAUSDT LONG: portfolio_margin_limit
+[1798491612167] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798491612166] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:↑ SQ:- SW:- VW:↑ VS:-
+[1798491465629] [INFO] [SCAN] Scan SUIUSDT [5m] • SIDEWAY • T:- M:↓ MR:- SQ:↓ SW:- VW:- VS:-
+[1798491465628] [INFO] [RISK] Skip SUIUSDT SHORT: portfolio_margin_limit
+[1798491465601] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798491464954] [WARN] [WS] Closed candle overdue for SUIUSDT; synced via REST fallback
+[1798491449473] [INFO] [SCAN] Smart Scanner auto-selected: ADAUSDT(ATR 0.25% • ADX 22 • Vol 3.0x), SUIUSDT(ATR 0.25% • ADX 17 • Vol 3.8x), ETHUSDT(ATR 0.16% • ADX 21 • Vol 0.7x)
+[1798491316385] [INFO] [SCAN] Scan DOGEUSDT [5m] • SIDEWAY • T:- M:↓ MR:- SQ:↓ SW:- VW:- VS:-
+[1798491316384] [INFO] [RISK] Skip DOGEUSDT SHORT: portfolio_margin_limit
+[1798491315563] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:↓ MR:- SQ:↓ SW:- VW:- VS:-
+[1798491315562] [INFO] [RISK] Skip ADAUSDT SHORT: portfolio_margin_limit
+[1798491298534] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798491007572] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798491007573] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798491007573] [INFO] [SCAN] Scan DOGEUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798490700302] [INFO] [SCAN] Scan DOGEUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798490700301] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798490700301] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798490552560] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798490552135] [INFO] [SCAN] Scan DOGEUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798490551834] [WARN] [WS] Closed candle overdue for DOGEUSDT; synced via REST fallback
+[1798490536295] [INFO] [SCAN] Smart Scanner auto-selected: ETHUSDT(ATR 0.17% • ADX 23 • Vol 1.3x), ADAUSDT(ATR 0.23% • ADX 24 • Vol 0.7x), DOGEUSDT(ATR 0.21% • ADX 20 • Vol 0.9x)
+[1798490414496] [INFO] [SCAN] Scan SUIUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798490398977] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798490398978] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798490107141] [INFO] [RISK] Skip ETHUSDT SHORT: portfolio_margin_limit
+[1798490107146] [INFO] [SCAN] Scan SUIUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798490107145] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:↓ VS:-
+[1798490107145] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798489800774] [INFO] [SCAN] Scan SUIUSDT [5m] • SIDEWAY • T:- M:- MR:↓ SQ:- SW:- VW:- VS:-
+[1798489800774] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:↓ SQ:- SW:- VW:- VS:-
+[1798489800774] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798489638816] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798489638648] [INFO] [SCAN] Scan SUIUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798489638647] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798489638332] [WARN] [WS] Closed candle overdue for ETHUSDT; synced via REST fallback
+[1798489622677] [INFO] [SCAN] Smart Scanner auto-selected: ETHUSDT(ATR 0.15% • ADX 22 • Vol 2.9x), ADAUSDT(ATR 0.23% • ADX 22 • Vol 2.0x), SUIUSDT(ATR 0.21% • ADX 18 • Vol 2.7x)
+[1798489505183] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798489505183] [INFO] [SCAN] Scan DOGEUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798489505182] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798489212351] [INFO] [SCAN] Scan DOGEUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798489212351] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798489212351] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488906128] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488906127] [INFO] [SCAN] Scan DOGEUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488906127] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488727988] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798488727749] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488727270] [WARN] [WS] Closed candle overdue for XRPUSDT; synced via REST fallback
+[1798488711373] [INFO] [SCAN] Smart Scanner auto-selected: ADAUSDT(ATR 0.22% • ADX 21 • Vol 1.3x), DOGEUSDT(ATR 0.20% • ADX 16 • Vol 1.3x), XRPUSDT(ATR 0.18% • ADX 11 • Vol 1.2x)
+[1798488608543] [INFO] [SCAN] Scan ETHUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488608542] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488608542] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488302884] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488302885] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488302885] [INFO] [SCAN] Scan ETHUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488012557] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488012558] [INFO] [SCAN] Scan ETHUSDT [5m] • LOW VOL • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798488012557] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:↓ M:- MR:- SQ:- SW:- VW:- VS:-
+[1798487819156] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798487818814] [INFO] [SCAN] Scan ETHUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798487818447] [WARN] [WS] Closed candle overdue for ETHUSDT; synced via REST fallback
+[1798487803017] [INFO] [SCAN] Smart Scanner auto-selected: SUIUSDT(ATR 0.18% • ADX 22 • Vol 1.1x), ADAUSDT(ATR 0.21% • ADX 21 • Vol 0.0x), ETHUSDT(ATR 0.14% • ADX 14 • Vol 1.5x)
+[1798487702776] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798487702776] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798487702775] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798487412094] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798487412091] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798487412084] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798487107158] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798487107158] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798487107159] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798486914113] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798486913930] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798486913596] [WARN] [WS] Closed candle overdue for SUIUSDT; synced via REST fallback
+[1798486897858] [INFO] [SCAN] Smart Scanner auto-selected: SUIUSDT(ATR 0.19% • ADX 20 • Vol 2.3x), ADAUSDT(ATR 0.21% • ADX 21 • Vol 1.6x), ARBUSDT(ATR 0.26% • ADX 33 • Vol 0.6x)
+[1798486813739] [INFO] [SCAN] Scan LINKUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798486813739] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798486813739] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:↓ M:- MR:- SQ:- SW:- VW:- VS:-
+[1798486508932] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798486508933] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798486508933] [INFO] [SCAN] Scan LINKUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798486202465] [INFO] [SCAN] Scan LINKUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798486202465] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798486202465] [INFO] [SCAN] Scan ADAUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798486009192] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798485993086] [INFO] [SCAN] Smart Scanner auto-selected: ADAUSDT(ATR 0.21% • ADX 21 • Vol 1.4x), ARBUSDT(ATR 0.29% • ADX 33 • Vol 0.0x), LINKUSDT(ATR 0.22% • ADX 23 • Vol 0.5x)
+[1798485907147] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798485907147] [INFO] [SCAN] Scan LINKUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798485907147] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798485601792] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798485601792] [INFO] [SCAN] Scan LINKUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798485601791] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798485311998] [INFO] [SCAN] Scan LINKUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798485311998] [INFO] [SCAN] Scan XRPUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798485311997] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798485102419] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798485085983] [INFO] [SCAN] Smart Scanner auto-selected: ARBUSDT(ATR 0.30% • ADX 33 • Vol 4.8x), LINKUSDT(ATR 0.22% • ADX 21 • Vol 1.9x), XRPUSDT(ATR 0.17% • ADX 11 • Vol 1.0x)
+[1798485000266] [INFO] [SCAN] Scan LINKUSDT [5m] • OK • T:↓ M:↓ MR:- SQ:- SW:- VW:- VS:-
+[1798485000265] [INFO] [RISK] Skip LINKUSDT SHORT: portfolio_margin_limit
+[1798484999716] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798484999715] [INFO] [SCAN] Scan NEARUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798484710390] [INFO] [SCAN] Scan LINKUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798484710389] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798484710389] [INFO] [SCAN] Scan NEARUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:↓ VW:- VS:-
+[1798484710388] [INFO] [RISK] Skip NEARUSDT SHORT: portfolio_margin_limit
+[1798484404885] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798484404884] [INFO] [SCAN] Scan NEARUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798484404886] [INFO] [SCAN] Scan LINKUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798484195037] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798484178918] [INFO] [SCAN] Smart Scanner auto-selected: NEARUSDT(ATR 0.32% • ADX 20 • Vol 0.4x), ARBUSDT(ATR 0.31% • ADX 31 • Vol 0.0x), LINKUSDT(ATR 0.24% • ADX 20 • Vol 3.6x)
+[1798484110066] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798484110066] [INFO] [SCAN] Scan LINKUSDT [5m] • OK • T:- M:↓ MR:- SQ:- SW:- VW:- VS:-
+[1798484110065] [INFO] [RISK] Skip LINKUSDT SHORT: portfolio_margin_limit
+[1798484109611] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798483802761] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798483802760] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798483802761] [INFO] [SCAN] Scan LINKUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798483511533] [INFO] [SCAN] Scan LINKUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:↑ VW:- VS:-
+[1798483511534] [INFO] [SCAN] Scan ARBUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798483511532] [INFO] [RISK] Skip LINKUSDT LONG: portfolio_margin_limit
+[1798483511127] [INFO] [SCAN] Scan SUIUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798483283923] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798483268009] [INFO] [SCAN] Smart Scanner auto-selected: SUIUSDT(ATR 0.20% • ADX 27 • Vol 2.1x), LINKUSDT(ATR 0.26% • ADX 19 • Vol 6.4x), ARBUSDT(ATR 0.28% • ADX 23 • Vol 0.0x)
+[1798483214348] [INFO] [SCAN] Scan SOLUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798483214346] [INFO] [RISK] Skip ETHUSDT SHORT: portfolio_margin_limit
+[1798483214347] [INFO] [SCAN] Scan ETHUSDT [5m] • SIDEWAY • T:- M:↓ MR:- SQ:- SW:- VW:- VS:-
+[1798483213997] [INFO] [SCAN] Scan BTCUSDT [5m] • LOW VOL • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798482906875] [INFO] [SCAN] Scan SOLUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798482906867] [INFO] [SCAN] Scan BTCUSDT [5m] • LOW VOL • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798482906869] [INFO] [SCAN] Scan ETHUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798482681130] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798482680403] [INFO] [BOOT] BotFT started [TESTNET | 5m->30m | 2x ISOLATED HEDGE]
+[1798482671403] [INFO] [BOOT] BotFT stopped by operator
+[1798482663890] [INFO] [CFG] Applied scenario preset: DANGER_HUNTER
+[1798482606696] [INFO] [SCAN] Scan SOLUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798482606696] [INFO] [SCAN] Scan ETHUSDT [5m] • SIDEWAY • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798482606696] [INFO] [SCAN] Scan BTCUSDT [5m] • OK • T:- M:- MR:- SQ:- SW:- VW:- VS:-
+[1798482525865] [INFO] [WS] WS connected (3 sym | 5m→30m)
+[1798482525242] [INFO] [BOOT] BotFT started [TESTNET | 5m->30m | 2x ISOLATED HEDGE]
+[1798482484952] [INFO] [CFG] Applied scenario preset: ACTIVE_OVERNIGHT
+[1798482478092] [INFO] [CFG] Applied scenario preset: ACTIVE_OVERNIGHT

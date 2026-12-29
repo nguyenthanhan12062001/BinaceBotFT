@@ -75,7 +75,9 @@ import com.nexo.binance.core.designsystem.i18n.stringsFor
 import com.nexo.binance.core.designsystem.theme.BotColors
 import com.nexo.binance.core.designsystem.theme.BotFTTheme
 import com.nexo.binance.core.model.AppLanguage
+import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.service.BotForegroundService
+import com.nexo.binance.ui.overlay.AiReasoningOverlay
 import com.nexo.binance.feature.backtest.api.BacktestRoute
 import com.nexo.binance.feature.backtest.impl.BacktestScreen
 import com.nexo.binance.feature.backtest.impl.BacktestViewModel
@@ -174,6 +176,10 @@ private fun BotFTRootShell(
     var showMoreSheet by remember { mutableStateOf(false) }
 
     val chartVm: ChartViewModel = viewModel(factory = runtimeFactory(runtime) { ChartViewModel(it) })
+    val cfg by runtime.configFlow.collectAsStateWithLifecycle(initialValue = BotConfig())
+    val aiThought by runtime.ai.activeThought.collectAsStateWithLifecycle()
+    val snap by runtime.snapshot.collectAsStateWithLifecycle()
+    val allLogs by runtime.logsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val startDestination = if (startOnOnboarding) OnboardingRoute.ROUTE else DashboardRoute.ROUTE
 
     fun navigateTab(route: String) {
@@ -318,6 +324,19 @@ private fun BotFTRootShell(
                     val vm: SettingsViewModel = viewModel(factory = runtimeFactory(runtime) { SettingsViewModel(it) })
                     SettingsScreen(viewModel = vm, onBack = { navController.popBackStack() })
                 }
+            }
+            if (showBottomBar && currentRoute != LogsRoute.ROUTE) {
+                AiReasoningOverlay(
+                    mode = cfg.aiOverlayMode,
+                    savedPosX = cfg.aiOverlayPosX,
+                    savedPosY = cfg.aiOverlayPosY,
+                    thought = aiThought,
+                    allLogs = allLogs,
+                    effectiveModeLabel = snap.aiEffectiveModeLabel,
+                    onSavePosition = { x, y -> runtime.setAiOverlayPosition(x, y) },
+                    onHideOverlay = { runtime.setAiOverlayMode(com.nexo.binance.core.model.AiOverlayMode.OFF) },
+                    onOpenFullLogs = { navigateTab(LogsRoute.ROUTE) }
+                )
             }
         }
     }

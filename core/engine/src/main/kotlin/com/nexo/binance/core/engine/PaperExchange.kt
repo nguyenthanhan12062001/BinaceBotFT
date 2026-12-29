@@ -17,7 +17,9 @@ class PaperExchange(
     private val feeRate: BigDecimal,
     private val slippageRate: BigDecimal,
     private val simulateWicks: () -> Boolean = { true },
-    private val nowMs: () -> Long = { System.currentTimeMillis() }
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val makerFeeRate: BigDecimal = feeRate,
+    private val makerTpEnabled: () -> Boolean = { false }
 ) : ExchangeClient {
 
     private var realizedBalance: BigDecimal = initialStore.realizedBalance
@@ -57,19 +59,29 @@ class PaperExchange(
         return equity
     }
 
-    private fun applyFill(key: String, qty: BigDecimal, rawPrice: BigDecimal, close: Boolean, cid: String) {
+    private fun applyFill(
+        key: String,
+        qty: BigDecimal,
+        rawPrice: BigDecimal,
+        close: Boolean,
+        cid: String,
+        isMakerExit: Boolean = false
+    ) {
         val side = PositionSide.valueOf(key.substringAfter(":"))
         val sign = if (side == PositionSide.LONG) BigDecimal.ONE else BigDecimal.ONE.negate()
-        val slipFactor = slippageRate * sign * if (close) BigDecimal.ONE.negate() else BigDecimal.ONE
+        val useMaker = close && isMakerExit
+        val appliedFeeRate = if (useMaker) makerFeeRate else feeRate
+        val appliedSlip = if (useMaker) BigDecimal.ZERO else slippageRate
+        val slipFactor = appliedSlip * sign * if (close) BigDecimal.ONE.negate() else BigDecimal.ONE
         val fillPrice = rawPrice * (BigDecimal.ONE + slipFactor)
-        val fee = qty * fillPrice * feeRate
+        val fee = qty * fillPrice * appliedFeeRate
 
         if (close) {
             val entryCid = cidBySlot[key] ?: cid
             val pos = positionsMap[key] ?: return
             val execQty = qty.min(pos.first)
-            val pnl = (fillPrice - pos.second) * execQty * sign - (execQty * fillPrice * feeRate)
-            val feePartial = execQty * fillPrice * feeRate
+            val feePartial = execQty * fillPrice * appliedFeeRate
+            val pnl = (fillPrice - pos.second) * execQty * sign - feePartial
             val prior = resultsByCid[entryCid] ?: BigDecimal.ZERO
             resultsByCid[entryCid] = prior + pnl
             totalFeeByCid[entryCid] = (totalFeeByCid[entryCid] ?: entryFeeByCid[entryCid] ?: BigDecimal.ZERO) + feePartial
@@ -102,6 +114,7 @@ class PaperExchange(
             val matching = protectionsMap.values.filter { it.symbol == symbol && it.side == side }
 
             var triggeredPrice: BigDecimal? = null
+            var isTpTrigger = false
             for (o in matching) {
                 val trigger = o.triggerPrice
                 if (candle != null) {
@@ -115,6 +128,7 @@ class PaperExchange(
                     } else false
                     if (stopTrig || tpTrig) {
                         triggeredPrice = trigger
+                        isTpTrigger = tpTrig
                         break
                     }
                 } else {
@@ -123,6 +137,7 @@ class PaperExchange(
                         (o.type != "STOP_MARKET" && diff >= BigDecimal.ZERO)
                     if (hit) {
                         triggeredPrice = curPrice
+                        isTpTrigger = o.type == "TAKE_PROFIT_MARKET"
                         break
                     }
                 }
@@ -131,7 +146,14 @@ class PaperExchange(
             if (triggeredPrice != null) {
                 val pos = positionsMap[key] ?: continue
                 val entryCid = cidBySlot[key] ?: continue
-                applyFill(key, pos.first, triggeredPrice, close = true, cid = entryCid)
+                applyFill(
+                    key = key,
+                    qty = pos.first,
+                    rawPrice = triggeredPrice,
+                    close = true,
+                    cid = entryCid,
+                    isMakerExit = isTpTrigger && makerTpEnabled()
+                )
             }
         }
         return positionsMap.entries.associate { (k, v) ->
@@ -156,6 +178,33 @@ class PaperExchange(
         val fillBasePrice = priceProvider(symbol)
         applyFill(key, qty, fillBasePrice, close = close, cid = clientOrderId)
         ordersByCid[clientOrderId] = "FILLED"
+    }
+
+    override suspend fun bestBidAsk(symbol: String): Pair<BigDecimal, BigDecimal> {
+        val mid = priceProvider(symbol)
+        return mid to mid
+    }
+
+    override suspend fun limitMakerEntry(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        price: BigDecimal,
+        clientOrderId: String
+    ): String {
+        val key = "$symbol:${side.id}"
+        if (key in positionsMap) {
+            throw ExchangeException.Rejected("Paper position already exists for $key")
+        }
+        val fee = qty * price * feeRate
+        positionsMap[key] = qty to price
+        cidBySlot[key] = clientOrderId
+        entryFeeByCid[clientOrderId] = fee
+        totalFeeByCid[clientOrderId] = fee
+        resultsByCid[clientOrderId] = fee.negate()
+        realizedBalance -= fee
+        ordersByCid[clientOrderId] = "FILLED"
+        return "FILLED"
     }
 
     override suspend fun orderStatus(symbol: String, clientOrderId: String): String? =

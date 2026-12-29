@@ -70,19 +70,29 @@ class LogsViewModel(
     private val _effects = Channel<LogsEffect>(Channel.BUFFERED)
     val effects = _effects.receiveAsFlow()
 
-    private val filterState = MutableStateFlow(Pair<LogLevel?, String>(null, ""))
+    private val filterState = MutableStateFlow(Triple<LogLevel?, String, String>(null, "ALL", ""))
 
     init {
         viewModelScope.launch {
-            combine(runtime.logsFlow, filterState) { all, (lvl, q) ->
+            combine(runtime.logsFlow, filterState) { all, (lvl, cat, q) ->
                 val filtered = all.filter { ev ->
-                    (lvl == null || ev.level == lvl) &&
+                    val catOk = when (cat) {
+                        "ALL" -> true
+                        "AI" -> ev.tag.startsWith("AI")
+                        "TRADE" -> ev.tag == "TRADE" || ev.tag == "EXEC" || ev.tag == "SIGNAL"
+                        "RISK" -> ev.tag == "RISK" || ev.tag == "ENGINE" || ev.tag == "FEE"
+                        "SCAN" -> ev.tag == "SCAN" || ev.tag == "REGIME"
+                        "WS" -> ev.tag == "WS" || ev.tag == "USER-WS" || ev.tag == "NET" || ev.tag == "BOOT" || ev.tag == "SYS"
+                        else -> true
+                    }
+                    catOk &&
+                        (lvl == null || ev.level == lvl) &&
                         (q.isBlank() || ev.message.contains(q, true) || ev.tag.contains(q, true))
                 }
                 if (!_state.value.pauseScroll) {
-                    _state.value.copy(levelFilter = lvl, query = q, events = filtered, totalCount = all.size)
+                    _state.value.copy(levelFilter = lvl, categoryFilter = cat, query = q, events = filtered, totalCount = all.size)
                 } else {
-                    _state.value.copy(levelFilter = lvl, query = q, totalCount = all.size)
+                    _state.value.copy(levelFilter = lvl, categoryFilter = cat, query = q, totalCount = all.size)
                 }
             }.collect { _state.value = it }
         }
@@ -91,7 +101,8 @@ class LogsViewModel(
     fun onEvent(event: LogsUiEvent) {
         when (event) {
             is LogsUiEvent.SelectLevel -> filterState.update { it.copy(first = event.level) }
-            is LogsUiEvent.UpdateQuery -> filterState.update { it.copy(second = event.query) }
+            is LogsUiEvent.SelectCategory -> filterState.update { it.copy(second = event.category) }
+            is LogsUiEvent.UpdateQuery -> filterState.update { it.copy(third = event.query) }
             LogsUiEvent.TogglePauseScroll -> _state.update { it.copy(pauseScroll = !it.pauseScroll) }
             LogsUiEvent.ClearLogs -> viewModelScope.launch { runtime.localStore.clearLogs() }
             LogsUiEvent.ExportLogs -> viewModelScope.launch {
@@ -144,6 +155,19 @@ fun LogsScreen(
             LogLevelPill("WARN", st.levelFilter == LogLevel.WARN, BotColors.Warning) { viewModel.onEvent(LogsUiEvent.SelectLevel(LogLevel.WARN)) }
             LogLevelPill("CRITICAL", st.levelFilter == LogLevel.CRITICAL, BotColors.Loss) { viewModel.onEvent(LogsUiEvent.SelectLevel(LogLevel.CRITICAL)) }
         }
+        Spacer(Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                "ALL" to BotColors.TextSecondary,
+                "AI" to BotColors.Cyan,
+                "TRADE" to BotColors.Profit,
+                "RISK" to BotColors.Warning,
+                "SCAN" to BotColors.Accent,
+                "WS" to BotColors.Purple
+            ).forEach { (cat, col) ->
+                LogLevelPill(cat, st.categoryFilter == cat, col) { viewModel.onEvent(LogsUiEvent.SelectCategory(cat)) }
+            }
+        }
         Spacer(Modifier.height(8.dp))
 
         OutlinedTextField(
@@ -173,25 +197,46 @@ fun LogsScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             items(st.events, key = { it.id }) { ev ->
-                val color = when {
-                    ev.isTradeEvent -> BotColors.Profit
+                val tagColor = when {
+                    ev.tag == "AI-WIN" -> BotColors.Profit
+                    ev.tag == "AI-GUARD" -> BotColors.Warning
+                    ev.tag == "AI-SHADOW" -> BotColors.Purple
+                    ev.tag.startsWith("AI") -> BotColors.Cyan
+                    ev.tag == "TRADE" || ev.tag == "EXEC" -> BotColors.Profit
+                    ev.tag == "SIGNAL" || ev.tag == "USER-WS" -> BotColors.Accent
+                    ev.tag == "RISK" || ev.tag == "FEE" -> BotColors.Warning
+                    ev.tag == "SYS" || ev.tag == "BOOT" -> BotColors.Purple
                     ev.level == LogLevel.CRITICAL -> BotColors.Loss
                     ev.level == LogLevel.WARN -> BotColors.Warning
+                    else -> BotColors.TextSecondary
+                }
+                val stripeColor = when {
+                    ev.isTradeEvent || ev.tag == "AI-WIN" -> BotColors.Profit
+                    ev.level == LogLevel.CRITICAL -> BotColors.Loss
+                    ev.level == LogLevel.WARN || ev.tag == "AI-GUARD" || ev.tag == "FEE" -> BotColors.Warning
+                    ev.tag == "AI-SHADOW" -> BotColors.Purple
+                    ev.tag.startsWith("AI") -> BotColors.Cyan
+                    ev.tag == "USER-WS" -> BotColors.Accent
                     else -> BotColors.Accent
                 }
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                    Box(Modifier.width(3.dp).height(26.dp).background(color, RoundedCornerShape(2.dp)))
+                    Box(Modifier.width(3.dp).height(34.dp).background(stripeColor, RoundedCornerShape(2.dp)))
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        "[${fmt.format(Date(ev.timestampMs))}]",
-                        fontFamily = MonoFontFamily,
-                        fontSize = 10.sp,
-                        color = BotColors.TextMuted
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    StatusPill(ev.level.name, color)
-                    Spacer(Modifier.width(6.dp))
-                    Text(ev.message, fontFamily = MonoFontFamily, fontSize = 11.sp, color = BotColors.TextPrimary, modifier = Modifier.weight(1f))
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "[${fmt.format(Date(ev.timestampMs))}]",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.sp,
+                                color = BotColors.TextMuted
+                            )
+                            StatusPill(ev.tag, tagColor)
+                            if (ev.level != LogLevel.INFO) {
+                                StatusPill(ev.level.name, if (ev.level == LogLevel.CRITICAL) BotColors.Loss else BotColors.Warning)
+                            }
+                        }
+                        Text(ev.message, fontFamily = MonoFontFamily, fontSize = 11.sp, color = BotColors.TextPrimary)
+                    }
                 }
             }
         }

@@ -3,11 +3,14 @@ package com.nexo.binance.core.data.local
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.nexo.binance.core.model.AiOverlayMode
 import com.nexo.binance.core.model.AppLanguage
 import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotIntelligenceMode
 import com.nexo.binance.core.model.BotMode
 import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.StrategyId
@@ -38,50 +41,68 @@ class BotPreferencesStore(private val context: Context) {
         }.toSet().ifEmpty { setOf(StrategyId.TREND, StrategyId.MOMENTUM) }
 
         val maxOpenRisk = prefs[KEY_MAX_OPEN_RISK]?.takeIf { it.isNotBlank() }?.let { runCatching { BigDecimal(it) }.getOrNull() }
-            ?: BigDecimal("0.005")
+            ?: BigDecimal("0.015")
         val maxMargin = prefs[KEY_MAX_MARGIN]?.takeIf { it.isNotBlank() }?.let { runCatching { BigDecimal(it) }.getOrNull() }
-            ?: BigDecimal("0.20")
+            ?: BigDecimal("0.25")
+        val perSlotMargin = prefs[KEY_MAX_MARGIN_FRACTION]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: maxMargin
 
         BotConfig(
             mode = BotMode.fromId(prefs[KEY_MODE] ?: BotMode.PAPER.id),
             symbols = symbols,
-            signalInterval = prefs[KEY_INTERVAL] ?: "5m",
+            signalInterval = prefs[KEY_INTERVAL] ?: "15m",
             activeStrategies = strategies,
-            leverage = prefs[KEY_LEVERAGE] ?: 2,
+            leverage = prefs[KEY_LEVERAGE] ?: 3,
             breakevenEnabled = prefs[KEY_BREAKEVEN] ?: true,
             paperWickSimulation = prefs[KEY_PAPER_WICK] ?: true,
             maxOpenRiskPct = if (prefs[KEY_MAX_OPEN_RISK_UNSET] == true) null else maxOpenRisk,
             maxPortfolioMarginPct = if (prefs[KEY_MAX_MARGIN_UNSET] == true) null else maxMargin,
-            riskPerTrade = prefs[KEY_RISK_PER_TRADE]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.001"),
+            maxSameSidePositions = (prefs[KEY_MAX_SAME_SIDE] ?: 2).coerceIn(1, 5),
+            correlationPenalty = prefs[KEY_CORR_PENALTY]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.6"),
+            riskPerTrade = prefs[KEY_RISK_PER_TRADE]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.003"),
             maxDailyLossPct = prefs[KEY_DAILY_LOSS]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.01"),
             maxDrawdownPct = prefs[KEY_MAX_DD]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("0.06"),
             maxConsecutiveLosses = prefs[KEY_MAX_LOSSES] ?: 3,
             paperBalance = prefs[KEY_PAPER_BALANCE]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal("2000"),
-            entryOrderType = EntryOrderType.fromId(prefs[KEY_ENTRY_ORDER_TYPE] ?: EntryOrderType.MARKET.id),
-            partialTpEnabled = prefs[KEY_PARTIAL_TP] ?: false,
-            trailingStopEnabled = prefs[KEY_TRAILING_STOP] ?: false,
-            strictEntryFiltersEnabled = prefs[KEY_STRICT_FILTERS] ?: true,
-            trendPullbackEnabled = prefs[KEY_TREND_PULLBACK] ?: false,
+            entryOrderType = EntryOrderType.fromId(prefs[KEY_ENTRY_ORDER_TYPE] ?: EntryOrderType.LIMIT_MAKER.id),
+            partialTpEnabled = prefs[KEY_PARTIAL_TP] ?: true,
+            trailingStopEnabled = prefs[KEY_TRAILING_STOP] ?: true,
+            strictEntryFiltersEnabled = prefs[KEY_STRICT_FILTERS] ?: false,
+            trendPullbackEnabled = prefs[KEY_TREND_PULLBACK] ?: true,
             requireConsensus = prefs[KEY_REQUIRE_CONSENSUS] ?: false,
             btcMacroFilterEnabled = prefs[KEY_BTC_MACRO] ?: false,
-            timeStopBars = prefs[KEY_TIME_STOP_BARS] ?: 0,
+            timeStopBars = prefs[KEY_TIME_STOP_BARS] ?: 14,
             sessionFilterEnabled = prefs[KEY_SESSION_FILTER] ?: false,
+            maxMarginFraction = perSlotMargin,
             biometricLockEnabled = prefs[KEY_BIOMETRIC] ?: false,
             aiAutoNewsGateEnabled = prefs[KEY_AI_AUTO_NEWS_GATE] ?: false,
             aiPreEntryFilterEnabled = prefs[KEY_AI_PRE_ENTRY] ?: false,
             aiPositionWatcherEnabled = prefs[KEY_AI_POSITION_WATCHER] ?: false,
             aiAutoTunerEnabled = prefs[KEY_AI_AUTO_TUNER] ?: false,
             aiPostTradeCoachEnabled = prefs[KEY_AI_POST_TRADE_COACH] ?: false,
-            smartScannerEnabled = prefs[KEY_SMART_SCANNER] ?: false,
+            smartScannerEnabled = prefs[KEY_SMART_SCANNER] ?: true,
             geminiModel = prefs[KEY_GEMINI_MODEL].orEmpty(),
             dangerMarketMode = prefs[KEY_DANGER_MODE] ?: false,
-            minAtrPctBase = prefs[KEY_MIN_ATR_BASE]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0008,
-            maxAtrPctBase = prefs[KEY_MAX_ATR_BASE]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.004,
-            maxSlPct = prefs[KEY_MAX_SL_PCT]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.012,
-            maxSpreadPct = prefs[KEY_MAX_SPREAD_PCT]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0008,
-            maxFundingRateAbs = prefs[KEY_MAX_FUNDING_ABS]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0005,
+            minAtrPctBase = prefs[KEY_MIN_ATR_BASE]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0005,
+            maxAtrPctBase = prefs[KEY_MAX_ATR_BASE]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.007,
+            maxSlPct = prefs[KEY_MAX_SL_PCT]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.018,
+            maxSpreadPct = prefs[KEY_MAX_SPREAD_PCT]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0010,
+            maxFundingRateAbs = prefs[KEY_MAX_FUNDING_ABS]?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0008,
             slAtrOverride = prefs[KEY_SL_ATR_OVERRIDE]?.toDoubleOrNull()?.takeIf { it > 0.0 },
             rrOverride = prefs[KEY_RR_OVERRIDE]?.toDoubleOrNull()?.takeIf { it > 0.0 },
+            regimeRoutingEnabled = prefs[KEY_REGIME_ROUTING] ?: true,
+            postOnlyMakerEnabled = prefs[KEY_POST_ONLY_MAKER] ?: true,
+            hardMarginCapUsdt = prefs[KEY_HARD_MARGIN_CAP]?.let { runCatching { BigDecimal(it) }.getOrNull() } ?: BigDecimal.ZERO,
+            intelligenceMode = BotIntelligenceMode.fromId(prefs[KEY_INTELLIGENCE_MODE] ?: BotIntelligenceMode.AI_HYBRID.id),
+            autoFallbackToPureOnLimit = prefs[KEY_AUTO_FALLBACK_PURE] ?: true,
+            shadowAiEnabled = prefs[KEY_SHADOW_AI] ?: false,
+            aiOverlayMode = AiOverlayMode.fromId(prefs[KEY_AI_OVERLAY_MODE] ?: AiOverlayMode.FLOATING_PET.id),
+            aiOverlayPosX = (prefs[KEY_AI_OVERLAY_X] ?: 0.94f).coerceIn(0f, 1f),
+            aiOverlayPosY = (prefs[KEY_AI_OVERLAY_Y] ?: 0.72f).coerceIn(0f, 1f),
+            makerTpEnabled = prefs[KEY_MAKER_TP] ?: true,
+            orderflowFilterEnabled = prefs[KEY_ORDERFLOW_FILTER] ?: true,
+            rsFundingGuardEnabled = prefs[KEY_RS_FUNDING_GUARD] ?: true,
+            runnerModeEnabled = prefs[KEY_RUNNER_MODE] ?: false,
+            freeRollRiskEnabled = prefs[KEY_FREE_ROLL_RISK] ?: false,
             liveConfirmed = prefs[KEY_LIVE_CONFIRMED] ?: false
         )
     }
@@ -94,6 +115,17 @@ class BotPreferencesStore(private val context: Context) {
 
     suspend fun setOnboardingDone(done: Boolean) {
         context.botPrefsDataStore.edit { it[KEY_ONBOARDING_DONE] = done }
+    }
+
+    suspend fun saveAiOverlayMode(mode: AiOverlayMode) {
+        context.botPrefsDataStore.edit { it[KEY_AI_OVERLAY_MODE] = mode.id }
+    }
+
+    suspend fun saveAiOverlayPosition(normX: Float, normY: Float) {
+        context.botPrefsDataStore.edit {
+            it[KEY_AI_OVERLAY_X] = normX.coerceIn(0f, 1f)
+            it[KEY_AI_OVERLAY_Y] = normY.coerceIn(0f, 1f)
+        }
     }
 
     suspend fun saveConfig(config: BotConfig) {
@@ -139,6 +171,23 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_MAX_FUNDING_ABS] = config.maxFundingRateAbs.toString()
             p[KEY_SL_ATR_OVERRIDE] = config.slAtrOverride?.toString().orEmpty()
             p[KEY_RR_OVERRIDE] = config.rrOverride?.toString().orEmpty()
+            p[KEY_MAX_SAME_SIDE] = config.maxSameSidePositions
+            p[KEY_CORR_PENALTY] = config.correlationPenalty.toPlainString()
+            p[KEY_MAX_MARGIN_FRACTION] = config.maxMarginFraction.toPlainString()
+            p[KEY_REGIME_ROUTING] = config.regimeRoutingEnabled
+            p[KEY_POST_ONLY_MAKER] = config.postOnlyMakerEnabled
+            p[KEY_HARD_MARGIN_CAP] = config.hardMarginCapUsdt.toPlainString()
+            p[KEY_INTELLIGENCE_MODE] = config.intelligenceMode.id
+            p[KEY_AUTO_FALLBACK_PURE] = config.autoFallbackToPureOnLimit
+            p[KEY_SHADOW_AI] = config.shadowAiEnabled
+            p[KEY_AI_OVERLAY_MODE] = config.aiOverlayMode.id
+            p[KEY_AI_OVERLAY_X] = config.aiOverlayPosX.coerceIn(0f, 1f)
+            p[KEY_AI_OVERLAY_Y] = config.aiOverlayPosY.coerceIn(0f, 1f)
+            p[KEY_MAKER_TP] = config.makerTpEnabled
+            p[KEY_ORDERFLOW_FILTER] = config.orderflowFilterEnabled
+            p[KEY_RS_FUNDING_GUARD] = config.rsFundingGuardEnabled
+            p[KEY_RUNNER_MODE] = config.runnerModeEnabled
+            p[KEY_FREE_ROLL_RISK] = config.freeRollRiskEnabled
             p[KEY_LIVE_CONFIRMED] = config.liveConfirmed
         }
     }
@@ -187,6 +236,23 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_MAX_FUNDING_ABS = stringPreferencesKey("max_funding_abs")
         private val KEY_SL_ATR_OVERRIDE = stringPreferencesKey("sl_atr_override")
         private val KEY_RR_OVERRIDE = stringPreferencesKey("rr_override")
+        private val KEY_MAX_SAME_SIDE = intPreferencesKey("max_same_side_positions")
+        private val KEY_CORR_PENALTY = stringPreferencesKey("correlation_penalty")
+        private val KEY_MAX_MARGIN_FRACTION = stringPreferencesKey("max_margin_fraction")
+        private val KEY_REGIME_ROUTING = booleanPreferencesKey("regime_routing_enabled")
+        private val KEY_POST_ONLY_MAKER = booleanPreferencesKey("post_only_maker_enabled")
+        private val KEY_HARD_MARGIN_CAP = stringPreferencesKey("hard_margin_cap_usdt")
+        private val KEY_INTELLIGENCE_MODE = stringPreferencesKey("intelligence_mode")
+        private val KEY_AUTO_FALLBACK_PURE = booleanPreferencesKey("auto_fallback_pure")
+        private val KEY_SHADOW_AI = booleanPreferencesKey("shadow_ai_enabled")
+        private val KEY_AI_OVERLAY_MODE = stringPreferencesKey("ai_overlay_mode")
+        private val KEY_AI_OVERLAY_X = floatPreferencesKey("ai_overlay_pos_x")
+        private val KEY_AI_OVERLAY_Y = floatPreferencesKey("ai_overlay_pos_y")
+        private val KEY_MAKER_TP = booleanPreferencesKey("maker_tp_enabled")
+        private val KEY_ORDERFLOW_FILTER = booleanPreferencesKey("orderflow_filter_enabled")
+        private val KEY_RS_FUNDING_GUARD = booleanPreferencesKey("rs_funding_guard_enabled")
+        private val KEY_RUNNER_MODE = booleanPreferencesKey("runner_mode_enabled")
+        private val KEY_FREE_ROLL_RISK = booleanPreferencesKey("free_roll_risk_enabled")
         private val KEY_LIVE_CONFIRMED = booleanPreferencesKey("live_confirmed")
     }
 }

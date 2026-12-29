@@ -12,12 +12,14 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.nexo.binance.BotApplication
 import com.nexo.binance.MainActivity
 import com.nexo.binance.R
 import com.nexo.binance.core.data.runtime.BotRuntimeManager
+import com.nexo.binance.core.model.LogLevel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +38,7 @@ class BotForegroundService : Service() {
     private var observerJob: Job? = null
     private lateinit var runtime: BotRuntimeManager
     private var connectivityManager: ConnectivityManager? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             runtime.onNetworkAvailable()
@@ -56,6 +59,7 @@ class BotForegroundService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 runtime.stopBot()
+                releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -67,6 +71,7 @@ class BotForegroundService : Service() {
             }
             else -> {
                 promoteToForeground()
+                acquireWakeLock()
                 runtime.startBot()
                 observeRuntimeUpdates()
             }
@@ -74,11 +79,43 @@ class BotForegroundService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        runtime.logEvent(
+            LogLevel.CRITICAL,
+            "SYS",
+            "Android đã chạm giới hạn chạy nền dataSync (6h/24h, type=$fgsType) — BotFT tự dừng an toàn để tránh bị kill đột ngột",
+            isTradeEvent = true
+        )
+        runtime.stopBot()
+        releaseWakeLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onDestroy() {
+        releaseWakeLock()
         runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
         observerJob?.cancel()
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BotFT:TradingLoop").apply {
+                setReferenceCounted(false)
+                acquire(6L * 3_600_000L)
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+            wakeLock = null
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

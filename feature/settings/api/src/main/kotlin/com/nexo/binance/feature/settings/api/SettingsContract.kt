@@ -1,7 +1,9 @@
 package com.nexo.binance.feature.settings.api
 
+import com.nexo.binance.core.model.AiOverlayMode
 import com.nexo.binance.core.model.AppLanguage
 import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotIntelligenceMode
 import com.nexo.binance.core.model.BotMode
 import com.nexo.binance.core.model.BotScenarioPreset
 import com.nexo.binance.core.model.EntryOrderType
@@ -65,6 +67,28 @@ sealed interface SettingsUiEvent {
     data class SetAiAutoTuner(val enabled: Boolean) : SettingsUiEvent
     data class SetAiPostTradeCoach(val enabled: Boolean) : SettingsUiEvent
     data class SetSmartScanner(val enabled: Boolean) : SettingsUiEvent
+    data class SetRegimeRouting(val enabled: Boolean) : SettingsUiEvent
+    data class SetPostOnlyMaker(val enabled: Boolean) : SettingsUiEvent
+    data class SetIntelligenceMode(val mode: BotIntelligenceMode) : SettingsUiEvent
+    data class SetAutoFallbackPure(val enabled: Boolean) : SettingsUiEvent
+    data class SetShadowAi(val enabled: Boolean) : SettingsUiEvent
+    data class SetAiOverlayMode(val mode: AiOverlayMode) : SettingsUiEvent
+    data class SetMakerTp(val enabled: Boolean) : SettingsUiEvent
+    data class SetOrderflowFilter(val enabled: Boolean) : SettingsUiEvent
+    data class SetRsFundingGuard(val enabled: Boolean) : SettingsUiEvent
+    data class SetRunnerMode(val enabled: Boolean) : SettingsUiEvent
+    data class SetFreeRollRisk(val enabled: Boolean) : SettingsUiEvent
+    data class UpdateAdvancedRules(
+        val minAtrPct: String,
+        val maxAtrPct: String,
+        val maxSlPct: String,
+        val maxMarginFractionPct: String,
+        val maxSameSide: String,
+        val correlationPenalty: String,
+        val hardMarginCapUsdt: String,
+        val slAtrOverride: String,
+        val rrOverride: String
+    ) : SettingsUiEvent
     data class ApplyScenarioPreset(val preset: BotScenarioPreset) : SettingsUiEvent
     data class SetDangerMarketMode(val enabled: Boolean) : SettingsUiEvent
     data class UpdateRiskFields(

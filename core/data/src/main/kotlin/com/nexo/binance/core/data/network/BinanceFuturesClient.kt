@@ -55,6 +55,9 @@ class BinanceFuturesClient(
         private set
 
     fun currentOffsetMs(): Long = timeOffsetMs
+    internal fun botMode(): BotMode = mode
+    internal fun hasCredentials(): Boolean = apiKey.isNotBlank() && apiSecret.isNotBlank()
+    internal fun apiKeyValue(): String = apiKey
 
     suspend fun syncServerTime(): BinanceTimeSync = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
@@ -237,6 +240,28 @@ class BinanceFuturesClient(
         executeSigned("POST", "/fapi/v1/order", params, allowRateRetry = false)
     }
 
+    override suspend fun bestBidAsk(symbol: String): Pair<BigDecimal, BigDecimal>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = executePublic("/fapi/v1/ticker/bookTicker", mapOf("symbol" to symbol))
+            val obj = JSONObject(raw)
+            val bid = BigDecimal(obj.getString("bidPrice"))
+            val ask = BigDecimal(obj.getString("askPrice"))
+            if (bid > BigDecimal.ZERO && ask >= bid) bid to ask else null
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+    }
+
+    override suspend fun limitMakerEntry(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        price: BigDecimal,
+        clientOrderId: String
+    ): String {
+        val params = HedgeModeParams.limitMakerEntryParams(symbol, side, qty, price, clientOrderId)
+        val raw = executeSigned("POST", "/fapi/v1/order", params, allowRateRetry = false)
+        return runCatching { JSONObject(raw).optString("status", "NEW") }.getOrDefault("NEW")
+    }
+
     override suspend fun orderStatus(symbol: String, clientOrderId: String): String? = try {
         val raw = executeSigned(
             "GET",
@@ -329,7 +354,7 @@ class BinanceFuturesClient(
         return if (sawClose) TradeFillSummary(net, feeTotal, exitPx) else null
     }
 
-    private suspend fun executePublic(path: String, params: Map<String, String>): String =
+    internal suspend fun executePublic(path: String, params: Map<String, String>): String =
         withContext(Dispatchers.IO) {
             val urlBuilder = (baseUrl + path).toHttpUrl().newBuilder()
             params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
@@ -337,7 +362,7 @@ class BinanceFuturesClient(
             executeWithBackoff(req, allowRetry = true)
         }
 
-    private suspend fun executeSigned(
+    internal suspend fun executeSigned(
         method: String,
         path: String,
         params: Map<String, String>,
@@ -419,7 +444,7 @@ class BinanceFuturesClient(
     companion object {
         private const val PREFIX = "FVB7"
         private val REJECT_CODES = setOf(
-            -1013, -1102, -1106, -1111, -1116, -2013, -2019, -2022, -4003, -4046, -4061, -4164
+            -1013, -1102, -1106, -1111, -1116, -2013, -2019, -2022, -4003, -4046, -4061, -4164, -5022
         )
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()

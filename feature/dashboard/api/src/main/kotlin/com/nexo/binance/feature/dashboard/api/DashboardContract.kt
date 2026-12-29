@@ -3,6 +3,7 @@ package com.nexo.binance.feature.dashboard.api
 import com.nexo.binance.core.model.AiNewsGateStatus
 import com.nexo.binance.core.model.AiRegimeProposal
 import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotIntelligenceMode
 import com.nexo.binance.core.model.BotRuntimeStatus
 import com.nexo.binance.core.model.EquityPoint
 import com.nexo.binance.core.model.LogEvent
@@ -54,7 +55,16 @@ data class DashboardUiState(
     val showEmergencyDialog: Boolean = false,
     val aiQuotaStatus: String = "",
     val aiRegimeProposal: AiRegimeProposal? = null,
-    val smartScannerPicks: List<SmartScanPick> = emptyList()
+    val smartScannerPicks: List<SmartScanPick> = emptyList(),
+    val aiEffectiveModeLabel: String = "BOT AI",
+    val aiBreakerTripped: Boolean = false,
+    val aiBreakerReason: String = "",
+    val aiBreakerRemainingSec: Long = 0L,
+    val aiDailyQuotaText: String = "",
+    val makerFills: Int = 0,
+    val makerAttempts: Int = 0,
+    val ufrWarning: String? = null,
+    val shadowStatsText: String = ""
 )
 
 sealed interface DashboardUiEvent {
@@ -66,6 +76,8 @@ sealed interface DashboardUiEvent {
     data object ConfirmEmergencyClose : DashboardUiEvent
     data object RefreshMarket : DashboardUiEvent
     data class UpdateBatteryStatus(val unrestricted: Boolean) : DashboardUiEvent
+    data class SetIntelligenceMode(val mode: BotIntelligenceMode) : DashboardUiEvent
+    data object ResetAiBreaker : DashboardUiEvent
 }
 
 sealed interface DashboardEffect {

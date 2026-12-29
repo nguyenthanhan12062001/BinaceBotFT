@@ -84,7 +84,16 @@ class DashboardViewModel(
                     syncError = snap.lastSyncError,
                     aiQuotaStatus = snap.aiQuotaStatus,
                     aiRegimeProposal = snap.aiRegimeProposal,
-                    smartScannerPicks = snap.smartScannerPicks
+                    smartScannerPicks = snap.smartScannerPicks,
+                    aiEffectiveModeLabel = snap.aiEffectiveModeLabel,
+                    aiBreakerTripped = snap.aiBreakerTripped,
+                    aiBreakerReason = snap.aiBreakerReason,
+                    aiBreakerRemainingSec = snap.aiBreakerRemainingSec,
+                    aiDailyQuotaText = snap.aiDailyQuotaText,
+                    makerFills = snap.makerFills,
+                    makerAttempts = snap.makerAttempts,
+                    ufrWarning = snap.ufrWarning,
+                    shadowStatsText = snap.shadowStatsText
                 )
             }.collect { _state.value = it }
         }
@@ -105,6 +114,8 @@ class DashboardViewModel(
             }
             DashboardUiEvent.RefreshMarket -> viewModelScope.launch { runtime.refreshMarketReadOnly() }
             is DashboardUiEvent.UpdateBatteryStatus -> _state.update { it.copy(batteryUnrestricted = event.unrestricted) }
+            is DashboardUiEvent.SetIntelligenceMode -> viewModelScope.launch { runtime.setIntelligenceMode(event.mode) }
+            DashboardUiEvent.ResetAiBreaker -> runtime.resetAiBreaker()
         }
     }
 

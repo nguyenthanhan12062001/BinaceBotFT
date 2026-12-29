@@ -24,6 +24,14 @@ interface ExchangeClient {
     suspend fun equityBalance(): BigDecimal
     suspend fun positions(): Map<Pair<String, PositionSide>, Pair<BigDecimal, BigDecimal>>
     suspend fun market(symbol: String, side: PositionSide, qty: BigDecimal, clientOrderId: String, close: Boolean = false)
+    suspend fun bestBidAsk(symbol: String): Pair<BigDecimal, BigDecimal>? = null
+    suspend fun limitMakerEntry(
+        symbol: String,
+        side: PositionSide,
+        qty: BigDecimal,
+        price: BigDecimal,
+        clientOrderId: String
+    ): String = throw ExchangeException.Rejected("LIMIT_MAKER not supported on this exchange")
     suspend fun orderStatus(symbol: String, clientOrderId: String): String?
     suspend fun protections(symbol: String, side: PositionSide): List<ProtectionOrder>
     suspend fun protect(symbol: String, side: PositionSide, orderType: String, triggerPrice: BigDecimal, clientAlgoId: String)

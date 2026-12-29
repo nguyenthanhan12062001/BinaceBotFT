@@ -9,6 +9,9 @@ import com.nexo.binance.core.model.AiWatchAction
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.ClosedTradeRecord
+import com.nexo.binance.core.data.runtime.AiSkillId
+import com.nexo.binance.core.data.runtime.AiSkillLoader
+import com.nexo.binance.core.model.OrderflowSnapshot
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.PositionSlot
 import com.nexo.binance.core.model.StrategyId
@@ -32,7 +35,8 @@ internal object AiAutopilotCodec {
         newsStatus: AiNewsGateStatus?,
         fundingRate: Double?,
         spreadPct: Double?,
-        memoryContext: String = ""
+        memoryContext: String = "",
+        orderflow: OrderflowSnapshot? = null
     ): String {
         val last = signalFrame.lastOrNull()
         val tail = signalFrame.takeLast(8).joinToString(" | ") { ac ->
@@ -45,14 +49,20 @@ internal object AiAutopilotCodec {
         } ?: "N/A"
         val newsLine = newsStatus?.let { "${it.riskLevel.name}/${it.sentiment.name}: ${it.summaryVi}" } ?: "NORMAL"
         val memBlock = if (memoryContext.isNotBlank()) "\n$memoryContext\n" else ""
+        val flowLine = orderflow?.let { f ->
+            "OI_chg=${f.oiChangePct?.let { "${fmt(it)}%" } ?: "-"}, TakerB/S=${f.takerBuySellRatio?.let(::fmt) ?: "-"}, TopL/S=${f.topTraderLongRatio?.let(::fmt) ?: "-"}, Fund7dAvg=${f.fundingAvg7d?.let { String.format(Locale.US, "%.4f%%", it * 100) } ?: "-"}, Liq1m(L/S)=${fmt(f.liqLongUsd1m)}/${fmt(f.liqShortUsd1m)}$"
+        } ?: "N/A"
+        val skill = AiSkillLoader.bundleFor(AiSkillId.ENTRY_AUDIT, AiSkillId.ORDERFLOW, AiSkillId.RISK_FEE_GUARD)
+        val skillBlock = if (skill.isNotBlank()) "$skill\n\n" else ""
 
         return """
-You are BotFT Pre-Entry Risk Filter. Decide quickly whether to ALLOW or SKIP this validated strategy signal, and optionally scale risk (0.5 to 1.25).
-Respect MISTAKE warnings in LONG-TERM MEMORY: SKIP or reduce riskScale=0.5..0.7 if this setup repeats a past losing mistake, wick exhaustion, news headwind, or adverse funding.
+${skillBlock}You are BotFT Pre-Entry Risk Filter. Decide whether to ALLOW or SKIP this validated signal, and scale risk (0.5 to 1.25).
+Respect MISTAKE warnings AND favor verified WIN_PATTERN edges when orderflow & fees agree.
 
 SIGNAL: $symbol ${side.id} via ${strategy.displayLabel}
 LAST METRICS: ATR=${last?.atrPct?.let { fmt(it * 100) } ?: "-"}% RSI=${last?.rsi?.let(::fmt) ?: "-"} ADX=${last?.adx?.let(::fmt) ?: "-"} VWAP=${last?.vwap?.let(::fmt) ?: "-"}
 TELEMETRY: Funding=${fundingRate?.let { String.format(Locale.US, "%.4f%%", it * 100) } ?: "-"}, Spread=${spreadPct?.let { String.format(Locale.US, "%.4f%%", it * 100) } ?: "-"}
+ORDERFLOW: $flowLine
 HIGHER TF TREND: $trendInfo
 RECENT BARS: $tail
 NEWS CONTEXT: $newsLine
@@ -62,7 +72,8 @@ Return STRICT JSON only:
   "allow": true | false,
   "riskScale": 0.5..1.25,
   "confidence": 0..100,
-  "reason_vi": "1 câu ngắn tiếng Việt"
+  "reason_vi": "1 câu ngắn tiếng Việt",
+  "invalidation_thesis_vi": "Điều kiện giá/chỉ báo cụ thể làm mất hiệu lực lệnh"
 }
         """.trimIndent()
     }
@@ -71,7 +82,8 @@ Return STRICT JSON only:
         allow = json.optBoolean("allow", true),
         riskScale = json.optDouble("riskScale", 1.0).coerceIn(0.5, 1.25),
         confidence = json.optInt("confidence", 60).coerceIn(0, 100),
-        reasonVi = json.optString("reason_vi", "OK")
+        reasonVi = json.optString("reason_vi", "OK"),
+        invalidationThesisVi = json.optString("invalidation_thesis_vi", "")
     )
 
     fun buildPositionWatcherPrompt(
@@ -91,8 +103,11 @@ Return STRICT JSON only:
         val newsLine = newsStatus?.let { "${it.riskLevel.name}/${it.sentiment.name}: ${it.summaryVi}" } ?: "No breaking alert"
         val memBlock = if (memoryContext.isNotBlank()) "\n$memoryContext\n" else ""
 
+        val skill = AiSkillLoader.bundleFor(AiSkillId.EXIT_BLUEPRINT)
+        val skillBlock = if (skill.isNotBlank()) "$skill\n\n" else ""
+
         return """
-You are BotFT Active Position Watcher. Protect open positions conservatively.
+${skillBlock}You are BotFT Active Position Watcher. Protect open positions conservatively.
 Rules:
 - Use "HOLD" by default unless price/structure/past-mistake pattern warrants action.
 - Use "MOVE_BE" only if position is comfortably > +0.5R and breakeven is false.
@@ -146,8 +161,11 @@ Return STRICT JSON only:
         val newsLine = newsStatus?.let { "${it.riskLevel.name}/${it.sentiment.name}: ${it.summaryVi}" } ?: "NORMAL"
         val memBlock = if (memoryContext.isNotBlank()) "\n$memoryContext\n" else ""
 
+        val skill = AiSkillLoader.bundleFor(AiSkillId.BACKTEST_AUDIT, AiSkillId.RISK_FEE_GUARD)
+        val skillBlock = if (skill.isNotBlank()) "$skill\n\n" else ""
+
         return """
-You are BotFT Regime Auto-Tuner. Recommend optimal BotConfig adjustments for the current market regime, avoiding configs that failed in LONG-TERM MEMORY. Your proposal will be backtest-verified automatically before being applied.
+${skillBlock}You are BotFT Regime Auto-Tuner. Recommend optimal BotConfig adjustments for the current market regime, avoiding configs that failed in LONG-TERM MEMORY and leaning into verified WIN_PATTERNs. Your proposal will be backtest-verified automatically before being applied.
 Allowed targetInterval: "1m", "5m", "15m".
 Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION", "VOLATILITY_SPIKE".
 
@@ -203,8 +221,18 @@ Return STRICT JSON only:
         }
         val memBlock = if (memoryContext.isNotBlank()) "\n$memoryContext\n" else ""
 
+        val lossStreak = trades.take(3).count { it.netPnl < 0 } >= 2
+        val skill = if (lossStreak) {
+            AiSkillLoader.bundleFor(AiSkillId.BIAS_JOURNAL, AiSkillId.DRAWDOWN_BREAKER)
+        } else {
+            AiSkillLoader.bundleFor(AiSkillId.BIAS_JOURNAL)
+        }
+        val skillBlock = if (skill.isNotBlank()) "$skill\n\n" else ""
+
         return """
-You are BotFT Post-Trade Coach & Mistake Learner. Audit real closed trades to diagnose fee drag, timeframe mismatch, overtrading, or wrong strategy, and distill 1 durable rule for future AI long-term memory so mistakes are NOT repeated.
+${skillBlock}You are BotFT Post-Trade Coach & Dual Learner. Audit BOTH:
+1) Loss causes (fee drag, chasing, disposition effect, fighting trend/liquidation).
+2) Strong winning edges (what generated clean profitable R trades so we can repeat them!).
 Allowed suggestedInterval: null | "1m" | "5m" | "15m".
 Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION", "VOLATILITY_SPIKE".
 
@@ -214,13 +242,14 @@ $sample
 $memBlock
 Return STRICT JSON only (concise Vietnamese):
 {
-  "summary_vi": "Nhận xét nhanh hiệu suất & tỷ lệ thắng/phí",
-  "root_cause_vi": "Sai lầm/nguyên nhân chính gây lỗ hoặc điểm mạnh nổi bật",
+  "summary_vi": "Nhận xét nhanh hiệu suất, tỷ lệ thắng/phí và điểm sáng",
+  "root_cause_vi": "Nguyên nhân chính gây lỗ HOẶC lợi thế tạo lãi lớn nổi bật",
   "recommendation_vi": "Đề xuất chỉnh khung thời gian, chiến lược hoặc Maker fee",
   "suggestedInterval": null | "1m" | "5m" | "15m",
   "suggestedStrategies": ["TREND", "VWAP_REVERSION"] | null,
   "suggestedMaker": true | false | null,
-  "learned_rule_vi": "1 câu quy tắc rút kinh nghiệm ngắn gọn để AI ghi nhớ dài hạn cho các lệnh sau",
+  "learned_category": "WIN_PATTERN" | "MISTAKE" | "LESSON",
+  "learned_rule_vi": "1 câu quy tắc ngắn gọn (rút từ sai lầm hoặc mẫu lãi tốt) để ghi nhớ dài hạn",
   "learned_rule_scope": "ALL:ALL" | "BTCUSDT:TREND" | "ETHUSDT:MEAN_REVERSION"
 }
         """.trimIndent()
@@ -244,6 +273,7 @@ Return STRICT JSON only (concise Vietnamese):
         val maker = if (json.isNull("suggestedMaker")) null else json.optBoolean("suggestedMaker")
         val rule = json.optString("learned_rule_vi", "").trim().takeIf { it.isNotBlank() && it != "null" }
         val scope = json.optString("learned_rule_scope", "").trim().takeIf { it.isNotBlank() && it != "null" }
+        val cat = json.optString("learned_category", "").trim().uppercase().takeIf { it in setOf("WIN_PATTERN", "MISTAKE", "LESSON") }
 
         return AiPostTradeAudit(
             summaryVi = json.optString("summary_vi", ""),
@@ -254,6 +284,7 @@ Return STRICT JSON only (concise Vietnamese):
             suggestedMaker = maker,
             learnedRuleVi = rule,
             learnedRuleScope = scope,
+            learnedCategory = cat,
             generatedAtMs = System.currentTimeMillis()
         )
     }

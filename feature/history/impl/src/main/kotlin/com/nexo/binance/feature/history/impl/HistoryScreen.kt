@@ -199,6 +199,35 @@ fun HistoryScreen(
                 KpiTile(s.netPnl, "${DecimalMath.formatUsdt(a.netPnl, true)} USDT", if (a.netPnl >= 0) BotColors.Profit else BotColors.Loss, Modifier.weight(1f))
                 KpiTile(s.maxDrawdown, "-${DecimalMath.formatPct(a.maxDrawdownPct)}", BotColors.Loss, Modifier.weight(1f))
             }
+            Spacer(Modifier.height(8.dp))
+            QuantCard {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    MiniMetric(
+                        label = "MFE TB",
+                        value = "+${String.format(java.util.Locale.US, "%.2f%%", a.avgMfePct)}",
+                        color = BotColors.Profit,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MiniMetric(
+                        label = "MAE TB",
+                        value = "-${String.format(java.util.Locale.US, "%.2f%%", a.avgMaePct)}",
+                        color = BotColors.Loss,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MiniMetric(
+                        label = "Fee Drag",
+                        value = "${String.format(java.util.Locale.US, "%.1f%%", a.feeDragPct)}",
+                        color = if (a.feeDragPct > 25.0) BotColors.Warning else BotColors.Cyan,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MiniMetric(
+                        label = "Exp (R)",
+                        value = String.format(java.util.Locale.US, "%+.2fR", a.expectancyR),
+                        color = if (a.expectancyR >= 0.0) BotColors.Profit else BotColors.Loss,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
 
         // Equity & Drawdown + Signed PnL Bars
@@ -301,6 +330,15 @@ private fun KpiTile(label: String, value: String, accent: Color, modifier: Modif
 }
 
 @Composable
+private fun MiniMetric(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, fontSize = 10.sp, color = BotColors.TextMuted)
+        Spacer(Modifier.height(2.dp))
+        Text(value, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = color)
+    }
+}
+
+@Composable
 private fun TradeRow(t: ClosedTradeRecord) {
     val durMin = (t.durationMs / 60_000L).coerceAtLeast(1L)
     val metaParts = buildList {
@@ -310,6 +348,9 @@ private fun TradeRow(t: ClosedTradeRecord) {
         add("Fee ${DecimalMath.formatUsdt(t.feeUsdt)}")
         if (t.slPct > 0.0) {
             add("SL ${String.format(java.util.Locale.US, "%.2f%%", t.slPct * 100)} / TP ${String.format(java.util.Locale.US, "%.2f%%", t.tpPct * 100)}")
+        }
+        if (t.mfePct > 0.0 || t.maePct > 0.0) {
+            add("MFE +${String.format(java.util.Locale.US, "%.2f%%", t.mfePct)} / MAE -${String.format(java.util.Locale.US, "%.2f%%", t.maePct)}")
         }
         add(t.exitReason)
     }

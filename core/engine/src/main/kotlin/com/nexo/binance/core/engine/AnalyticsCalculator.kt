@@ -50,6 +50,15 @@ object AnalyticsCalculator {
         val metrics = StrategyId.entries.associateWith { stId ->
             computeStrategyMetrics(sorted.filter { it.strategy == stId }, baseEquity)
         }
+        val avgMfe = sorted.map { it.mfePct }.average().takeIf { !it.isNaN() } ?: 0.0
+        val avgMae = sorted.map { it.maePct }.average().takeIf { !it.isNaN() } ?: 0.0
+        val totalFees = sorted.sumOf { it.feeUsdt }
+        val feeDrag = if (grossProfit > 0.0) min((totalFees / grossProfit) * 100.0, 999.0) else 0.0
+        val rValues = sorted.mapNotNull { t ->
+            val riskEst = t.entryPrice * t.qty * t.slPct
+            if (riskEst > 0.0) t.netPnl / riskEst else null
+        }
+        val expectancyR = if (rValues.isNotEmpty()) rValues.average() else 0.0
 
         return TradeAnalytics(
             totalTrades = sorted.size,
@@ -59,7 +68,11 @@ object AnalyticsCalculator {
             maxDrawdownPct = maxDdPct,
             equityCurve = curve,
             strategyBreakdown = breakdown,
-            strategyMetrics = metrics
+            strategyMetrics = metrics,
+            avgMfePct = avgMfe,
+            avgMaePct = avgMae,
+            feeDragPct = feeDrag,
+            expectancyR = expectancyR
         )
     }
 

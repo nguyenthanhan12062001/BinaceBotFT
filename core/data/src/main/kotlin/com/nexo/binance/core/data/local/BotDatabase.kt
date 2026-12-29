@@ -44,7 +44,9 @@ data class ClosedTradeEntity(
     val signalInterval: String = "",
     val slPct: Double = 0.0,
     val tpPct: Double = 0.0,
-    val feeTier: String = "TAKER"
+    val feeTier: String = "TAKER",
+    val mfePct: Double = 0.0,
+    val maePct: Double = 0.0
 )
 
 @Entity(tableName = "bot_logs")
@@ -102,7 +104,11 @@ data class AiMemoryEntity(
     val lessonVi: String,
     val confidence: Int,
     val hitCount: Int,
-    val updatedAtMs: Long
+    val updatedAtMs: Long,
+    val usedCount: Int = 0,
+    val winAfterApplied: Int = 0,
+    val status: String = "ACTIVE",
+    val metaJson: String = ""
 )
 
 @Dao
@@ -204,7 +210,7 @@ interface AiMemoryDao {
         CachedNewsEntity::class,
         AiMemoryEntity::class
     ],
-    version = 3,
+    version = 5,
     exportSchema = false
 )
 abstract class BotDatabase : RoomDatabase() {
@@ -220,27 +226,24 @@ abstract class BotDatabase : RoomDatabase() {
 
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `cached_news` (" +
-                        "`dedupKey` TEXT NOT NULL PRIMARY KEY, " +
-                        "`title` TEXT NOT NULL, " +
-                        "`source` TEXT NOT NULL, " +
-                        "`summary` TEXT NOT NULL, " +
-                        "`publishedAt` TEXT NOT NULL, " +
-                        "`publishedAtMs` INTEGER NOT NULL, " +
-                        "`fetchedAtMs` INTEGER NOT NULL)"
-                )
-                db.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `ai_memory` (" +
-                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
-                        "`category` TEXT NOT NULL, " +
-                        "`symbol` TEXT NOT NULL, " +
-                        "`strategyTag` TEXT NOT NULL, " +
-                        "`lessonVi` TEXT NOT NULL, " +
-                        "`confidence` INTEGER NOT NULL, " +
-                        "`hitCount` INTEGER NOT NULL, " +
-                        "`updatedAtMs` INTEGER NOT NULL)"
-                )
+                db.execSQL("CREATE TABLE IF NOT EXISTS `cached_news` (`dedupKey` TEXT NOT NULL PRIMARY KEY, `title` TEXT NOT NULL, `source` TEXT NOT NULL, `summary` TEXT NOT NULL, `publishedAt` TEXT NOT NULL, `publishedAtMs` INTEGER NOT NULL, `fetchedAtMs` INTEGER NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `ai_memory` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `category` TEXT NOT NULL, `symbol` TEXT NOT NULL, `strategyTag` TEXT NOT NULL, `lessonVi` TEXT NOT NULL, `confidence` INTEGER NOT NULL, `hitCount` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL)")
+            }
+        }
+
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `ai_memory` ADD COLUMN `usedCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `ai_memory` ADD COLUMN `winAfterApplied` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `ai_memory` ADD COLUMN `status` TEXT NOT NULL DEFAULT 'ACTIVE'")
+                db.execSQL("ALTER TABLE `ai_memory` ADD COLUMN `metaJson` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `closed_trades` ADD COLUMN `mfePct` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `closed_trades` ADD COLUMN `maePct` REAL NOT NULL DEFAULT 0.0")
             }
         }
 
@@ -250,7 +253,7 @@ abstract class BotDatabase : RoomDatabase() {
                     context.applicationContext,
                     BotDatabase::class.java,
                     "botft_local.db"
-                ).addMigrations(MIGRATION_2_3)
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(true)
                     .build().also { instance = it }
             }
@@ -279,7 +282,9 @@ class LocalBotStore(private val db: BotDatabase) {
                     signalInterval = e.signalInterval,
                     slPct = e.slPct,
                     tpPct = e.tpPct,
-                    feeTier = e.feeTier
+                    feeTier = e.feeTier,
+                    mfePct = e.mfePct,
+                    maePct = e.maePct
                 )
             }
         }
@@ -292,7 +297,8 @@ class LocalBotStore(private val db: BotDatabase) {
                 consensusCount = e.consensusCount, qty = e.qty, entryPrice = e.entryPrice,
                 exitPrice = e.exitPrice, netPnl = e.netPnl, feeUsdt = e.feeUsdt,
                 openTimeMs = e.openTimeMs, closeTimeMs = e.closeTimeMs, exitReason = e.exitReason,
-                signalInterval = e.signalInterval, slPct = e.slPct, tpPct = e.tpPct, feeTier = e.feeTier
+                signalInterval = e.signalInterval, slPct = e.slPct, tpPct = e.tpPct, feeTier = e.feeTier,
+                mfePct = e.mfePct, maePct = e.maePct
             )
         }
 
@@ -316,7 +322,9 @@ class LocalBotStore(private val db: BotDatabase) {
                 signalInterval = record.signalInterval,
                 slPct = record.slPct,
                 tpPct = record.tpPct,
-                feeTier = record.feeTier
+                feeTier = record.feeTier,
+                mfePct = record.mfePct,
+                maePct = record.maePct
             )
         )
     }
@@ -432,12 +440,12 @@ class LocalBotStore(private val db: BotDatabase) {
 
     fun observeAiMemories(): Flow<List<AiMemoryLesson>> =
         db.aiMemoryDao().observeAll().map { list ->
-            list.map { AiMemoryLesson(it.id, it.category, it.symbol, it.strategyTag, it.lessonVi, it.confidence, it.hitCount, it.updatedAtMs) }
+            list.map { AiMemoryLesson(it.id, it.category, it.symbol, it.strategyTag, it.lessonVi, it.confidence, it.hitCount, it.updatedAtMs, it.usedCount, it.winAfterApplied, it.status, it.metaJson) }
         }
 
     suspend fun loadTopAiMemories(limit: Int = 30): List<AiMemoryLesson> =
         db.aiMemoryDao().loadTop(limit).map {
-            AiMemoryLesson(it.id, it.category, it.symbol, it.strategyTag, it.lessonVi, it.confidence, it.hitCount, it.updatedAtMs)
+            AiMemoryLesson(it.id, it.category, it.symbol, it.strategyTag, it.lessonVi, it.confidence, it.hitCount, it.updatedAtMs, it.usedCount, it.winAfterApplied, it.status, it.metaJson)
         }
 
     suspend fun upsertAiMemory(lesson: AiMemoryLesson, maxKeep: Int = 30) {
@@ -450,7 +458,11 @@ class LocalBotStore(private val db: BotDatabase) {
                 lessonVi = lesson.lessonVi,
                 confidence = lesson.confidence.coerceIn(10, 99),
                 hitCount = lesson.hitCount.coerceAtLeast(1),
-                updatedAtMs = lesson.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                updatedAtMs = lesson.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                usedCount = lesson.usedCount.coerceAtLeast(0),
+                winAfterApplied = lesson.winAfterApplied.coerceAtLeast(0),
+                status = lesson.status.ifBlank { "ACTIVE" },
+                metaJson = lesson.metaJson
             )
         )
         db.aiMemoryDao().trimToTop(maxKeep)

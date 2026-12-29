@@ -473,5 +473,74 @@ class TradingEngineTest {
         assertEquals(0.012, normalPlan.slPct, 0.0001)
         assertEquals(0.025, dangerPlan.slPct, 0.0001)
     }
+
+    @Test
+    fun regimeRouter_weightsTrendingStrategiesAboveMeanReversion() {
+        val trendBar = AnalyzedCandle(
+            candle = Candle(0L, 100.0, 101.0, 99.5, 100.8, 150.0, 299_999L),
+            fastEma = 100.5, slowEma = 99.8, rsi = 60.0, volumeAvg = 100.0,
+            atr = 0.3, atrPct = 0.003, plusDi = 28.0, minusDi = 14.0, adx = 27.0,
+            bbMid = 100.0, bbUpper = 101.0, bbLower = 99.0
+        )
+        val votes = mapOf<TradingStrategy, PositionSide?>(
+            TrendStrategy() to PositionSide.LONG,
+            MeanReversionStrategy() to PositionSide.SHORT
+        )
+        val outcome = RegimeRouter.resolveWeightedVote(votes, trendBar, null, BotConfig(signalInterval = "5m"))
+        assertEquals(MarketRegime.TRENDING, outcome.regime)
+        assertEquals(PositionSide.LONG, outcome.vote?.side)
+        assertTrue(outcome.longScore > outcome.shortScore)
+    }
+
+    @Test
+    fun sizingUtils_clampsQtyToRemainingPortfolioMarginHeadroom() {
+        val cfg = BotConfig(leverage = 3, maxPortfolioMarginPct = BigDecimal("0.20"), maxOpenRiskPct = BigDecimal("0.05"))
+        val filter = ExchangeFilter("ETHUSDT", BigDecimal("0.001"), BigDecimal("0.001"), BigDecimal("100"), BigDecimal("0.01"), BigDecimal("5"))
+        // equity=1000, maxMargin=200, currentMargin=170 -> availMargin=30 -> maxNotional=90 -> at price=3000 maxQty=0.030
+        val clamped = SizingUtils.clampQtyToHeadroom(
+            desiredQty = BigDecimal("0.100"),
+            floorQty = BigDecimal("0.002"),
+            price = BigDecimal("3000"),
+            slPct = 0.01,
+            equity = BigDecimal("1000"),
+            currentRisk = BigDecimal.ZERO,
+            currentMargin = BigDecimal("170"),
+            filter = filter,
+            config = cfg
+        )
+        assertEquals(0, BigDecimal("0.030").compareTo(clamped))
+    }
+
+    @Test
+    fun smartScanner_filtersZeroVolumeAndAppliesHysteresis() {
+        val cfg = BotConfig(signalInterval = "5m")
+        fun mkSeries(vol: Double, atrPct: Double): List<AnalyzedCandle> = listOf(
+            AnalyzedCandle(
+                candle = Candle(0L, 100.0, 101.0, 99.0, 100.5, vol, 299_999L),
+                fastEma = 100.2, slowEma = 100.0, rsi = 55.0, volumeAvg = 100.0,
+                atr = 100.0 * atrPct, atrPct = atrPct, plusDi = 24.0, minusDi = 14.0, adx = 25.0,
+                bbMid = 100.0, bbUpper = 101.0, bbLower = 99.0
+            )
+        )
+        val picks = SmartSymbolScanner.rankWatchlist(
+            seriesBySymbol = mapOf("DEAD0USDT" to mkSeries(0.0, 0.005), "SOLUSDT" to mkSeries(150.0, 0.004)),
+            telemetryBySymbol = emptyMap(),
+            config = cfg,
+            maxPicks = 3
+        )
+        assertEquals(1, picks.size)
+        assertEquals("SOLUSDT", picks.first().symbol)
+
+        val noSwap = SmartSymbolScanner.selectWithHysteresis(
+            currentSymbols = listOf("BTCUSDT", "ETHUSDT", "AVAXUSDT"),
+            picks = listOf(
+                com.nexo.binance.core.model.SmartScanPick("SOLUSDT", 10.5, 0.004, 25.0, ""),
+                com.nexo.binance.core.model.SmartScanPick("AVAXUSDT", 9.8, 0.004, 24.0, "")
+            ),
+            targetSize = 3,
+            minScoreAdvantage = 2.0
+        )
+        assertEquals(null, noSwap)
+    }
 }
 

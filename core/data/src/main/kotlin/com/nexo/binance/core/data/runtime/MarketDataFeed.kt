@@ -3,12 +3,14 @@ package com.nexo.binance.core.data.runtime
 import com.nexo.binance.core.common.Indicators
 import com.nexo.binance.core.data.network.BinanceFuturesClient
 import com.nexo.binance.core.data.network.BinanceStreamEvent
+import com.nexo.binance.core.data.network.BinanceTelemetryClient
 import com.nexo.binance.core.data.network.BinanceWebSocketClient
 import com.nexo.binance.core.engine.StrategyRegistry
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.Candle
 import com.nexo.binance.core.model.LogLevel
+import com.nexo.binance.core.model.OrderflowSnapshot
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.SymbolMarketSnapshot
 import com.nexo.binance.core.model.TrendCandle
@@ -46,14 +48,30 @@ internal class MarketDataFeed(
     private val liveMarkPrices = mutableMapOf<String, Double>()
     private val fundingBySymbol = mutableMapOf<String, Double>()
     private val spreadBySymbol = mutableMapOf<String, Double>()
+    private val spreadUpdatedMsBySymbol = mutableMapOf<String, Long>()
+    private val bestBidAskBySymbol = mutableMapOf<String, Pair<Double, Double>>()
+    private val orderflowBySymbol = mutableMapOf<String, OrderflowSnapshot>()
+    private val liqEventsBySymbol = mutableMapOf<String, ArrayDeque<Triple<Long, String, Double>>>()
     private val lastAtrPctBySymbol = mutableMapOf<String, Double>()
     private var lastTelemetryFetchMs: Long = 0L
+    private var lastOrderflowFetchMs: Long = 0L
     private var lastStaleFallbackLogMs: Long = 0L
 
     fun liveMarkPrice(symbol: String): Double? = liveMarkPrices[symbol]
     fun latestCandle(symbol: String): Candle? = latestCandleBySymbol[symbol]
     fun telemetryFor(symbol: String): Pair<Double?, Double?> = fundingBySymbol[symbol] to spreadBySymbol[symbol]
+    fun liveBestBidAsk(symbol: String): Pair<Double, Double>? = bestBidAskBySymbol[symbol]
     fun atrPctFor(symbol: String): Double? = lastAtrPctBySymbol[symbol]
+    fun orderflowFor(symbol: String): OrderflowSnapshot? {
+        val now = System.currentTimeMillis()
+        val base = orderflowBySymbol[symbol] ?: OrderflowSnapshot(symbol = symbol)
+        val (l1, s1, l5, s5) = synchronized(liqEventsBySymbol) { summarizeLiq(symbol, now) }
+        val ba = bestBidAskBySymbol[symbol]
+        return base.copy(
+            liqLongUsd1m = l1, liqShortUsd1m = s1, liqLongUsd5m = l5, liqShortUsd5m = s5,
+            bestBid = ba?.first, bestAsk = ba?.second, spreadPct = spreadBySymbol[symbol]
+        )
+    }
     fun lastCandleOpenTime(symbol: String): Long? = lastCandleBySymbol[symbol]
     fun setLastCandleOpenTime(symbol: String, openTimeMs: Long) {
         lastCandleBySymbol[symbol] = openTimeMs
@@ -103,6 +121,22 @@ internal class MarketDataFeed(
                     is BinanceStreamEvent.MarkPriceUpdate -> {
                         liveMarkPrices[event.symbol] = event.markPrice
                         event.fundingRate?.let { fundingBySymbol[event.symbol] = it }
+                    }
+                    is BinanceStreamEvent.BookTickerUpdate -> {
+                        bestBidAskBySymbol[event.symbol] = event.bestBid to event.bestAsk
+                        val mid = (event.bestBid + event.bestAsk) / 2.0
+                        if (mid > 0.0) {
+                            spreadBySymbol[event.symbol] = (event.bestAsk - event.bestBid) / mid
+                            spreadUpdatedMsBySymbol[event.symbol] = System.currentTimeMillis()
+                        }
+                    }
+                    is BinanceStreamEvent.LiquidationEvent -> {
+                        synchronized(liqEventsBySymbol) {
+                            val q = liqEventsBySymbol.getOrPut(event.symbol) { ArrayDeque() }
+                            q.addLast(Triple(event.timestampMs, event.side, event.notionalUsd))
+                            val cutoff = System.currentTimeMillis() - 5 * 60_000L
+                            while (q.isNotEmpty() && q.first().first < cutoff) q.removeFirst()
+                        }
                     }
                     is BinanceStreamEvent.KlineUpdate -> {
                         synchronized(candleLock) {
@@ -159,13 +193,39 @@ internal class MarketDataFeed(
         }
     }
 
+    private fun summarizeLiq(symbol: String, nowMs: Long): List<Double> {
+        val q = liqEventsBySymbol[symbol] ?: return listOf(0.0, 0.0, 0.0, 0.0)
+        val c5 = nowMs - 5 * 60_000L
+        val c1 = nowMs - 60_000L
+        while (q.isNotEmpty() && q.first().first < c5) q.removeFirst()
+        var l1 = 0.0; var s1 = 0.0; var l5 = 0.0; var s5 = 0.0
+        for ((ts, side, usd) in q) {
+            val isLongLiq = side.equals("SELL", true) // SELL forceOrder liquidates LONG
+            if (isLongLiq) { l5 += usd; if (ts >= c1) l1 += usd }
+            else { s5 += usd; if (ts >= c1) s1 += usd }
+        }
+        return listOf(l1, s1, l5, s5)
+    }
+
     suspend fun refreshTelemetryIfDue(client: BinanceFuturesClient, cfg: BotConfig, force: Boolean) {
         val now = System.currentTimeMillis()
         if (!force && now - lastTelemetryFetchMs < 30_000L) return
         lastTelemetryFetchMs = now
         for (sym in cfg.symbols) {
             client.fetchFundingRate(sym)?.let { fundingBySymbol[sym] = it }
-            client.fetchBookSpread(sym)?.let { spreadBySymbol[sym] = it }
+            val wsSpreadFresh = (now - (spreadUpdatedMsBySymbol[sym] ?: 0L)) < 15_000L
+            if (!wsSpreadFresh || force) {
+                client.fetchBookSpread(sym)?.let { spreadBySymbol[sym] = it }
+            }
+        }
+        if (force || now - lastOrderflowFetchMs >= 10 * 60_000L) {
+            lastOrderflowFetchMs = now
+            val telemetry = BinanceTelemetryClient(client)
+            val period = if (cfg.signalInterval in setOf("5m", "15m", "30m", "1h")) cfg.signalInterval else "15m"
+            for (sym in cfg.symbols) {
+                val snap = telemetry.fetchOrderflow(sym, period)
+                orderflowBySymbol[sym] = snap
+            }
         }
     }
 
@@ -234,10 +294,13 @@ internal class MarketDataFeed(
             } ?: false
 
             val scale = profile.atrScale
+            val feeFloorAtr = com.nexo.binance.core.engine.SizingUtils.minAtrForFee(cfg)
+            val baseMinAtr = cfg.minAtrPctBase * scale
             val atrRegime = when (val a = last.atrPct) {
                 null -> "WAIT"
                 else -> when {
-                    a < cfg.minAtrPctBase * scale -> "LOW VOL"
+                    a < feeFloorAtr -> "FEE LOW"
+                    a < baseMinAtr -> "LOW VOL"
                     a > cfg.maxAtrPctBase * scale -> "HIGH VOL"
                     (last.adx ?: 0.0) < profile.minAdx -> "SIDEWAY"
                     else -> "OK"

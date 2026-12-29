@@ -36,6 +36,19 @@ sealed interface BinanceStreamEvent {
         val markPrice: Double,
         val fundingRate: Double?
     ) : BinanceStreamEvent
+
+    data class BookTickerUpdate(
+        val symbol: String,
+        val bestBid: Double,
+        val bestAsk: Double
+    ) : BinanceStreamEvent
+
+    data class LiquidationEvent(
+        val symbol: String,
+        val side: String,
+        val notionalUsd: Double,
+        val timestampMs: Long
+    ) : BinanceStreamEvent
 }
 
 /**
@@ -121,6 +134,8 @@ class BinanceWebSocketClient(
                     add("$s@kline_$lastTrendInterval")
                 }
                 add("$s@markPrice@1s")
+                add("$s@bookTicker")
+                add("$s@forceOrder")
             }
         }
         if (streams.isEmpty()) return
@@ -226,6 +241,26 @@ class BinanceWebSocketClient(
                             fundingRate = funding
                         )
                     )
+                }
+                "bookTicker" -> {
+                    val sym = data.optString("s")
+                    val bid = data.optString("b").toDoubleOrNull()
+                    val ask = data.optString("a").toDoubleOrNull()
+                    if (sym.isNotBlank() && bid != null && ask != null && bid > 0.0 && ask >= bid) {
+                        _events.tryEmit(BinanceStreamEvent.BookTickerUpdate(sym, bid, ask))
+                    }
+                }
+                "forceOrder" -> {
+                    val o = data.optJSONObject("o") ?: return
+                    val sym = o.optString("s")
+                    val side = o.optString("S")
+                    val qty = o.optString("q").toDoubleOrNull() ?: 0.0
+                    val px = o.optString("ap").toDoubleOrNull()?.takeIf { it > 0.0 }
+                        ?: o.optString("p").toDoubleOrNull() ?: 0.0
+                    val ts = o.optLong("T", System.currentTimeMillis())
+                    if (sym.isNotBlank() && qty * px > 0.0) {
+                        _events.tryEmit(BinanceStreamEvent.LiquidationEvent(sym, side, qty * px, ts))
+                    }
                 }
             }
         }.onFailure { err ->

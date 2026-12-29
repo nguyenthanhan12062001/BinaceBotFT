@@ -55,6 +55,7 @@ enum class StrategyId(val id: String, val shortCode: String, val displayLabel: S
 enum class BotScenarioPreset(val id: String) {
     CONSERVATIVE("conservative"),
     ACTIVE_OVERNIGHT("active_overnight"),
+    GROWTH_RUNNER("growth_runner"),
     DANGER_HUNTER("danger_hunter")
 }
 
@@ -204,8 +205,24 @@ data class BotConfig(
     val dangerMarketMode: Boolean = false,
     val slAtrOverride: Double? = null,
     val rrOverride: Double? = null,
+    val regimeRoutingEnabled: Boolean = true,
+    val postOnlyMakerEnabled: Boolean = true,
+    val hardMarginCapUsdt: BigDecimal = BigDecimal.ZERO,
+    val intelligenceMode: BotIntelligenceMode = BotIntelligenceMode.AI_HYBRID,
+    val autoFallbackToPureOnLimit: Boolean = true,
+    val shadowAiEnabled: Boolean = false,
+    val aiOverlayMode: AiOverlayMode = AiOverlayMode.FLOATING_PET,
+    val aiOverlayPosX: Float = 0.94f,
+    val aiOverlayPosY: Float = 0.72f,
+    // Group 1 (zero extra risk — enabled by default)
+    val makerTpEnabled: Boolean = true,
+    val orderflowFilterEnabled: Boolean = true,
+    val rsFundingGuardEnabled: Boolean = true,
+    // Group 2 (higher upside + higher variance — separate opt-in toggle / GROWTH_RUNNER preset)
+    val runnerModeEnabled: Boolean = false,
+    val freeRollRiskEnabled: Boolean = false,
     val liveConfirmed: Boolean = false,
-    val version: String = "7.3.0"
+    val version: String = "7.6.0"
 ) {
     val activeProfile: TimeframeProfile get() = TimeframeProfile.forInterval(signalInterval)
     val maxDailyTrades: Int get() = maxDailyTradesOverride ?: activeProfile.maxDailyTrades
@@ -252,7 +269,9 @@ data class ExitPlan(
     val tpPct: Double,
     val breakevenMoved: Boolean = false,
     val partialTpTaken: Boolean = false,
-    val trailingAnchorPrice: Double = 0.0
+    val trailingAnchorPrice: Double = 0.0,
+    val mfePct: Double = 0.0,
+    val maePct: Double = 0.0
 )
 
 data class PositionSlot(
@@ -351,7 +370,9 @@ data class ClosedTradeRecord(
     val signalInterval: String = "",
     val slPct: Double = 0.0,
     val tpPct: Double = 0.0,
-    val feeTier: String = "TAKER"
+    val feeTier: String = "TAKER",
+    val mfePct: Double = 0.0,
+    val maePct: Double = 0.0
 ) {
     val durationMs: Long get() = (closeTimeMs - openTimeMs).coerceAtLeast(0L)
 }
@@ -457,7 +478,11 @@ data class TradeAnalytics(
     val maxDrawdownPct: Double,
     val equityCurve: List<EquityPoint>,
     val strategyBreakdown: Map<StrategyId, Double>,
-    val strategyMetrics: Map<StrategyId, StrategyMetrics> = emptyMap()
+    val strategyMetrics: Map<StrategyId, StrategyMetrics> = emptyMap(),
+    val avgMfePct: Double = 0.0,
+    val avgMaePct: Double = 0.0,
+    val feeDragPct: Double = 0.0,
+    val expectancyR: Double = 0.0
 )
 
 data class ChartMarker(

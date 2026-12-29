@@ -15,6 +15,7 @@ object SmartSymbolScanner {
         "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT",
         "AVAXUSDT", "LINKUSDT", "ADAUSDT", "SUIUSDT", "ARBUSDT", "NEARUSDT"
     )
+    val PINNED_ANCHORS: Set<String> = setOf("BTCUSDT", "ETHUSDT")
 
     fun rankWatchlist(
         seriesBySymbol: Map<String, List<AnalyzedCandle>>,
@@ -24,24 +25,26 @@ object SmartSymbolScanner {
     ): List<SmartScanPick> {
         val cost = max(0.0002, SizingUtils.effectiveRoundTripCost(config).toDouble())
         val profile = config.activeProfile
-        val minAtr = config.minAtrPctBase * profile.atrScale
+        val minAtr = maxOf(config.minAtrPctBase * profile.atrScale, SizingUtils.minAtrForFee(config))
         val maxAtr = config.maxAtrPctBase * profile.atrScale
 
         return seriesBySymbol.entries.mapNotNull { (symbol, series) ->
             val last = series.lastOrNull() ?: return@mapNotNull null
             val atrPct = last.atrPct ?: return@mapNotNull null
             val adx = last.adx ?: 15.0
-            val volRatio = last.volumeAvg?.takeIf { it > 0.0 }?.let { last.candle.volume / it } ?: 1.0
+            val volRatio = last.volumeAvg?.takeIf { it > 0.0 }?.let { last.candle.volume / it } ?: 0.0
             val (funding, spread) = telemetryBySymbol[symbol] ?: (null to null)
 
+            // Hard filter dead/zero-volume pairs (fixes Testnet Vol 0.0x picks) & excessive spread.
+            if (last.candle.volume <= 0.0 || volRatio <= 0.10) return@mapNotNull null
             if (spread != null && spread > config.maxSpreadPct) return@mapNotNull null
 
             val headroom = atrPct / cost
             var score = headroom * 1.4
 
-            // Reward sweet-spot volatility inside strategy band, penalize dead or erratic spikes unless in Danger Mode.
+            // Reward sweet-spot volatility above the fee floor; penalize sub-fee dead pairs heavily.
             score += when {
-                atrPct < minAtr -> -6.0
+                atrPct < minAtr -> -8.0
                 !config.dangerMarketMode && atrPct > maxAtr * 1.35 -> -3.0
                 else -> 4.0
             }
@@ -66,10 +69,11 @@ object SmartSymbolScanner {
 
             val reason = String.format(
                 Locale.US,
-                "ATR %.2f%% • ADX %.0f • Vol %.1fx",
+                "ATR %.2f%% • ADX %.0f • Vol %.1fx • Score %.1f",
                 atrPct * 100.0,
                 adx,
-                volRatio
+                volRatio,
+                score
             )
             SmartScanPick(
                 symbol = symbol,
@@ -79,5 +83,46 @@ object SmartSymbolScanner {
                 reason = reason
             )
         }.sortedByDescending { it.score }.take(maxPicks.coerceAtLeast(1))
+    }
+
+    /**
+     * Hysteresis watchlist update: keeps liquid anchor symbols pinned and replaces
+     * dynamic slots only when a challenger beats the incumbent by >= minScoreAdvantage.
+     * Returns null when currentSymbols should stay unchanged (avoiding needless WS reconnects).
+     */
+    fun selectWithHysteresis(
+        currentSymbols: List<String>,
+        picks: List<SmartScanPick>,
+        targetSize: Int = 3,
+        minScoreAdvantage: Double = 2.0,
+        pinnedSymbols: Set<String> = PINNED_ANCHORS
+    ): List<String>? {
+        if (picks.isEmpty()) return null
+        val pickMap = picks.associateBy { it.symbol }
+        val anchors = currentSymbols.filter { it in pinnedSymbols }.ifEmpty {
+            picks.map { it.symbol }.filter { it in pinnedSymbols }
+        }.take(2)
+        val desiredCount = targetSize.coerceAtLeast(anchors.size.coerceAtLeast(1))
+
+        val result = anchors.toMutableList()
+        val incumbents = currentSymbols.filter { it !in result }
+        val challengers = picks.map { it.symbol }.filter { it !in result }
+
+        for (inc in incumbents) {
+            if (result.size >= desiredCount) break
+            val incScore = pickMap[inc]?.score ?: Double.NEGATIVE_INFINITY
+            val bestChallenger = challengers.firstOrNull { it !in result }
+            val chalScore = bestChallenger?.let { pickMap[it]?.score } ?: Double.NEGATIVE_INFINITY
+            if (bestChallenger != null && chalScore >= incScore + minScoreAdvantage) {
+                result += bestChallenger
+            } else {
+                result += inc
+            }
+        }
+        for (ch in challengers) {
+            if (result.size >= desiredCount) break
+            if (ch !in result) result += ch
+        }
+        return if (result == currentSymbols) null else result
     }
 }

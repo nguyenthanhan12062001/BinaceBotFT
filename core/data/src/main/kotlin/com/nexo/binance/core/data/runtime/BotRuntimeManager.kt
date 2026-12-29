@@ -21,6 +21,7 @@ import com.nexo.binance.core.model.BacktestConfig
 import com.nexo.binance.core.model.BacktestGridCandidate
 import com.nexo.binance.core.model.BacktestResult
 import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotIntelligenceMode
 import com.nexo.binance.core.model.BotMode
 import com.nexo.binance.core.model.BotRuntimeStatus
 import com.nexo.binance.core.model.BotScenarioPreset
@@ -100,6 +101,12 @@ class BotRuntimeManager(
     val configState: StateFlow<BotConfig> = _configState.asStateFlow()
 
     private val marketFeed = MarketDataFeed(scope) { lvl, tag, msg, isTrade -> logEvent(lvl, tag, msg, isTrade) }
+    private val guardrails = ExchangeGuardrailsHelper(
+        scope = scope, prefs = prefs, onLog = ::logEvent,
+        onUpdate = { ufr, fills, att ->
+            _snapshot.value = _snapshot.value.copy(ufrWarning = ufr, makerFills = fills, makerAttempts = att)
+        }
+    )
     val ai = AiRuntimeCoordinator(scope, geminiClient, newsAggregator, localStore, ::handleAiNewsGate) { lvl, tag, msg ->
         logEvent(lvl, tag, msg)
     }
@@ -214,20 +221,21 @@ class BotRuntimeManager(
 
                 val exchange: ExchangeClient = if (cfg.mode == BotMode.PAPER) {
                     PaperExchange(
-                        priceProvider = { sym ->
-                            marketFeed.liveMarkPrice(sym)?.let { BigDecimal.valueOf(it) } ?: restClient.price(sym)
-                        },
+                        priceProvider = { sym -> marketFeed.liveMarkPrice(sym)?.let { BigDecimal.valueOf(it) } ?: restClient.price(sym) },
                         latestCandleProvider = { sym -> marketFeed.latestCandle(sym) },
                         initialStore = initialState.paperState,
                         feeRate = SizingUtils.effectiveFeeRate(cfg),
                         slippageRate = cfg.slippageRate,
-                        simulateWicks = { _configState.value.paperWickSimulation }
+                        simulateWicks = { _configState.value.paperWickSimulation },
+                        makerFeeRate = cfg.makerFeeRate,
+                        makerTpEnabled = { _configState.value.makerTpEnabled }
                     )
                 } else {
                     restClient
                 }
                 exchange.setup()
 
+                ai.refreshMemoryWeights()
                 val eng = TradingEngine(
                     exchange = exchange,
                     filtersProvider = { filters },
@@ -240,40 +248,35 @@ class BotRuntimeManager(
                     atrPctProvider = { sym -> marketFeed.atrPctFor(sym) },
                     btcTrendProvider = { _snapshot.value.trendBySymbol["BTCUSDT"] },
                     entryAdvisor = { sym, side, strat, sigFrame, trFrame ->
-                        val (fund, sp) = marketFeed.telemetryFor(sym)
-                        ai.evaluatePreEntry(sym, side, strat, sigFrame, trFrame, _snapshot.value.aiNewsGate, fund, sp)
-                    }
+                        RuntimeLoopHelper.routeEntryAdvisor(sym, side, strat, sigFrame, trFrame, _configState.value, ai, marketFeed, _snapshot.value.aiNewsGate)
+                    },
+                    strategyWeightProvider = { sym, strat -> ai.strategyWeightFor(sym, strat) },
+                    orderflowProvider = { sym -> marketFeed.orderflowFor(sym) },
+                    adxProvider = { sym -> _snapshot.value.analyzedBySymbol[sym]?.lastOrNull()?.adx }
                 )
                 engine = eng
+                guardrails.start(restClient, cfg)
                 marketFeed.resetBuffers()
-
                 val (initAnalyzed, initTrend, initSnaps) = marketFeed.loadMarketSnapshots(restClient, cfg, forceRest = true)
                 marketFeed.refreshTelemetryIfDue(restClient, cfg, force = true)
                 marketFeed.ensureWebSocketFor(cfg)
-
                 _snapshot.value = buildStartBootSnapshot(
                     _snapshot.value, eng.currentState(), sync.latencyMs, sync.offsetMs,
                     filters.size, initAnalyzed, initTrend, initSnaps
-                )
-                logEvent(
-                    LogLevel.INFO,
-                    "BOOT",
-                    "BotFT started [${cfg.mode.id.uppercase()} | ${cfg.signalInterval}->${cfg.activeProfile.trendInterval} | ${cfg.leverage}x ISOLATED HEDGE]"
-                )
+                ).copy(serviceStartedAtMs = System.currentTimeMillis(), fgsTimeoutWarned = false)
+                logEvent(LogLevel.INFO, "BOOT", RuntimeLoopHelper.formatBootMessage(cfg))
                 runLoop(eng, exchange, restClient)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Exception) {
                 val friendly = formatNetworkError(err)
                 _snapshot.value = _snapshot.value.copy(lastSyncError = friendly)
-                logEvent(LogLevel.CRITICAL, "BOOT", "Start failed: $friendly")
+                logEvent(LogLevel.CRITICAL, "BOOT", "Khởi động thất bại: $friendly")
             } finally {
                 marketFeed.disconnect()
                 _snapshot.value = _snapshot.value.copy(
-                    isServiceRunning = false,
-                    pauseNewEntries = false,
-                    aiAutoPaused = false,
-                    wsConnected = false,
+                    isServiceRunning = false, pauseNewEntries = false, aiAutoPaused = false, wsConnected = false,
+                    serviceStartedAtMs = 0L, fgsTimeoutWarned = false,
                     status = computeRuntimeStatus(engine?.currentState() ?: _snapshot.value.engineState, false, false)
                 )
             }
@@ -292,40 +295,29 @@ class BotRuntimeManager(
                     eq
                 }
                 marketFeed.refreshTelemetryIfDue(restClient, liveCfg, force = false)
-                if (liveCfg.aiAutoNewsGateEnabled) ai.triggerAutoGateCheckIfDue(_snapshot.value.marketSnapshots)
+                guardrails.checkUfrIfDue(restClient, liveCfg)
+                val brNow = ai.breakerStatus()
+                if (liveCfg.aiAutoNewsGateEnabled && RuntimeLoopHelper.isAiAllowed(liveCfg, brNow.tripped)) {
+                    ai.triggerAutoGateCheckIfDue(_snapshot.value.marketSnapshots)
+                }
                 val wsSilent = marketFeed.isWsSilent(System.currentTimeMillis())
                 val (analyzedMap, trendMap, snaps) = marketFeed.loadMarketSnapshots(restClient, liveCfg, forceRest = wsSilent)
                 val displayAnalyzed = marketFeed.buildChartDisplayMap(analyzedMap, liveCfg.symbols)
                 ai.recordSkipHints(snaps)
 
-                for (sym in liveCfg.symbols) {
-                    val sigList = analyzedMap[sym].orEmpty()
-                    val trList = trendMap[sym].orEmpty()
-                    if (sigList.isNotEmpty()) {
-                        val openTime = sigList.last().candle.openTimeMs
-                        val prevOpen = marketFeed.lastCandleOpenTime(sym)
-                        if (prevOpen != null && openTime != prevOpen) {
-                            engineMutex.withLock { eng.onCandle(sym, sigList, trList, _snapshot.value.pauseNewEntries) }
-                            snaps.firstOrNull { it.symbol == sym }?.let { snap ->
-                                val stateTag = if (_snapshot.value.pauseNewEntries) " [PAUSED]" else ""
-                                logEvent(LogLevel.INFO, "SCAN", "Scan $sym [${liveCfg.signalInterval}]$stateTag • ${snap.atrRegimeLabel} • ${formatScanSummary(snap)}")
-                            }
-                        }
-                        marketFeed.setLastCandleOpenTime(sym, openTime)
-                    }
+                val snapNow = _snapshot.value
+                if (RuntimeLoopHelper.shouldWarnFgsTimeout(snapNow.fgsTimeoutWarned, snapNow.serviceStartedAtMs)) {
+                    _snapshot.value = snapNow.copy(fgsTimeoutWarned = true)
+                    logEvent(LogLevel.WARN, "SYS", "Bot đã chạy 5h30m — sắp chạm giới hạn dataSync 6h/24h của Android 15+, hãy lưu ý khởi động lại khi cần", true)
                 }
-
+                RuntimeLoopHelper.processClosedCandles(liveCfg, analyzedMap, trendMap, snaps, marketFeed, _snapshot.value.pauseNewEntries, ::logEvent) { sym, sig, tr ->
+                    engineMutex.withLock { eng.onCandle(sym, sig, tr, _snapshot.value.pauseNewEntries) }
+                }
                 val st = eng.currentState()
                 ai.runAutopilotCycle(
-                    cfg = liveCfg,
-                    slots = st.slots,
-                    consecutiveLosses = st.consecutiveLosses,
-                    analyzedMap = analyzedMap,
-                    snaps = snaps,
-                    newsGate = _snapshot.value.aiNewsGate,
-                    restClient = restClient,
-                    localStore = localStore,
-                    marketFeed = marketFeed,
+                    cfg = liveCfg, slots = st.slots, consecutiveLosses = st.consecutiveLosses,
+                    analyzedMap = analyzedMap, snaps = snaps, newsGate = _snapshot.value.aiNewsGate,
+                    restClient = restClient, localStore = localStore, marketFeed = marketFeed,
                     applyWatchAdvice = { adv -> engineMutex.withLock { eng.applyAiWatchAdvice(adv) } },
                     onVerifiedTunerApply = { prop, nextCfg ->
                         prefs.saveConfig(nextCfg)
@@ -334,12 +326,10 @@ class BotRuntimeManager(
                     onTunerProposalOnly = { prop -> _snapshot.value = _snapshot.value.copy(aiRegimeProposal = prop) },
                     onSmartPicks = { picks ->
                         _snapshot.value = _snapshot.value.copy(smartScannerPicks = picks)
-                        val topSyms = picks.map { it.symbol }
-                        if (picks.isNotEmpty() && st.slots.isEmpty() && topSyms != liveCfg.symbols) {
-                            filters = restClient.fetchExchangeFilters(topSyms)
-                            prefs.saveConfig(liveCfg.copy(symbols = topSyms))
-                            logEvent(LogLevel.INFO, "SCAN", "Smart Scanner auto-selected: ${picks.joinToString { "${it.symbol}(${it.reason})" }}")
-                        }
+                        RuntimeLoopHelper.handleSmartScannerPicks(
+                            picks, liveCfg, st.slots.isNotEmpty(), restClient, prefs,
+                            onFiltersUpdated = { filters = it }, onLog = ::logEvent
+                        )
                     },
                     loadRecentTrades = { localStore.observeTrades().first() },
                     onAutoAudit = { audit -> _snapshot.value = _snapshot.value.copy(aiPostTradeAudit = audit) }
@@ -350,7 +340,14 @@ class BotRuntimeManager(
                     restClient, snaps, displayAnalyzed, trendMap, ai.quotaSummary()
                 )
                 lastEquityRecordMs = nextRecMs
-                _snapshot.value = nextSnap
+                _snapshot.value = nextSnap.copy(
+                    aiEffectiveModeLabel = RuntimeLoopHelper.effectiveModeLabel(liveCfg, brNow.tripped),
+                    aiBreakerTripped = brNow.tripped,
+                    aiBreakerReason = brNow.reason,
+                    aiBreakerRemainingSec = if (brNow.authLocked) -1L else brNow.remainingSec,
+                    aiDailyQuotaText = ai.dailyQuotaText(),
+                    shadowStatsText = ai.shadowStatsText()
+                )
                 delay((liveCfg.loopSeconds * 1000.0).toLong().coerceAtLeast(3_000L))
             } catch (ce: CancellationException) {
                 throw ce
@@ -359,13 +356,14 @@ class BotRuntimeManager(
                 val msg = formatNetworkError(err)
                 logEvent(LogLevel.WARN, "LOOP", "Loop error; retry in 8s: $msg")
                 _snapshot.value = _snapshot.value.copy(lastSyncError = msg)
-                while (networkWakeChannel.tryReceive().isSuccess) Unit
+                do { /* drain stale wakes */ } while (networkWakeChannel.tryReceive().isSuccess)
                 withTimeoutOrNull(8_000L) { networkWakeChannel.receive() }
             }
         }
     }
 
     fun stopBot() {
+        guardrails.stop()
         marketFeed.disconnect()
         loopJob?.cancel()
         loopJob = null
@@ -379,6 +377,18 @@ class BotRuntimeManager(
             status = computeRuntimeStatus(st, false, false)
         )
     }
+
+    fun resetAiBreaker() {
+        ai.resetBreaker()
+        _snapshot.value = _snapshot.value.copy(aiBreakerTripped = false, aiBreakerReason = "", aiBreakerRemainingSec = 0L)
+    }
+
+    suspend fun setIntelligenceMode(mode: BotIntelligenceMode) {
+        prefs.saveConfig(prefs.getConfig().copy(intelligenceMode = mode))
+        logEvent(LogLevel.INFO, "AI-GUARD", "Chuyển chế độ vận hành sang ${mode.labelVi}")
+    }
+    fun setAiOverlayMode(mode: com.nexo.binance.core.model.AiOverlayMode) { scope.launch { prefs.saveAiOverlayMode(mode) } }
+    fun setAiOverlayPosition(x: Float, y: Float) { scope.launch { prefs.saveAiOverlayPosition(x, y) } }
 
     fun onNetworkAvailable() {
         networkWakeChannel.trySend(Unit)
@@ -417,20 +427,15 @@ class BotRuntimeManager(
     }
 
     suspend fun closePosition(key: String) = engineMutex.withLock {
-        engine?.closeSlot(key, "manual_close")
-        engine?.currentState()?.let { st -> _snapshot.value = _snapshot.value.copy(engineState = st) }
+        engine?.closeSlot(key, "manual_close"); engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
     }
-
     suspend fun emergencyCloseAll() = engineMutex.withLock {
-        engine?.closeAllEmergency()
-        engine?.currentState()?.let { st -> _snapshot.value = _snapshot.value.copy(engineState = st) }
+        engine?.closeAllEmergency(); engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
     }
-
     suspend fun clearSafetyHalt() = engineMutex.withLock {
         val eng = engine
         if (eng != null) {
-            eng.clearHalt()
-            val st = eng.currentState()
+            eng.clearHalt(); val st = eng.currentState()
             _snapshot.value = _snapshot.value.copy(engineState = st, status = computeRuntimeStatus(st, _snapshot.value.pauseNewEntries, _snapshot.value.isServiceRunning))
         } else {
             val loaded = clearHaltOffline(prefs.getConfig(), stateStore)
@@ -438,17 +443,10 @@ class BotRuntimeManager(
             logEvent(LogLevel.WARN, "ENGINE", "Safety Halt cleared")
         }
     }
-
     suspend fun resetDailyBaseline() = engineMutex.withLock {
         val eng = engine
-        if (eng != null) {
-            eng.resetDailyBaseline()
-            _snapshot.value = _snapshot.value.copy(engineState = eng.currentState())
-        } else {
-            val reset = resetBaselineOffline(prefs.getConfig(), stateStore)
-            _snapshot.value = _snapshot.value.copy(engineState = reset)
-            logEvent(LogLevel.WARN, "ENGINE", "Day/Peak baseline reset")
-        }
+        if (eng != null) { eng.resetDailyBaseline(); _snapshot.value = _snapshot.value.copy(engineState = eng.currentState()) }
+        else { _snapshot.value = _snapshot.value.copy(engineState = resetBaselineOffline(prefs.getConfig(), stateStore)); logEvent(LogLevel.WARN, "ENGINE", "Day/Peak baseline reset") }
     }
 
     suspend fun refreshFilters(): Result<Int> = runCatching {

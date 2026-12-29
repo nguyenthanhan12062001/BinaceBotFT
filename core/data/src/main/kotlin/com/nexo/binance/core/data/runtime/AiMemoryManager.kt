@@ -1,64 +1,92 @@
 package com.nexo.binance.core.data.runtime
 
 import com.nexo.binance.core.data.local.LocalBotStore
+import com.nexo.binance.core.model.AiMarketBias
 import com.nexo.binance.core.model.AiMemoryLesson
 import com.nexo.binance.core.model.AiNewsGateStatus
 import com.nexo.binance.core.model.AiPostTradeAudit
 import com.nexo.binance.core.model.AiRegimeProposal
 import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.StrategyId
+import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Provides AI Long-Term Memory and Self-Learning from Mistakes:
- * - Aggregates 30-day closed trade outcomes by (Symbol x Strategy)
- * - Persists distilled MISTAKE / LESSON / REGIME_RULE / MACRO_THESIS rules in Room
- * - Reinforces rules confirmed by future outcomes and decays/removes stale ones
- * - Injects relevant memory + mistake warnings into Pre-Entry, Watcher, Tuner, Chart & Coach prompts.
+ * Provides AI Long-Term Memory with DUAL LEARNING (Mistakes AND Winning Edge Patterns),
+ * lesson outcome verification (demotes ineffective lessons), and verifiable macro theses.
  */
 class AiMemoryManager(
     private val localStore: LocalBotStore
 ) {
-    /**
-     * Builds a compact, grounded memory block combining:
-     * 1) Real 30d performance scorecard across (Symbol x Strategy)
-     * 2) Top matching distilled lessons & past mistake alerts
-     */
+    @Volatile private var cachedWeights: Map<Pair<String, StrategyId>, Double> = emptyMap()
+
+    fun weightFor(symbol: String, strategy: StrategyId): Double =
+        cachedWeights[symbol.uppercase() to strategy] ?: 1.0
+
+    fun refreshWeightsCache(trades: List<ClosedTradeRecord>) {
+        val cutoff = System.currentTimeMillis() - 30L * 86_400_000L
+        val recent = trades.filter { it.closeTimeMs >= cutoff }
+        val next = mutableMapOf<Pair<String, StrategyId>, Double>()
+        recent.groupBy { it.symbol.uppercase() to it.strategy }.forEach { (key, list) ->
+            if (list.size < 3) return@forEach
+            val wins = list.count { it.netPnl > 0 }
+            val wr = wins.toDouble() / list.size
+            val gp = list.filter { it.netPnl > 0 }.sumOf { it.netPnl }
+            val gl = list.filter { it.netPnl < 0 }.sumOf { abs(it.netPnl) }
+            val pf = if (gl > 0) gp / gl else if (gp > 0) 2.5 else 0.0
+            val mult = when {
+                pf >= 1.5 && wr >= 0.50 -> 1.30
+                pf >= 1.15 -> 1.12
+                pf < 0.70 || wr < 0.30 -> 0.60
+                pf < 0.90 -> 0.80
+                else -> 1.0
+            }
+            next[key] = mult
+        }
+        cachedWeights = next
+    }
+
     suspend fun buildMemoryContext(
         symbol: String? = null,
         strategy: StrategyId? = null,
         recentTrades: List<ClosedTradeRecord>? = null
     ): String {
-        val memories = runCatching { localStore.loadTopAiMemories(24) }.getOrDefault(emptyList())
-        val relevant = memories.filter { m ->
-            val symMatch = symbol == null || m.symbol == "ALL" || m.symbol.equals(symbol, true)
-            val stratMatch = strategy == null || m.strategyTag == "ALL" || m.strategyTag.equals(strategy.name, true)
-            symMatch && stratMatch
-        }.take(6)
+        val memories = runCatching { localStore.loadTopAiMemories(30) }.getOrDefault(emptyList())
+        val active = memories.filter { m ->
+            m.status != "DEMOTED" &&
+                (symbol == null || m.symbol == "ALL" || m.symbol.equals(symbol, true)) &&
+                (strategy == null || m.strategyTag == "ALL" || m.strategyTag.equals(strategy.name, true))
+        }
+        val relevant = (active.filter { it.category == "WIN_PATTERN" }.take(2) +
+            active.filter { it.category == "MISTAKE" }.take(2) +
+            active.filter { it.category != "WIN_PATTERN" && it.category != "MISTAKE" }.take(2))
+            .distinctBy { it.id }
+            .take(6)
 
         val trades = recentTrades.orEmpty()
         val scorecard = if (trades.isNotEmpty()) buildPerformanceScorecard(trades, symbol, strategy) else ""
-        if (relevant.isEmpty() && scorecard.isBlank()) return ""
+        val macroAcc = computeMacroAccuracy(memories)
+        if (relevant.isEmpty() && scorecard.isBlank() && macroAcc.isBlank()) return ""
 
         return buildString {
             if (scorecard.isNotBlank()) {
                 appendLine("30D PERFORMANCE SCORECARD:")
                 appendLine(scorecard)
             }
+            if (macroAcc.isNotBlank()) {
+                appendLine("MACRO VERIFICATION: $macroAcc")
+            }
             if (relevant.isNotEmpty()) {
-                appendLine("LONG-TERM AI MEMORY & PAST MISTAKES:")
+                appendLine("LONG-TERM MEMORY (WIN_PATTERNS & MISTAKES):")
                 relevant.forEach { m ->
-                    appendLine("- [${m.category} ${m.symbol}/${m.strategyTag} conf=${m.confidence}% x${m.hitCount}] ${m.lessonVi}")
+                    val stats = if (m.usedCount > 0) " wr=${m.winAfterApplied}/${m.usedCount}" else ""
+                    appendLine("- [${m.category} ${m.symbol}/${m.strategyTag} conf=${m.confidence}%$stats] ${m.lessonVi}")
                 }
             }
         }.trim()
     }
 
-    /**
-     * Deterministic feedback hook invoked every time a real/paper position closes.
-     * Learns immediately from repeated mistakes, fee drag, and validates/decays existing rules.
-     */
     suspend fun learnFromClosedTrade(
         closed: ClosedTradeRecord,
         recentTrades: List<ClosedTradeRecord>,
@@ -69,45 +97,88 @@ class AiMemoryManager(
         val sameBucket = recentTrades.filter {
             it.closeTimeMs >= cutoff30d && it.symbol == closed.symbol && it.strategy == closed.strategy
         }
+        refreshWeightsCache(listOf(closed) + recentTrades)
         val bucketPlus = (listOf(closed) + sameBucket).distinctBy { it.id }
+        val isWin = closed.netPnl > 0
 
-        // 1) Reinforce or decay existing memories matching this trade's scope
+        // 1) Verify & reinforce/demote existing memories matching this trade's scope
         val existing = runCatching { localStore.loadTopAiMemories(30) }.getOrDefault(emptyList())
         for (m in existing) {
             val matchesScope = (m.symbol == "ALL" || m.symbol == closed.symbol) &&
                 (m.strategyTag == "ALL" || m.strategyTag == closed.strategy.name)
             if (!matchesScope || m.category == "MACRO_THESIS") continue
+            val nextUsed = m.usedCount + 1
+            val nextWins = if (isWin) m.winAfterApplied + 1 else m.winAfterApplied
             val delta = when {
-                m.category == "MISTAKE" && closed.netPnl < 0 -> +6
-                m.category == "MISTAKE" && closed.netPnl > 0 -> -5
-                m.category != "MISTAKE" && closed.netPnl > 0 -> +4
+                m.category == "MISTAKE" && !isWin -> +6
+                m.category == "MISTAKE" && isWin -> -5
+                m.category == "WIN_PATTERN" && isWin -> +6
+                m.category == "WIN_PATTERN" && !isWin -> -6
+                isWin -> +4
                 else -> -4
             }
             val nextConf = (m.confidence + delta).coerceIn(15, 98)
-            val nextHits = if (delta > 0) m.hitCount + 1 else m.hitCount
+            val wrAfter = if (nextUsed > 0) nextWins.toDouble() / nextUsed else 1.0
+            val nextStatus = when {
+                m.category != "MISTAKE" && nextUsed >= 5 && wrAfter < 0.35 -> "DEMOTED"
+                m.category == "MISTAKE" && nextUsed >= 6 && wrAfter >= 0.65 -> "DEMOTED"
+                nextUsed >= 4 && wrAfter >= 0.55 -> "VERIFIED"
+                else -> m.status.ifBlank { "ACTIVE" }
+            }
             runCatching {
-                localStore.upsertAiMemory(m.copy(confidence = nextConf, hitCount = nextHits, updatedAtMs = now))
+                localStore.upsertAiMemory(
+                    m.copy(
+                        confidence = nextConf,
+                        hitCount = if (delta > 0) m.hitCount + 1 else m.hitCount,
+                        usedCount = nextUsed,
+                        winAfterApplied = nextWins,
+                        status = nextStatus,
+                        updatedAtMs = now
+                    )
+                )
             }
         }
 
-        // 2) Record mistake automatically on loss clusters or severe fee drag
-        if (closed.netPnl < 0) {
+        val total = bucketPlus.size
+        val wins = bucketPlus.count { it.netPnl > 0 }
+        val wrPct = if (total > 0) wins * 100.0 / total else 0.0
+        val gp = bucketPlus.filter { it.netPnl > 0 }.sumOf { it.netPnl }
+        val gl = bucketPlus.filter { it.netPnl < 0 }.sumOf { abs(it.netPnl) }
+        val pf = if (gl > 0) gp / gl else if (gp > 0) 2.5 else 0.0
+
+        // 2A) Learn from LOSS clusters & fee drag
+        if (!isWin) {
             val consecutiveLossInBucket = bucketPlus.takeWhile { it.netPnl < 0 }.size
-            val total = bucketPlus.size
-            val wins = bucketPlus.count { it.netPnl > 0 }
-            val wrPct = if (total > 0) wins * 100.0 / total else 0.0
             val grossLoss = abs(closed.netPnl)
             val highFeeDrag = closed.feeUsdt > 0 && closed.feeUsdt >= grossLoss * 0.35
-
             if (consecutiveLossInBucket >= 2 || (total >= 4 && wrPct < 35.0)) {
-                val lesson = "Tránh ${closed.symbol} ${closed.strategy.shortCode} (${closed.signalInterval.ifBlank { "cur" }}): thua $consecutiveLossInBucket lệnh liên tiếp (WR ${wrPct.toInt()}%/$total lệnh) — hạ riskScale 0.5x hoặc SKIP nếu cấu trúc yếu."
+                val lesson = "Tránh ${closed.symbol} ${closed.strategy.shortCode} (${closed.signalInterval.ifBlank { "cur" }}): thua $consecutiveLossInBucket lệnh liên tiếp (WR ${wrPct.toInt()}%/$total) — hạ riskScale 0.5x."
                 upsertMergedLesson("MISTAKE", closed.symbol, closed.strategy.name, lesson, confidence = 78, now = now)
             } else if (highFeeDrag) {
-                val lesson = "${closed.symbol} ${closed.strategy.shortCode} bị fee drag cao (${fmt(closed.feeUsdt)} USDT phí vs lỗ ${fmt(grossLoss)}) — ưu tiên LIMIT_MAKER hoặc khung lớn hơn."
+                val lesson = "${closed.symbol} ${closed.strategy.shortCode} fee drag cao (${fmt(closed.feeUsdt)} USDT phí vs lỗ ${fmt(grossLoss)}) — ưu tiên LIMIT_MAKER."
                 upsertMergedLesson("MISTAKE", closed.symbol, closed.strategy.name, lesson, confidence = 72, now = now)
             } else if (entryWasAiScaled && closed.exitReason.contains("sl", ignoreCase = true)) {
-                val lesson = "${closed.symbol} ${closed.side.id} (${closed.strategy.shortCode}) từng bị SL dù đã tăng risk — thận trọng trước kháng cự/hỗ trợ gần."
+                val lesson = "${closed.symbol} ${closed.side.id} (${closed.strategy.shortCode}) dính SL dù đã tăng risk — thận trọng trước cản gần."
                 upsertMergedLesson("MISTAKE", closed.symbol, closed.strategy.name, lesson, confidence = 66, now = now)
+            }
+        } else {
+            // 2B) Learn from WINNING trades & strong repeatable edge patterns
+            val consecutiveWins = bucketPlus.takeWhile { it.netPnl > 0 }.size
+            val riskUsd = if (closed.entryPrice > 0 && closed.slPct > 0) {
+                closed.entryPrice * closed.qty * closed.slPct
+            } else 0.0
+            val rMult = if (riskUsd > 0) closed.netPnl / riskUsd else 0.0
+            val lowFeeShare = closed.feeUsdt <= closed.netPnl * 0.20
+
+            if (rMult >= 1.2 || consecutiveWins >= 2 || (total >= 3 && pf >= 1.45 && wrPct >= 55.0)) {
+                val edgeNote = when {
+                    closed.exitReason.contains("trail", true) -> "trailing chốt sóng dài"
+                    closed.exitReason.contains("tp", true) -> "chạm đúng TP"
+                    else -> "giữ kỷ luật thoát lệnh"
+                }
+                val feeNote = if (closed.feeTier.equals("MAKER", true) && lowFeeShare) "Maker phí thấp" else closed.feeTier
+                val lesson = "Ưu tiên ${closed.symbol} ${closed.strategy.shortCode} (${closed.signalInterval.ifBlank { "cur" }}, $feeNote): lãi tốt ${if (rMult > 0) "+${fmt(rMult)}R" else "+${fmt(closed.netPnl)}$"} nhờ $edgeNote (WR ${wrPct.toInt()}%, PF ${fmt(pf)})."
+                upsertMergedLesson("WIN_PATTERN", closed.symbol, closed.strategy.name, lesson, confidence = 76, now = now)
             }
         }
     }
@@ -120,14 +191,14 @@ class AiMemoryManager(
         val strat = scopeParts.getOrNull(1)?.let { raw ->
             StrategyId.entries.firstOrNull { it.name.equals(raw, true) || it.shortCode.equals(raw, true) }?.name
         } ?: "ALL"
-        val isMistake = trades.take(3).count { it.netPnl < 0 } >= 2 || rawRule.contains("tránh", true) || rawRule.contains("lỗ", true)
-        upsertMergedLesson(
-            category = if (isMistake) "MISTAKE" else "LESSON",
-            symbol = sym,
-            strategyTag = strat,
-            lessonVi = rawRule.take(180),
-            confidence = 75
-        )
+        val cat = when (audit.learnedCategory?.uppercase()) {
+            "WIN_PATTERN" -> "WIN_PATTERN"
+            "MISTAKE" -> "MISTAKE"
+            else -> if (trades.take(3).count { it.netPnl < 0 } >= 2 || rawRule.contains("tránh", true)) "MISTAKE"
+            else if (trades.take(3).count { it.netPnl > 0 } >= 2 || rawRule.contains("ưu tiên", true)) "WIN_PATTERN"
+            else "LESSON"
+        }
+        upsertMergedLesson(cat, sym, strat, rawRule.take(180), confidence = 75)
     }
 
     suspend fun recordRegimeOutcome(proposal: AiRegimeProposal) {
@@ -136,7 +207,7 @@ class AiMemoryManager(
         val lesson = if (proposal.applied) {
             "Chế độ ${proposal.regimeLabel}: $strats (${proposal.targetInterval}, ${if (proposal.useMakerFee) "MAKER" else "TAKER"}) đạt OOS PF=$pfStr (${proposal.verifiedTrades} lệnh)."
         } else {
-            "Đề xuất ${proposal.regimeLabel} ($strats ${proposal.targetInterval}) thất bại OOS PF=$pfStr — không lặp lại trong regime tương tự."
+            "Đề xuất ${proposal.regimeLabel} ($strats ${proposal.targetInterval}) thất bại OOS PF=$pfStr — tránh lặp lại."
         }
         upsertMergedLesson(
             category = if (proposal.applied) "REGIME_RULE" else "MISTAKE",
@@ -147,10 +218,54 @@ class AiMemoryManager(
         )
     }
 
-    suspend fun recordMacroThesis(status: AiNewsGateStatus) {
+    suspend fun recordMacroThesis(status: AiNewsGateStatus, btcPrice: Double = 0.0) {
         if (status.summaryVi.isBlank()) return
+        val now = System.currentTimeMillis()
+        val meta = JSONObject().apply {
+            put("refPrice", btcPrice)
+            put("horizonMs", now + 24L * 3_600_000L)
+            put("expectedBias", status.sentiment.name)
+            put("verifiedOutcome", "PENDING")
+        }.toString()
         val lesson = "Vĩ mô (${status.sentiment.name}, ${status.macroCount} tin 3-30d): ${status.summaryVi}".take(180)
-        upsertMergedLesson("MACRO_THESIS", "ALL", "ALL", lesson, confidence = 70)
+        upsertMergedLesson("MACRO_THESIS", "ALL", "ALL", lesson, confidence = 70, now = now, metaJson = meta)
+    }
+
+    suspend fun verifyMacroIfDue(currentBtcPrice: Double): String? {
+        if (currentBtcPrice <= 0.0) return null
+        val now = System.currentTimeMillis()
+        val all = runCatching { localStore.loadTopAiMemories(30) }.getOrDefault(emptyList())
+        val thesis = all.firstOrNull { it.category == "MACRO_THESIS" && it.metaJson.isNotBlank() } ?: return null
+        val meta = runCatching { JSONObject(thesis.metaJson) }.getOrNull() ?: return null
+        if (meta.optString("verifiedOutcome") != "PENDING") return null
+        val horizonMs = meta.optLong("horizonMs", 0L)
+        val refPx = meta.optDouble("refPrice", 0.0)
+        if (horizonMs <= 0L || now < horizonMs || refPx <= 0.0) return null
+
+        val bias = AiMarketBias.fromRaw(meta.optString("expectedBias", "NEUTRAL"))
+        val pctMove = (currentBtcPrice - refPx) / refPx * 100.0
+        val hit = when (bias) {
+            AiMarketBias.BULLISH -> pctMove >= 0.3
+            AiMarketBias.BEARISH -> pctMove <= -0.3
+            AiMarketBias.NEUTRAL -> abs(pctMove) < 1.8
+        }
+        val outcome = if (hit) "HIT" else "MISS"
+        meta.put("verifiedOutcome", outcome)
+        meta.put("actualMovePct", pctMove)
+        val nextConf = (thesis.confidence + if (hit) 6 else -8).coerceIn(20, 95)
+        runCatching {
+            localStore.upsertAiMemory(thesis.copy(confidence = nextConf, status = if (hit) "VERIFIED" else "ACTIVE", metaJson = meta.toString(), updatedAtMs = now))
+        }
+        return "Dự báo vĩ mô ${bias.name} 24h: $outcome (BTC ${if (pctMove >= 0) "+" else ""}${fmt(pctMove)}%)"
+    }
+
+    private fun computeMacroAccuracy(memories: List<AiMemoryLesson>): String {
+        val verified = memories.filter { it.category == "MACRO_THESIS" && it.metaJson.isNotBlank() }.mapNotNull {
+            runCatching { JSONObject(it.metaJson).optString("verifiedOutcome") }.getOrNull()
+        }.filter { it == "HIT" || it == "MISS" }
+        if (verified.isEmpty()) return ""
+        val hits = verified.count { it == "HIT" }
+        return "$hits/${verified.size} thesis đúng (${hits * 100 / verified.size}%)"
     }
 
     private suspend fun upsertMergedLesson(
@@ -159,18 +274,21 @@ class AiMemoryManager(
         strategyTag: String,
         lessonVi: String,
         confidence: Int,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        metaJson: String = ""
     ) {
         val all = runCatching { localStore.loadTopAiMemories(30) }.getOrDefault(emptyList())
         val match = all.firstOrNull {
             it.category == category && it.symbol == symbol && it.strategyTag == strategyTag &&
-                (it.lessonVi.take(28).equals(lessonVi.take(28), true) || category == "MACRO_THESIS")
+                (it.lessonVi.take(28).equals(lessonVi.take(28), true) || (category == "MACRO_THESIS" && it.metaJson.contains("PENDING")))
         }
         val merged = if (match != null) {
             match.copy(
                 lessonVi = lessonVi,
                 confidence = (match.confidence + 5).coerceAtMost(96),
                 hitCount = match.hitCount + 1,
+                status = "ACTIVE",
+                metaJson = metaJson.ifBlank { match.metaJson },
                 updatedAtMs = now
             )
         } else {
@@ -181,7 +299,8 @@ class AiMemoryManager(
                 lessonVi = lessonVi,
                 confidence = confidence,
                 hitCount = 1,
-                updatedAtMs = now
+                updatedAtMs = now,
+                metaJson = metaJson
             )
         }
         runCatching { localStore.upsertAiMemory(merged) }
@@ -197,12 +316,8 @@ class AiMemoryManager(
         if (recent.isEmpty()) return ""
         val grouped = recent.groupBy { it.symbol to it.strategy }
             .entries
-            .sortedByDescending { (k, v) ->
-                val boost = if (k.first == focusSym || k.second == focusStrat) 1000 else 0
-                boost + v.size
-            }
+            .sortedByDescending { (k, v) -> (if (k.first == focusSym || k.second == focusStrat) 1000 else 0) + v.size }
             .take(5)
-
         return grouped.joinToString("\n") { (pair, list) ->
             val wins = list.count { it.netPnl > 0 }
             val net = list.sumOf { it.netPnl }

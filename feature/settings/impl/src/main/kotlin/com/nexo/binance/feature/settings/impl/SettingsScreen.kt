@@ -184,18 +184,37 @@ fun SettingsScreen(
             Spacer(Modifier.height(10.dp))
             Text(s.scenarioPresetsTitle, fontSize = 11.sp, color = BotColors.TextSecondary)
             Spacer(Modifier.height(6.dp))
-            val isDangerPreset = st.config.dangerMarketMode
-            val isOvernightPreset = !st.config.dangerMarketMode && !st.config.strictEntryFiltersEnabled && st.config.activeStrategies.size >= 5
-            val isSafePreset = !st.config.dangerMarketMode && st.config.strictEntryFiltersEnabled && st.config.requireConsensus
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SettingsPillButton(s.presetConservative, isSafePreset, BotColors.Profit, Modifier.weight(1f), leadingIcon = Icons.Filled.Shield, testTag = "preset_conservative") {
-                    viewModel.onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.CONSERVATIVE))
+            val cfg = st.config
+            val activePreset = when {
+                cfg.dangerMarketMode -> BotScenarioPreset.DANGER_HUNTER
+                cfg.runnerModeEnabled && cfg.freeRollRiskEnabled -> BotScenarioPreset.GROWTH_RUNNER
+                !cfg.strictEntryFiltersEnabled && cfg.activeStrategies.size >= 5 -> BotScenarioPreset.ACTIVE_OVERNIGHT
+                cfg.strictEntryFiltersEnabled && cfg.btcMacroFilterEnabled -> BotScenarioPreset.CONSERVATIVE
+                else -> null
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsPillButton(s.presetConservative, activePreset == BotScenarioPreset.CONSERVATIVE, BotColors.Profit, Modifier.weight(1f), leadingIcon = Icons.Filled.Shield, testTag = "preset_conservative") {
+                        viewModel.onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.CONSERVATIVE))
+                    }
+                    SettingsPillButton(s.presetOvernight, activePreset == BotScenarioPreset.ACTIVE_OVERNIGHT, BotColors.Cyan, Modifier.weight(1f), leadingIcon = Icons.Filled.Schedule, testTag = "preset_overnight") {
+                        viewModel.onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.ACTIVE_OVERNIGHT))
+                    }
                 }
-                SettingsPillButton(s.presetOvernight, isOvernightPreset, BotColors.Cyan, Modifier.weight(1f), leadingIcon = Icons.Filled.Schedule, testTag = "preset_overnight") {
-                    viewModel.onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.ACTIVE_OVERNIGHT))
-                }
-                SettingsPillButton(s.presetDanger, isDangerPreset, BotColors.Warning, Modifier.weight(1f), leadingIcon = Icons.Filled.Warning, testTag = "preset_danger") {
-                    viewModel.onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.DANGER_HUNTER))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsPillButton(
+                        if (s.isVi) "Tăng trưởng (Runner)" else "Growth Runner",
+                        activePreset == BotScenarioPreset.GROWTH_RUNNER,
+                        BotColors.Purple,
+                        Modifier.weight(1f),
+                        leadingIcon = Icons.Filled.Bolt,
+                        testTag = "preset_growth_runner"
+                    ) {
+                        viewModel.onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.GROWTH_RUNNER))
+                    }
+                    SettingsPillButton(s.presetDanger, activePreset == BotScenarioPreset.DANGER_HUNTER, BotColors.Warning, Modifier.weight(1f), leadingIcon = Icons.Filled.Warning, testTag = "preset_danger") {
+                        viewModel.onEvent(SettingsUiEvent.ApplyScenarioPreset(BotScenarioPreset.DANGER_HUNTER))
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -338,6 +357,9 @@ fun SettingsScreen(
                 )
             }
         )
+
+        // 3b. Advanced Rules & Execution
+        SettingsAdvancedRulesCard(isVi = s.isVi, st = st, onEvent = viewModel::onEvent)
 
         // 4. API & Security (+ Gemini Free + Optional Telegram)
         SettingsCredentialsCard(

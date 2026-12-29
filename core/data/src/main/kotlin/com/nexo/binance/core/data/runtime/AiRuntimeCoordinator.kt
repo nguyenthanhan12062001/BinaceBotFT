@@ -18,7 +18,11 @@ import com.nexo.binance.core.model.BacktestResult
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.ClosedTradeRecord
 import com.nexo.binance.core.model.GeminiModelOption
+import com.nexo.binance.core.data.network.AiBreakerStatus
+import com.nexo.binance.core.model.AiActiveThought
+import com.nexo.binance.core.model.AiThoughtTone
 import com.nexo.binance.core.model.LogLevel
+import com.nexo.binance.core.model.OrderflowSnapshot
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.PositionSlot
 import com.nexo.binance.core.model.SmartScanPick
@@ -28,6 +32,9 @@ import com.nexo.binance.core.model.TrendCandle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
@@ -45,12 +52,37 @@ class AiRuntimeCoordinator(
 ) {
     private val lastGateCheckMs = AtomicLong(0L)
     private var gateJob: Job? = null
+    private val _activeThought = MutableStateFlow(AiActiveThought())
+    val activeThought: StateFlow<AiActiveThought> = _activeThought.asStateFlow()
     private val memory = AiMemoryManager(localStore)
-    private val autopilot = AiAutopilotCoordinator(gemini, localStore, memory, onLog)
+    private val autopilot = AiAutopilotCoordinator(gemini, localStore, memory, onLog, ::updateThought)
+
+    fun updateThought(isThinking: Boolean, tag: String, labelVi: String, tone: AiThoughtTone) {
+        _activeThought.value = AiActiveThought(
+            isThinking = isThinking,
+            labelVi = labelVi,
+            tag = tag,
+            tone = tone,
+            updatedAtMs = System.currentTimeMillis()
+        )
+    }
 
     fun isGeminiConfigured(): Boolean = gemini.isConfigured()
 
+    private val shadowTotal = java.util.concurrent.atomic.AtomicInteger(0)
+    private val shadowBlocked = java.util.concurrent.atomic.AtomicInteger(0)
+
     fun quotaSummary(): String = gemini.quota.statusSummary()
+    fun dailyQuotaText(): String = gemini.quota.dailySummary()
+    fun breakerStatus(): AiBreakerStatus = gemini.quota.breakerStatus()
+    fun resetBreaker() {
+        gemini.quota.resetBreaker()
+        onLog(LogLevel.INFO, "AI-GUARD", "Đã mở khóa Circuit Breaker AI thủ công")
+    }
+    fun shadowStatsText(): String {
+        val tot = shadowTotal.get()
+        return if (tot == 0) "" else "Shadow: $tot tín hiệu (${shadowBlocked.get()} bị AI chê)"
+    }
 
     suspend fun testGemini(): Result<String> = gemini.testConnection()
 
@@ -61,7 +93,7 @@ class AiRuntimeCoordinator(
     fun hasLoadedLiveModels(): Boolean = gemini.hasLoadedLiveModels()
 
     fun triggerAutoGateCheckIfDue(snapshots: List<SymbolMarketSnapshot>) {
-        if (!gemini.isConfigured()) return
+        if (!gemini.isConfigured() || gemini.quota.isBreakerTripped()) return
         if (gateJob?.isActive == true) return
         val now = System.currentTimeMillis()
         val prev = lastGateCheckMs.get()
@@ -69,23 +101,35 @@ class AiRuntimeCoordinator(
         if (!lastGateCheckMs.compareAndSet(prev, now)) return
 
         gateJob = scope.launch {
-            refreshNewsGate(snapshots, forceNewsRefresh = true)
+            updateThought(true, "AI-NEWS", "Đang đọc tin tức & vĩ mô…", AiThoughtTone.THINKING)
+            onLog(LogLevel.INFO, "AI-NEWS", "Đang kiểm tra tin tức & rủi ro vĩ mô (chu kỳ 4h)…")
+            refreshNewsGate(snapshots, forceNewsRefresh = true, isAuto = true)
                 .onFailure { err ->
                     if (err is CancellationException) throw err
-                    onLog(LogLevel.WARN, "AI", "News Gate check skipped: ${err.message}")
+                    updateThought(false, "AI-NEWS", "Bỏ qua kiểm tra tin tức", AiThoughtTone.WARNING)
+                    onLog(LogLevel.WARN, "AI-NEWS", "Bỏ qua kiểm tra tin tức: ${err.message}")
                 }
         }
     }
 
     suspend fun refreshNewsGate(
         snapshots: List<SymbolMarketSnapshot>,
-        forceNewsRefresh: Boolean = true
+        forceNewsRefresh: Boolean = true,
+        isAuto: Boolean = false
     ): Result<AiNewsGateStatus> {
         val news = newsAggregator.fetchMultiSourceNews(forceRefresh = forceNewsRefresh)
+        val btcPx = snapshots.firstOrNull { it.symbol == "BTCUSDT" }?.price ?: 0.0
+        memory.verifyMacroIfDue(btcPx)?.let { onLog(LogLevel.INFO, "AI-NEWS", "Kiểm chứng: $it") }
         val memCtx = memory.buildMemoryContext()
-        return gemini.evaluateNewsGate(news.headlines, news.activeSourceCount, snapshots, news.macroCount, memCtx)
+        return gemini.evaluateNewsGate(news.headlines, news.activeSourceCount, snapshots, news.macroCount, memCtx, isAuto = isAuto)
             .onSuccess { status ->
-                memory.recordMacroThesis(status)
+                memory.recordMacroThesis(status, btcPx)
+                val tone = when {
+                    status.pauseRecommended || status.riskLevel.name == "HIGH" -> AiThoughtTone.WARNING
+                    else -> AiThoughtTone.POSITIVE
+                }
+                updateThought(false, "AI-NEWS", "Vĩ mô: ${status.sentiment.name} (${status.riskLevel.name})", tone)
+                onLog(LogLevel.INFO, "AI-NEWS", "Đánh giá [${status.riskLevel.name} | ${status.sentiment.name} | ${status.sourceCount} nguồn]: ${status.summaryVi}")
                 onNewsGateEvaluated(status)
             }
     }
@@ -114,6 +158,8 @@ class AiRuntimeCoordinator(
         )
     }
 
+    fun strategyWeightFor(symbol: String, strategy: StrategyId): Double = autopilot.strategyWeightFor(symbol, strategy)
+    suspend fun refreshMemoryWeights() = autopilot.refreshMemoryWeights()
     suspend fun onTradeClosed(closed: ClosedTradeRecord) = autopilot.onTradeClosed(closed)
     suspend fun deleteMemory(id: Long) = localStore.deleteAiMemory(id)
     suspend fun clearMemories() = localStore.clearAiMemories()
@@ -139,10 +185,38 @@ class AiRuntimeCoordinator(
         trendFrame: List<TrendCandle>?,
         newsStatus: AiNewsGateStatus?,
         fundingRate: Double?,
-        spreadPct: Double?
+        spreadPct: Double?,
+        orderflow: OrderflowSnapshot? = null
     ): AiEntryDecision = autopilot.evaluatePreEntry(
-        symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct
+        symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, orderflow
     )
+
+    fun evaluateShadowEntryAsync(
+        symbol: String,
+        side: PositionSide,
+        strategy: StrategyId,
+        signalFrame: List<AnalyzedCandle>,
+        trendFrame: List<TrendCandle>?,
+        newsStatus: AiNewsGateStatus?,
+        fundingRate: Double?,
+        spreadPct: Double?,
+        orderflow: OrderflowSnapshot?
+    ) {
+        if (!gemini.isConfigured() || gemini.quota.isBreakerTripped()) return
+        scope.launch {
+            val dec = autopilot.evaluatePreEntry(
+                symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, orderflow
+            )
+            shadowTotal.incrementAndGet()
+            if (!dec.allow) shadowBlocked.incrementAndGet()
+            updateThought(false, "AI-SHADOW", "Shadow ${symbol}: ${if (dec.allow) "DUYỆT" else "CHẶN"} (${dec.confidence}%)", AiThoughtTone.SHADOW)
+            onLog(
+                LogLevel.INFO,
+                "AI-SHADOW",
+                "Chấm ngầm $symbol ${side.id} [${strategy.shortCode}]: nếu AI cầm sẽ ${if (dec.allow) "CHO PHÉP (${dec.riskScale}x)" else "CHẶN"} (${dec.confidence}%) — ${dec.reasonVi}"
+            )
+        }
+    }
 
     internal suspend fun watchPositionsIfDue(
         slots: Map<String, PositionSlot>,
@@ -202,6 +276,7 @@ class AiRuntimeCoordinator(
     )
 
     companion object {
-        private const val AUTO_POLL_INTERVAL_MS = 15 * 60_000L
+        // News/macro is checked a few times per day (every 4h ≈ 6 calls/day) to preserve Gemini Free-Tier quota.
+        private const val AUTO_POLL_INTERVAL_MS = 4L * 60 * 60_000L
     }
 }

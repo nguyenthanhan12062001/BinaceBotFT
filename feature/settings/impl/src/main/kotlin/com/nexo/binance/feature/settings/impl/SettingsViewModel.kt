@@ -159,12 +159,74 @@ class SettingsViewModel(
             is SettingsUiEvent.SetSmartScanner -> viewModelScope.launch {
                 runtime.prefs.saveConfig(_state.value.config.copy(smartScannerEnabled = event.enabled))
             }
+            is SettingsUiEvent.SetRegimeRouting -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(regimeRoutingEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetPostOnlyMaker -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(postOnlyMakerEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetIntelligenceMode -> viewModelScope.launch {
+                runtime.setIntelligenceMode(event.mode)
+                _state.update { it.copy(statusMessage = "Đã chuyển chế độ: ${event.mode.labelVi}", statusIsError = false) }
+            }
+            is SettingsUiEvent.SetAutoFallbackPure -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(autoFallbackToPureOnLimit = event.enabled))
+            }
+            is SettingsUiEvent.SetShadowAi -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(shadowAiEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetAiOverlayMode -> {
+                runtime.setAiOverlayMode(event.mode)
+                _state.update { it.copy(statusMessage = "Log AI nổi: ${event.mode.labelVi}", statusIsError = false) }
+            }
+            is SettingsUiEvent.SetMakerTp -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(makerTpEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetOrderflowFilter -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(orderflowFilterEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetRsFundingGuard -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(rsFundingGuardEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetRunnerMode -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(runnerModeEnabled = event.enabled))
+            }
+            is SettingsUiEvent.SetFreeRollRisk -> viewModelScope.launch {
+                runtime.prefs.saveConfig(_state.value.config.copy(freeRollRiskEnabled = event.enabled))
+            }
+            is SettingsUiEvent.UpdateAdvancedRules -> viewModelScope.launch {
+                val cur = _state.value.config
+                val minAtr = event.minAtrPct.trim().toDoubleOrNull()?.div(100.0)?.takeIf { it in 0.0001..0.05 } ?: cur.minAtrPctBase
+                val maxAtr = event.maxAtrPct.trim().toDoubleOrNull()?.div(100.0)?.takeIf { it > minAtr && it <= 0.15 } ?: cur.maxAtrPctBase
+                val maxSl = event.maxSlPct.trim().toDoubleOrNull()?.div(100.0)?.takeIf { it in 0.002..0.15 } ?: cur.maxSlPct
+                val slotMargin = parsePctFraction(event.maxMarginFractionPct) ?: cur.maxMarginFraction
+                val sameSide = event.maxSameSide.trim().toIntOrNull()?.coerceIn(1, 5) ?: cur.maxSameSidePositions
+                val corr = event.correlationPenalty.trim().toBigDecimalOrNull()?.takeIf { it in BigDecimal("0.1")..BigDecimal.ONE } ?: cur.correlationPenalty
+                val hardCap = event.hardMarginCapUsdt.trim().toBigDecimalOrNull()?.takeIf { it >= BigDecimal.ZERO } ?: cur.hardMarginCapUsdt
+                val slAtr = event.slAtrOverride.trim().takeIf { it.isNotBlank() }?.toDoubleOrNull()?.takeIf { it in 0.8..8.0 }
+                val rr = event.rrOverride.trim().takeIf { it.isNotBlank() }?.toDoubleOrNull()?.takeIf { it in 0.8..6.0 }
+                runtime.prefs.saveConfig(
+                    cur.copy(
+                        minAtrPctBase = minAtr,
+                        maxAtrPctBase = maxAtr,
+                        maxSlPct = maxSl,
+                        maxMarginFraction = slotMargin,
+                        maxSameSidePositions = sameSide,
+                        correlationPenalty = corr,
+                        hardMarginCapUsdt = hardCap,
+                        slAtrOverride = slAtr,
+                        rrOverride = rr
+                    )
+                )
+                _state.update { it.copy(statusMessage = "Đã lưu luật nâng cao", statusIsError = false) }
+            }
             is SettingsUiEvent.ApplyScenarioPreset -> viewModelScope.launch {
                 runtime.applyScenarioPreset(event.preset)
                 val label = when (event.preset) {
-                    BotScenarioPreset.CONSERVATIVE -> "Safe"
-                    BotScenarioPreset.ACTIVE_OVERNIGHT -> "Active Overnight"
-                    BotScenarioPreset.DANGER_HUNTER -> "Danger Market Hunter"
+                    BotScenarioPreset.CONSERVATIVE -> "An toàn (Safe)"
+                    BotScenarioPreset.ACTIVE_OVERNIGHT -> "Cân bằng (Overnight)"
+                    BotScenarioPreset.GROWTH_RUNNER -> "Tăng trưởng (Runner)"
+                    BotScenarioPreset.DANGER_HUNTER -> "Biến động mạnh (Danger)"
                 }
                 _state.update { it.copy(statusMessage = "Applied scenario: $label", statusIsError = false) }
             }

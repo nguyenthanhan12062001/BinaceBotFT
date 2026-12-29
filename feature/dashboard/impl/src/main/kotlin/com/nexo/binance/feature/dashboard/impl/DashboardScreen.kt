@@ -234,6 +234,7 @@ fun DashboardScreen(
             }
         }
 
+        item { DashboardModeStatusCard(st, viewModel::onEvent) }
         item { DashboardAiAutopilotCard(st, s) }
 
         item {
