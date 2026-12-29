@@ -403,8 +403,8 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
         BotScenarioPreset.HYPER_SCALP -> base.copy(
             signalInterval = "1m",
             leverage = 5,
-            riskPerTrade = java.math.BigDecimal("0.0025"),
-            maxOpenRiskPct = java.math.BigDecimal("0.025"),
+            riskPerTrade = java.math.BigDecimal("0.0040"),
+            maxOpenRiskPct = java.math.BigDecimal("0.030"),
             maxPortfolioMarginPct = java.math.BigDecimal("0.40"),
             maxMarginFraction = java.math.BigDecimal("0.20"),
             maxDailyLossPct = java.math.BigDecimal("0.03"),
@@ -418,7 +418,7 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
                 StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE,
                 StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP
             ),
-            entryOrderType = EntryOrderType.MARKET,
+            entryOrderType = EntryOrderType.LIMIT_MAKER,
             postOnlyMakerEnabled = false,
             marketFallbackOnTimeoutEnabled = true,
             strictEntryFiltersEnabled = false,
@@ -435,8 +435,8 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             partialTpR = 0.70,
             slAtrOverride = 1.2,
             rrOverride = 1.0,
-            maxCostROverride = 0.65,
-            minAtrPctBase = 0.00015,
+            maxCostROverride = 0.78,
+            minAtrPctBase = 0.00012,
             maxAtrPctBase = 0.015,
             maxSpreadPct = 0.0018,
             maxFundingRateAbs = 0.0015

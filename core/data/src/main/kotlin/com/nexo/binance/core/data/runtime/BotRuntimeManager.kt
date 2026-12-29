@@ -706,12 +706,14 @@ class BotRuntimeManager(
         previousConfigBeforePreset.set(current)
         _hasPreviousPresetConfig.value = true
         prefs.saveConfig(mergeScenarioPreset(current, preset))
+        networkWakeChannel.trySend(Unit)
         logEvent(LogLevel.INFO, "CFG", "Applied scenario preset: ${preset.name}")
     }
     suspend fun restorePreviousPresetConfig(): Boolean {
         val prev = previousConfigBeforePreset.getAndSet(null) ?: return false
         _hasPreviousPresetConfig.value = false
         prefs.saveConfig(prev)
+        networkWakeChannel.trySend(Unit)
         logEvent(LogLevel.INFO, "CFG", "Restored configuration before preset")
         return true
     }

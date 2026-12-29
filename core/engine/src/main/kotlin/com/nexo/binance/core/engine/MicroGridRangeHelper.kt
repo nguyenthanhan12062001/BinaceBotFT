@@ -29,7 +29,10 @@ internal object MicroGridRangeHelper {
         strategies: List<TradingStrategy>,
         cfg: BotConfig
     ): MicroGridSignal? {
-        if (!cfg.regimeRoutingEnabled || adaptiveRegime != AdaptiveRegime.QUIET_RANGE) return null
+        val isHyperScalp = cfg.activeScenarioPreset == com.nexo.binance.core.model.BotScenarioPreset.HYPER_SCALP
+        val allowedRegime = adaptiveRegime == AdaptiveRegime.QUIET_RANGE ||
+            (isHyperScalp && (adaptiveRegime == AdaptiveRegime.SQUEEZE_COIL || adaptiveRegime == AdaptiveRegime.CHOPPY_WHIPSAW))
+        if (!cfg.regimeRoutingEnabled || !allowedRegime) return null
         if (signalFrame.size < 20) return null
 
         val owner = strategies.firstOrNull { it.id == StrategyId.MEAN_REVERSION }
@@ -80,9 +83,12 @@ internal object MicroGridRangeHelper {
 
         val step = (hi - lo) / gridPlan.gridCount.toDouble()
         val rsi = cur.rsi ?: 50.0
+        val edgeMult = if (isHyperScalp) 2.0 else 1.6
+        val rsiLongMax = if (isHyperScalp) 49.0 else 46.0
+        val rsiShortMin = if (isHyperScalp) 51.0 else 54.0
         val side = when {
-            close <= lo + step * 1.6 && rsi <= 46.0 -> PositionSide.LONG
-            close >= hi - step * 1.6 && rsi >= 54.0 -> PositionSide.SHORT
+            close <= lo + step * edgeMult && rsi <= rsiLongMax -> PositionSide.LONG
+            close >= hi - step * edgeMult && rsi >= rsiShortMin -> PositionSide.SHORT
             else -> return null
         }
 

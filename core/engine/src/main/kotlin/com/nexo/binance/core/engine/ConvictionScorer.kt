@@ -2,6 +2,7 @@ package com.nexo.binance.core.engine
 
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BotConfig
+import com.nexo.binance.core.model.BotScenarioPreset
 import com.nexo.binance.core.model.ExitPlan
 import com.nexo.binance.core.model.OrderflowSnapshot
 import com.nexo.binance.core.model.PositionSide
@@ -38,6 +39,7 @@ object ConvictionScorer {
         flow: OrderflowSnapshot?,
         cfg: BotConfig
     ): ConvictionOutcome {
+        val isHyperScalp = cfg.activeScenarioPreset == BotScenarioPreset.HYPER_SCALP
         var score = 55
         val notes = mutableListOf<String>()
         var adjustedTpPct: Double? = null
@@ -48,7 +50,7 @@ object ConvictionScorer {
             score += 4
             notes += "regime thận trọng (w=${String.format(Locale.US, "%.2f", regimeWeight)})"
         } else {
-            score -= 10
+            score -= if (isHyperScalp) 4 else 10
             notes += "chiến lược lệch pha regime"
         }
 
@@ -57,7 +59,7 @@ object ConvictionScorer {
             notes += "đồng thuận $consensusCount chiến lược"
         }
 
-        // Soft 30-bar swing obstacle: pull TP inside wall if both RR and >= 2.5x expected cost hold.
+        // Soft 30-bar swing obstacle: pull TP inside wall if both RR and expected cost floor hold.
         if (signalFrame.size >= 31 && plan.slPct > 0.0) {
             val curClose = signalFrame.last().candle.close
             if (curClose > 0.0) {
@@ -71,14 +73,19 @@ object ConvictionScorer {
                 }
                 if (roomPct > 0.0 && roomPct < plan.tpPct) {
                     val safeTp = roomPct * 0.90
-                    val minRr = if (isQuietRegime) 1.05 else 1.25
-                    val minCostTarget = SizingUtils.expectedWorthCost(cfg, strategy).toDouble() * 2.5
+                    val minRr = when {
+                        isHyperScalp -> 0.75
+                        isQuietRegime -> 1.05
+                        else -> 1.25
+                    }
+                    val costMult = if (isHyperScalp) 1.5 else 2.5
+                    val minCostTarget = SizingUtils.expectedWorthCost(cfg, strategy).toDouble() * costMult
                     if (safeTp / plan.slPct >= minRr && safeTp >= minCostTarget) {
                         adjustedTpPct = safeTp
                         score -= 5
                         notes += "thu TP trước cản (${String.format(Locale.US, "%.2f%%", safeTp * 100)})"
                     } else {
-                        score -= 20
+                        score -= if (isHyperScalp) 10 else 20
                         notes += "cản quá sát (< ${minRr}R hoặc mỏng hơn phí)"
                     }
                 }
@@ -94,7 +101,7 @@ object ConvictionScorer {
             if (aligned) {
                 score += 8
             } else {
-                score -= 10
+                score -= if (isHyperScalp) 4 else 10
                 notes += "ngược xu hướng BTC"
             }
         }
@@ -111,12 +118,13 @@ object ConvictionScorer {
         }
 
         val clamped = score.coerceIn(0, 100)
-        val allow = clamped >= 50
+        val allowThreshold = if (isHyperScalp) 40 else 50
+        val allow = clamped >= allowThreshold
         val scale = when {
             clamped >= 85 -> 1.30
             clamped >= 70 -> 1.00
             clamped >= 58 -> 0.70
-            clamped >= 50 -> 0.45
+            clamped >= allowThreshold -> 0.45
             else -> 0.0
         }
         return ConvictionOutcome(

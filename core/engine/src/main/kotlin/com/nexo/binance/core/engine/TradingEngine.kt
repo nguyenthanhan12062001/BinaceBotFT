@@ -876,15 +876,27 @@ class TradingEngine(
                 onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: $blk", false)
                 return@withLock null
             }
-            val filter = filtersProvider()[symbol] ?: return@withLock null
+            val filter = filtersProvider()[symbol] ?: run {
+                onLog(LogLevel.WARN, "RISK", "Bỏ qua $symbol ${side.id}: thiếu exchange filter", false)
+                return@withLock null
+            }
             val currentRisk = ProfitGuards.computeEffectiveOpenRisk(state.slots.values, cfg)
             val currentMargin = state.slots.values.fold(BigDecimal.ZERO) { acc, s -> acc + s.marginUsdt }
             val freshPrice = exchange.price(symbol)
-            val baseQty = SizingUtils.calcBaseQty(freshPrice, filter, equity, plan.slPct, cfg, currentMargin).getOrNull() ?: return@withLock null
+            val baseQtyRes = SizingUtils.calcBaseQty(freshPrice, filter, equity, plan.slPct, cfg, currentMargin)
+            val baseQty = baseQtyRes.getOrElse { err ->
+                onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, "qty_floor_or_margin"))
+                onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: ${err.message ?: "không tính được qty"}", false)
+                return@withLock null
+            }
             val riskMgr = PortfolioRiskManager(cfg.maxOpenRiskPct, cfg.maxPortfolioMarginPct, cfg.maxSameSidePositions, cfg.correlationPenalty)
             val sameSideCount = state.slots.keys.count { it.endsWith(":${side.id}") }
-            val (corrScale, _) = InstitutionalRisk.correlationSizePenalty(symbol, side, state.slots.values.map { it.symbol to it.side }, correlationMatrixProvider())
-            if (corrScale <= 0.0) return@withLock null
+            val (corrScale, corrNote) = InstitutionalRisk.correlationSizePenalty(symbol, side, state.slots.values.map { it.symbol to it.side }, correlationMatrixProvider())
+            if (corrScale <= 0.0) {
+                onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, "correlation_blocked"))
+                onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: tương quan danh mục ($corrNote)", false)
+                return@withLock null
+            }
             val eqHist = if (state.closedTradeEquities.size >= 10) state.closedTradeEquities else equityHistoryProvider()
             val eqCurveMult = InstitutionalRisk.equityCurveMultiplier(eqHist)
             val ddTierMult = drawdownSizeMultiplier(equity)
@@ -901,7 +913,16 @@ class TradingEngine(
             )
             var qty = DecimalMath.roundStep(baseQty.multiply(mult), filter.stepSize, RoundingMode.DOWN)
             val floorQty = filter.minQty.max(DecimalMath.roundStep(filter.minNotional.divide(freshPrice, 10, RoundingMode.UP), filter.stepSize, RoundingMode.UP))
-            qty = SizingUtils.clampQtyToHeadroom(qty, floorQty, freshPrice, plan.slPct, equity, currentRisk, currentMargin, filter, cfg) ?: return@withLock null
+            qty = SizingUtils.clampQtyToHeadroom(qty, floorQty, freshPrice, plan.slPct, equity, currentRisk, currentMargin, filter, cfg) ?: run {
+                onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, "headroom_clamp"))
+                onLog(
+                    LogLevel.INFO,
+                    "RISK",
+                    "Bỏ qua $symbol ${side.id}: qty sau hệ số (${mult.setScale(2, RoundingMode.HALF_UP)}x) < floorQty=${DecimalMath.formatQty(floorQty)} hoặc hết dư địa risk/margin",
+                    false
+                )
+                return@withLock null
+            }
             var sizing = SizedEntryMetrics(
                 mult, qty, qty * freshPrice,
                 qty * freshPrice * (BigDecimal.valueOf(plan.slPct) + SizingUtils.effectiveRoundTripCost(cfg, owner.id)),
