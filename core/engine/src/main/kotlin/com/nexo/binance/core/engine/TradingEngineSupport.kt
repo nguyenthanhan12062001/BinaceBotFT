@@ -123,10 +123,13 @@ internal fun shouldTimeStopSlot(
     // P0-9: Never auto time-stop adopted manual/external positions.
     if (slot.strategy == StrategyId.EXTERNAL) return false
     if (cfg.timeStopBars <= 0 || slot.entryPrice <= BigDecimal.ZERO) return false
-    val maxOpenMs = cfg.timeStopBars.toLong() * cfg.activeProfile.intervalMinutes * 60_000L
-    if (nowMs - slot.openTimeMs < maxOpenMs) return false
     val dir = if (slot.side == PositionSide.LONG) 1.0 else -1.0
     val favRet = (currentMark.toDouble() / slot.entryPrice.toDouble() - 1.0) * dir
+    val isMeanRevOrSideways = slot.strategy.exitGroup == com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION ||
+        favRet >= -0.05 * slot.plan.slPct
+    val effBars = if (isMeanRevOrSideways) kotlin.math.ceil(cfg.timeStopBars * 1.5).toLong() else cfg.timeStopBars.toLong()
+    val maxOpenMs = effBars * cfg.activeProfile.intervalMinutes * 60_000L
+    if (nowMs - slot.openTimeMs < maxOpenMs) return false
     return favRet < slot.plan.slPct * 0.5
 }
 
@@ -291,7 +294,10 @@ internal suspend fun evaluateTrailingStopUpdate(
         atrPct = atrPct,
         tickSize = filter.tickSize,
         config = cfg,
-        adx = adx
+        adx = adx,
+        entryPrice = slot.entryPrice,
+        slPct = slot.plan.slPct,
+        strategy = slot.strategy
     )
     val safeTrailed = tightenStopPrice(slot.side, slot.stopPrice, trailed)
     val tightened = safeTrailed != null && (slot.stopPrice == null || safeTrailed.compareTo(slot.stopPrice) != 0)
@@ -432,12 +438,11 @@ internal suspend fun executePartialOrScaledExit(
     cfg: BotConfig,
     exchange: ExchangeClient,
     scaledEnabled: Boolean,
-    scaledStepDone: Int,
-    onStepAdvance: (Int) -> Unit,
     onCommitSlot: suspend (PositionSlot) -> Unit,
     onLog: (LogLevel, String, String, Boolean) -> Unit
 ): PositionSlot {
     var slot = initial
+    val scaledStepDone = slot.plan.scaledStep
     val minNotionalQty = DecimalMath.roundStep(filter.minNotional.divide(currentMark, 10, RoundingMode.UP), filter.stepSize, RoundingMode.UP)
     val minAllowed = filter.minQty.max(minNotionalQty)
 
@@ -453,8 +458,7 @@ internal suspend fun executePartialOrScaledExit(
             runCatching {
                 exchange.partialTakeProfit(slot.symbol, slot.side, partQty, currentMark, newEngineOrderId("ST"), cfg.makerTpEnabled)
                 val nextStep = scaledStepDone + 1
-                onStepAdvance(nextStep)
-                val updatedPlan = slot.plan.copy(breakevenMoved = true, partialTpTaken = nextStep >= 2)
+                val updatedPlan = slot.plan.copy(breakevenMoved = true, partialTpTaken = nextStep >= 2, scaledStep = nextStep)
                 val (newStop, newTarget) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, updatedPlan, cfg)
                 val safeStop = tightenStopPrice(slot.side, slot.stopPrice, newStop)
                 slot = slot.copy(qty = remaining, plan = updatedPlan, stopPrice = safeStop, targetPrice = newTarget)
@@ -463,14 +467,15 @@ internal suspend fun executePartialOrScaledExit(
             }.onFailure { err -> onLog(LogLevel.WARN, "ENGINE", "Scaled Exit skipped $key: ${err.message}", false) }
             return slot
         } else if (scaledStepDone >= 1) {
-            onStepAdvance(2)
-            slot = slot.copy(plan = slot.plan.copy(partialTpTaken = true, breakevenMoved = true))
+            slot = slot.copy(plan = slot.plan.copy(partialTpTaken = true, breakevenMoved = true, scaledStep = 2))
             onCommitSlot(slot)
             return slot
         }
     }
 
-    if (!cfg.partialTpEnabled || slot.plan.partialTpTaken || !SizingUtils.reachedPartialTp(slot.side, slot.entryPrice, currentMark, slot.plan, cfg)) {
+    if (!cfg.partialTpEnabled || slot.plan.partialTpTaken || slot.plan.scaledStep > 0 ||
+        !SizingUtils.reachedPartialTp(slot.side, slot.entryPrice, currentMark, slot.plan, cfg, slot.strategy)
+    ) {
         return slot
     }
     val partQty = ProfitGuards.partialTpQty(slot.qty, filter.stepSize, cfg)

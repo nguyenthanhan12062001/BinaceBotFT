@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
@@ -39,25 +40,26 @@ internal class MarketDataFeed(
 
     private var wsCollectorJob: Job? = null
     private var activeWsKey: String = ""
+    private var activeWsConfigKey: String = ""
     private val candleLock = Any()
-    private val lastCandleBySymbol = mutableMapOf<String, Long>()
-    private val latestCandleBySymbol = mutableMapOf<String, Candle>()
+    private val lastCandleBySymbol = ConcurrentHashMap<String, Long>()
+    private val latestCandleBySymbol = ConcurrentHashMap<String, Candle>()
     private val formingCandleBySymbol = mutableMapOf<String, Candle>()
     private val signalRawBySymbol = mutableMapOf<String, MutableList<Candle>>()
     private val trendRawBySymbol = mutableMapOf<String, MutableList<Candle>>()
-    private val liveMarkPrices = mutableMapOf<String, Double>()
-    private val fundingBySymbol = mutableMapOf<String, Double>()
-    private val nextFundingTimeBySymbol = mutableMapOf<String, Long>()
-    private val livePriceUpdatedMsBySymbol = mutableMapOf<String, Long>()
-    private val spreadBySymbol = mutableMapOf<String, Double>()
-    private val spreadUpdatedMsBySymbol = mutableMapOf<String, Long>()
-    private val bestBidAskBySymbol = mutableMapOf<String, Pair<Double, Double>>()
-    private val orderflowBySymbol = mutableMapOf<String, OrderflowSnapshot>()
+    private val liveMarkPrices = ConcurrentHashMap<String, Double>()
+    private val fundingBySymbol = ConcurrentHashMap<String, Double>()
+    private val nextFundingTimeBySymbol = ConcurrentHashMap<String, Long>()
+    private val livePriceUpdatedMsBySymbol = ConcurrentHashMap<String, Long>()
+    private val spreadBySymbol = ConcurrentHashMap<String, Double>()
+    private val spreadUpdatedMsBySymbol = ConcurrentHashMap<String, Long>()
+    private val bestBidAskBySymbol = ConcurrentHashMap<String, Pair<Double, Double>>()
+    private val orderflowBySymbol = ConcurrentHashMap<String, OrderflowSnapshot>()
     private val liqEventsBySymbol = mutableMapOf<String, ArrayDeque<Triple<Long, String, Double>>>()
-    private val lastAtrPctBySymbol = mutableMapOf<String, Double>()
-    private var lastTelemetryFetchMs: Long = 0L
-    private var lastOrderflowFetchMs: Long = 0L
-    private var lastStaleFallbackLogMs: Long = 0L
+    private val lastAtrPctBySymbol = ConcurrentHashMap<String, Double>()
+    @Volatile private var lastTelemetryFetchMs: Long = 0L
+    @Volatile private var lastOrderflowFetchMs: Long = 0L
+    @Volatile private var lastStaleFallbackLogMs: Long = 0L
 
     @Volatile var onClosedCandle: ((symbol: String, interval: String, candle: Candle) -> Unit)? = null
     @Volatile var onLivePriceTick: ((symbol: String, price: Double, updatedMs: Long) -> Unit)? = null
@@ -95,8 +97,10 @@ internal class MarketDataFeed(
             formingCandleBySymbol.clear()
             signalRawBySymbol.clear()
             trendRawBySymbol.clear()
+            latestCandleBySymbol.clear()
         }
         activeWsKey = ""
+        activeWsConfigKey = ""
     }
 
     fun triggerReconnectNow() {
@@ -107,11 +111,15 @@ internal class MarketDataFeed(
         wsCollectorJob?.cancel()
         wsCollectorJob = null
         activeWsKey = ""
+        activeWsConfigKey = ""
         wsClient.disconnect()
     }
 
+    private fun wsConfigKeyFor(cfg: BotConfig): String =
+        "${cfg.mode.id}|${cfg.signalInterval}|${cfg.activeProfile.trendInterval}"
+
     private fun wsKeyFor(cfg: BotConfig): String =
-        "${cfg.mode.id}|${cfg.symbols.joinToString(",")}|${cfg.signalInterval}|${cfg.activeProfile.trendInterval}"
+        "${wsConfigKeyFor(cfg)}|${cfg.symbols.joinToString(",")}"
 
     fun ensureWebSocketFor(cfg: BotConfig) {
         val expected = wsKeyFor(cfg)
@@ -121,15 +129,26 @@ internal class MarketDataFeed(
 
     private fun startWebSocketFor(cfg: BotConfig, key: String) {
         val profile = cfg.activeProfile
-        // P0-7: Clear buffered candles strictly when interval/symbol/mode key changes so candles never mix.
+        val configKey = wsConfigKeyFor(cfg)
+        val keepSet = cfg.symbols.toSet()
+        // Clear all candles when mode/interval changes; when only watchlist symbols change, retain kept pairs.
         synchronized(candleLock) {
-            lastCandleBySymbol.clear()
-            formingCandleBySymbol.clear()
-            signalRawBySymbol.clear()
-            trendRawBySymbol.clear()
-            latestCandleBySymbol.clear()
+            if (configKey != activeWsConfigKey) {
+                lastCandleBySymbol.clear()
+                formingCandleBySymbol.clear()
+                signalRawBySymbol.clear()
+                trendRawBySymbol.clear()
+                latestCandleBySymbol.clear()
+            } else {
+                lastCandleBySymbol.keys.retainAll(keepSet)
+                formingCandleBySymbol.keys.retainAll(keepSet)
+                signalRawBySymbol.keys.retainAll(keepSet)
+                trendRawBySymbol.keys.retainAll(keepSet)
+                latestCandleBySymbol.keys.retainAll(keepSet)
+            }
         }
         activeWsKey = key
+        activeWsConfigKey = configKey
         wsCollectorJob?.cancel()
         // Subscribe BEFORE connect so initial stream frames are never dropped.
         wsCollectorJob = scope.launch {

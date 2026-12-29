@@ -97,26 +97,65 @@ class PositionsViewModel(
             PositionsUiEvent.DismissClose -> _state.update { it.copy(pendingCloseKey = null) }
             PositionsUiEvent.ConfirmClose -> viewModelScope.launch {
                 val key = _state.value.pendingCloseKey ?: return@launch
-                _state.update { it.copy(pendingCloseKey = null) }
+                _state.update { it.copy(pendingCloseKey = null, actionFeedback = null) }
                 runtime.closePosition(key)
+                    .onFailure { err ->
+                        _state.update { it.copy(actionFeedback = err.message ?: "Không thể đóng vị thế $key", actionIsError = true) }
+                    }
             }
             is PositionsUiEvent.RequestMoveBe -> viewModelScope.launch {
-                runtime.movePositionToBreakeven(event.key)
+                try {
+                    val ok = runtime.movePositionToBreakeven(event.key)
+                    if (!ok) _state.update { it.copy(actionFeedback = "Chưa đủ điều kiện dời BE cho ${event.key}", actionIsError = false) }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    _state.update { it.copy(actionFeedback = t.message ?: "Lỗi dời BE", actionIsError = true) }
+                }
             }
             is PositionsUiEvent.RequestTakePartial50 -> viewModelScope.launch {
-                runtime.takePartialPosition(event.key, 0.5)
+                try {
+                    val ok = runtime.takePartialPosition(event.key, 0.5)
+                    if (!ok) _state.update { it.copy(actionFeedback = "Không thể chốt 50% cho ${event.key}", actionIsError = false) }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    _state.update { it.copy(actionFeedback = t.message ?: "Lỗi chốt 50%", actionIsError = true) }
+                }
             }
             is PositionsUiEvent.RequestAdoptExternal -> viewModelScope.launch {
-                runtime.adoptExchangePosition(event.pos.symbol, event.pos.side)
+                try {
+                    runtime.adoptExchangePosition(event.pos.symbol, event.pos.side)
+                        .onFailure { err ->
+                            _state.update { it.copy(actionFeedback = err.message ?: "Không thể nhận vị thế ${event.pos.symbol}", actionIsError = true) }
+                        }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    _state.update { it.copy(actionFeedback = t.message ?: "Lỗi nhận vị thế", actionIsError = true) }
+                }
             }
             is PositionsUiEvent.RequestCloseExternal -> _state.update { it.copy(pendingExternalClose = event.pos) }
             PositionsUiEvent.DismissCloseExternal -> _state.update { it.copy(pendingExternalClose = null) }
             PositionsUiEvent.ConfirmCloseExternal -> viewModelScope.launch {
                 val target = _state.value.pendingExternalClose ?: return@launch
-                _state.update { it.copy(pendingExternalClose = null) }
-                runtime.closeExchangePosition(target.symbol, target.side, target.qty)
+                _state.update { it.copy(pendingExternalClose = null, actionFeedback = null) }
+                try {
+                    runtime.closeExchangePosition(target.symbol, target.side, target.qty)
+                        .onSuccess { msg ->
+                            _state.update { it.copy(actionFeedback = msg, actionIsError = false) }
+                        }
+                        .onFailure { err ->
+                            _state.update { it.copy(actionFeedback = err.message ?: "Đóng vị thế ${target.symbol} thất bại", actionIsError = true) }
+                        }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    _state.update { it.copy(actionFeedback = t.message ?: "Lỗi đóng vị thế trên sàn", actionIsError = true) }
+                }
             }
             PositionsUiEvent.ToggleProtections -> _state.update { it.copy(protectionsExpanded = !it.protectionsExpanded) }
+            PositionsUiEvent.DismissActionFeedback -> _state.update { it.copy(actionFeedback = null) }
         }
     }
 }
@@ -136,9 +175,12 @@ fun PositionsScreen(viewModel: PositionsViewModel) {
         )
     }
     st.pendingExternalClose?.let { ext ->
+        val safeQtyText = if (ext.qty.isFinite() && ext.qty > 0.0) {
+            DecimalMath.formatQty(java.math.BigDecimal.valueOf(ext.qty))
+        } else "0"
         ConfirmActionDialog(
             title = "${s.closePosition}: ${ext.slotKey}?",
-            body = if (s.isVi) "Gửi lệnh MARKET đóng vị thế đang mở trên sàn Binance (${DecimalMath.formatPlain(ext.qty.toBigDecimal())} ${ext.symbol})." else "Sends a MARKET close order for this exchange position.",
+            body = if (s.isVi) "Gửi lệnh MARKET đóng vị thế đang mở trên sàn Binance ($safeQtyText ${ext.symbol})." else "Sends a MARKET close order for this exchange position ($safeQtyText ${ext.symbol}).",
             confirmText = s.confirm,
             onDismiss = { viewModel.onEvent(PositionsUiEvent.DismissCloseExternal) },
             onConfirm = { viewModel.onEvent(PositionsUiEvent.ConfirmCloseExternal) }
@@ -169,6 +211,33 @@ fun PositionsScreen(viewModel: PositionsViewModel) {
                 valueText = "${DecimalMath.formatPct(st.openRiskPctUsed)} / ${maxR?.let { DecimalMath.formatPct(it) } ?: "UNSET"}",
                 progress = if (maxR != null && maxR > 0.0) (st.openRiskPctUsed / maxR).toFloat() else 1f
             )
+            st.actionFeedback?.let { feedback ->
+                Spacer(Modifier.height(8.dp))
+                val bannerColor = if (st.actionIsError) BotColors.Loss else BotColors.Profit
+                QuantCard(
+                    modifier = Modifier.clickable { viewModel.onEvent(PositionsUiEvent.DismissActionFeedback) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = feedback,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = bannerColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (s.isVi) "Đóng" else "OK",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BotColors.TextSecondary
+                        )
+                    }
+                }
+            }
         }
 
         if (st.slots.isEmpty() && st.unmanagedPositions.isEmpty()) {

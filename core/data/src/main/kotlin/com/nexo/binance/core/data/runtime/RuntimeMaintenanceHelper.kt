@@ -220,11 +220,12 @@ internal class RuntimeMaintenanceHelper(
                 priceProvider = { sym -> marketFeed.liveMarkPrice(sym)?.let { java.math.BigDecimal.valueOf(it) } ?: restClient.price(sym) },
                 latestCandleProvider = { sym -> marketFeed.latestCandle(sym) },
                 initialStore = initialPaper,
-                feeRate = com.nexo.binance.core.engine.SizingUtils.effectiveFeeRate(cfg),
+                feeRate = cfg.feeRate,
                 slippageRate = cfg.slippageRate,
                 simulateWicks = { liveConfigProvider().paperWickSimulation },
                 makerFeeRate = cfg.makerFeeRate,
-                makerTpEnabled = { liveConfigProvider().makerTpEnabled }
+                makerTpEnabled = { liveConfigProvider().makerTpEnabled },
+                effectiveFeeRateProvider = { com.nexo.binance.core.engine.SizingUtils.effectiveFeeRate(liveConfigProvider()) }
             )
         } else {
             restClient

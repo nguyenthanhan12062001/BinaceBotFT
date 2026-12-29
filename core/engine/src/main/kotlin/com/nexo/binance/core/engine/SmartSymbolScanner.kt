@@ -111,16 +111,18 @@ object SmartSymbolScanner {
         picks: List<SmartScanPick>,
         targetSize: Int = 3,
         minScoreAdvantage: Double = 2.0,
-        pinnedSymbols: Set<String> = PINNED_ANCHORS
+        pinnedSymbols: Set<String> = PINNED_ANCHORS,
+        lockedSymbols: Set<String> = emptySet()
     ): List<String>? {
         if (picks.isEmpty()) return null
         val pickMap = picks.associateBy { it.symbol }
         val anchors = currentSymbols.filter { it in pinnedSymbols }.ifEmpty {
             picks.map { it.symbol }.filter { it in pinnedSymbols }
         }.take(2)
-        val desiredCount = targetSize.coerceAtLeast(anchors.size.coerceAtLeast(1))
+        val openLocks = currentSymbols.filter { it in lockedSymbols && it !in anchors }
+        val result = (anchors + openLocks).toMutableList()
+        val desiredCount = targetSize.coerceAtLeast(result.size.coerceAtLeast(1))
 
-        val result = anchors.toMutableList()
         val incumbents = currentSymbols.filter { it !in result }
         val challengers = picks.map { it.symbol }.filter { it !in result }
 

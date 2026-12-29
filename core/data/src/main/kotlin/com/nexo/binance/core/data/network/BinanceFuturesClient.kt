@@ -419,6 +419,8 @@ class BinanceFuturesClient(
         )
     }
 
+    @Volatile private var lastBnbUsdtPrice: BigDecimal? = null
+
     override suspend fun tradeResult(
         symbol: String,
         side: PositionSide,
@@ -426,13 +428,22 @@ class BinanceFuturesClient(
         sinceMs: Long
     ): TradeFillSummary? {
         val now = System.currentTimeMillis() + timeOffsetMs
+        val entryOrder = runCatching {
+            val rawOrder = executeSigned("GET", "/fapi/v1/order", mapOf("symbol" to symbol, "origClientOrderId" to clientOrderId))
+            JSONObject(rawOrder)
+        }.getOrNull()
+        val entryOrderId = entryOrder?.optLong("orderId", -1L)?.takeIf { it > 0L }
+        val entryTimeMs = entryOrder?.optLong("time", -1L)?.takeIf { it > 0L } ?: sinceMs
+        val entryExecQty = entryOrder?.optString("executedQty")?.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }
+
         val windowMs = 6L * 86_400_000L // Strictly < 7 days per Binance userTrades limit (2.4)
-        var cursor = (sinceMs - 5_000L).coerceAtLeast(0L)
+        var cursor = (entryTimeMs - 500L).coerceAtLeast(0L)
         val closeSide = if (side == PositionSide.LONG) "SELL" else "BUY"
         var sawClose = false
         var net = BigDecimal.ZERO
         var feeTotal = BigDecimal.ZERO
         var exitPx = BigDecimal.ZERO
+        var closedQtySum = BigDecimal.ZERO
         val seenIds = mutableSetOf<Long>()
 
         while (cursor <= now) {
@@ -447,15 +458,25 @@ class BinanceFuturesClient(
                 val t = arr.getJSONObject(i)
                 val tid = t.optLong("id", -1L)
                 if (tid >= 0L && !seenIds.add(tid)) continue
+                val tTime = t.optLong("time", 0L)
+                val tOrderId = t.optLong("orderId", -1L)
+                if (entryOrderId != null && tOrderId in 1L until entryOrderId && tTime < entryTimeMs) continue
                 val pSide = t.optString("positionSide")
                 if (pSide != side.id && !(!isHedgeMode && (pSide == "BOTH" || pSide.isEmpty()))) continue
-                if (t.optString("side") == closeSide) {
+                val tQty = t.optString("qty", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
+                val isCloseFill = t.optString("side") == closeSide
+                if (isCloseFill) {
+                    if (entryExecQty != null && closedQtySum >= entryExecQty) continue
                     sawClose = true
+                    closedQtySum += tQty
                     exitPx = BigDecimal(t.optString("price", "0"))
+                } else if (entryOrderId != null && tOrderId != entryOrderId && tTime < entryTimeMs) {
+                    continue
                 }
                 var fee = BigDecimal(t.optString("commission", "0"))
                 if (t.optString("commissionAsset") == "BNB") {
-                    fee *= runCatching { price("BNBUSDT") }.getOrDefault(BigDecimal.ZERO)
+                    val bnbPx = runCatching { price("BNBUSDT") }.onSuccess { lastBnbUsdtPrice = it }.getOrNull() ?: lastBnbUsdtPrice ?: BigDecimal.ZERO
+                    fee *= bnbPx
                 }
                 feeTotal += fee
                 net += BigDecimal(t.optString("realizedPnl", "0")) - fee
@@ -470,12 +491,21 @@ class BinanceFuturesClient(
             val rawInc = executeSigned(
                 "GET",
                 "/fapi/v1/income",
-                mapOf("symbol" to symbol, "incomeType" to "FUNDING_FEE", "startTime" to sinceMs.toString(), "limit" to "1000")
+                mapOf(
+                    "symbol" to symbol,
+                    "incomeType" to "FUNDING_FEE",
+                    "startTime" to entryTimeMs.toString(),
+                    "endTime" to now.toString(),
+                    "limit" to "1000"
+                )
             )
             val incArr = JSONArray(rawInc)
             for (i in 0 until incArr.length()) {
                 val item = incArr.getJSONObject(i)
-                fundingFee += item.optString("income", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
+                val ts = item.optLong("time", entryTimeMs)
+                if (ts in entryTimeMs..now) {
+                    fundingFee += item.optString("income", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
+                }
             }
         }
         net += fundingFee

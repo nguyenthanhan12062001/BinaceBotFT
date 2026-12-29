@@ -98,8 +98,28 @@ class TrendStrategy : TradingStrategy {
             curFast < curSlow &&
             cur.candle.close < curFast &&
             cur.candle.close < prev.candle.low
-        val triggerLong = crossUp || pullbackLong || scalpContLong
-        val triggerShort = crossDown || pullbackShort || scalpContShort
+        val bosRetestLong = if (signal.size >= 14 && curFast > curSlow) {
+            val recentLookback = signal.subList(signal.lastIndex - 3, signal.lastIndex)
+            val prePriorHigh = signal.subList(signal.lastIndex - 13, signal.lastIndex - 3).maxOf { it.candle.high }
+            val hadBreakout = recentLookback.any { it.candle.close > prePriorHigh }
+            val zoneHigh = maxOf(curFast, prePriorHigh)
+            val zoneLow = minOf(curFast, prePriorHigh)
+            hadBreakout && cur.candle.low <= zoneHigh && cur.candle.close >= zoneLow * 0.998 &&
+                cur.candle.close > cur.candle.open && cur.candle.close > prev.candle.close &&
+                (!config.antiCrowdMode || closeLocationRatio(cur.candle) >= 0.55)
+        } else false
+        val bosRetestShort = if (signal.size >= 14 && curFast < curSlow) {
+            val recentLookback = signal.subList(signal.lastIndex - 3, signal.lastIndex)
+            val prePriorLow = signal.subList(signal.lastIndex - 13, signal.lastIndex - 3).minOf { it.candle.low }
+            val hadBreakout = recentLookback.any { it.candle.close < prePriorLow }
+            val zoneLow = minOf(curFast, prePriorLow)
+            val zoneHigh = maxOf(curFast, prePriorLow)
+            hadBreakout && cur.candle.high >= zoneLow && cur.candle.close <= zoneHigh * 1.002 &&
+                cur.candle.close < cur.candle.open && cur.candle.close < prev.candle.close &&
+                (!config.antiCrowdMode || closeLocationRatio(cur.candle) <= 0.45)
+        } else false
+        val triggerLong = crossUp || pullbackLong || scalpContLong || bosRetestLong
+        val triggerShort = crossDown || pullbackShort || scalpContShort || bosRetestShort
         if (!triggerLong && !triggerShort) return null
 
         if (config.strictEntryFiltersEnabled && bodyRatio(cur.candle) < 0.35) return null

@@ -19,8 +19,19 @@ class PaperExchange(
     private val simulateWicks: () -> Boolean = { true },
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val makerFeeRate: BigDecimal = feeRate,
-    private val makerTpEnabled: () -> Boolean = { false }
+    private val makerTpEnabled: () -> Boolean = { false },
+    private val effectiveFeeRateProvider: (() -> BigDecimal)? = null
 ) : ExchangeClient {
+
+    private data class PendingMakerEntry(
+        val key: String,
+        val symbol: String,
+        val side: PositionSide,
+        val qty: BigDecimal,
+        val limitPrice: BigDecimal,
+        val clientOrderId: String,
+        val placedAtMs: Long
+    )
 
     private var realizedBalance: BigDecimal = initialStore.realizedBalance
     private val positionsMap = initialStore.positions.toMutableMap()
@@ -29,8 +40,9 @@ class PaperExchange(
     private val cidBySlot = initialStore.cidBySlot.toMutableMap()
     private val entryFeeByCid = initialStore.entryFeeByCid.toMutableMap()
     private val protectionsMap = initialStore.protections.toMutableMap()
-    private val exitPriceByCid = mutableMapOf<String, BigDecimal>()
-    private val totalFeeByCid = mutableMapOf<String, BigDecimal>()
+    private val exitPriceByCid = initialStore.exitPriceByCid.toMutableMap()
+    private val totalFeeByCid = initialStore.totalFeeByCid.toMutableMap()
+    private val pendingMakerByCid = mutableMapOf<String, PendingMakerEntry>()
     private val protectionCandleOpenAtPlace = mutableMapOf<String, Long>()
     private val orderFillQtyByCid = mutableMapOf<String, BigDecimal>()
 
@@ -41,6 +53,8 @@ class PaperExchange(
         resultsByCid = resultsByCid.toMap(),
         cidBySlot = cidBySlot.toMap(),
         entryFeeByCid = entryFeeByCid.toMap(),
+        totalFeeByCid = totalFeeByCid.toMap(),
+        exitPriceByCid = exitPriceByCid.toMap(),
         protections = protectionsMap.toMap()
     )
 
@@ -72,7 +86,8 @@ class PaperExchange(
         val side = PositionSide.valueOf(key.substringAfter(":"))
         val sign = if (side == PositionSide.LONG) BigDecimal.ONE else BigDecimal.ONE.negate()
         val useMaker = close && isMakerExit
-        val appliedFeeRate = if (useMaker) makerFeeRate else feeRate
+        val activeTakerFee = effectiveFeeRateProvider?.invoke() ?: feeRate
+        val appliedFeeRate = if (useMaker) makerFeeRate else activeTakerFee
         val appliedSlip = if (useMaker) BigDecimal.ZERO else slippageRate
         val slipFactor = appliedSlip * sign * if (close) BigDecimal.ONE.negate() else BigDecimal.ONE
         val fillPrice = rawPrice * (BigDecimal.ONE + slipFactor)
@@ -106,6 +121,9 @@ class PaperExchange(
     }
 
     override suspend fun positions(): Map<Pair<String, PositionSide>, Pair<BigDecimal, BigDecimal>> {
+        for (cid in pendingMakerByCid.keys.toList()) {
+            tryFillPendingMaker(cid)
+        }
         val useWicks = simulateWicks()
         for (key in positionsMap.keys.toList()) {
             val symbol = key.substringBefore(":")
@@ -191,6 +209,33 @@ class PaperExchange(
         return mid to mid
     }
 
+    private suspend fun tryFillPendingMaker(clientOrderId: String): Boolean {
+        val pending = pendingMakerByCid[clientOrderId] ?: return false
+        if (pending.key in positionsMap) {
+            pendingMakerByCid.remove(clientOrderId)
+            return false
+        }
+        val curPrice = priceProvider(pending.symbol)
+        val candle = latestCandleProvider(pending.symbol)
+        val candleTouched = candle != null && candle.closeTimeMs >= pending.placedAtMs &&
+            if (pending.side == PositionSide.LONG) candle.low <= pending.limitPrice.toDouble()
+            else candle.high >= pending.limitPrice.toDouble()
+        val markTouched = if (pending.side == PositionSide.LONG) curPrice <= pending.limitPrice else curPrice >= pending.limitPrice
+        if (!markTouched && !candleTouched) return false
+
+        pendingMakerByCid.remove(clientOrderId)
+        val fee = pending.qty * pending.limitPrice * makerFeeRate
+        positionsMap[pending.key] = pending.qty to pending.limitPrice
+        cidBySlot[pending.key] = clientOrderId
+        entryFeeByCid[clientOrderId] = fee
+        totalFeeByCid[clientOrderId] = fee
+        resultsByCid[clientOrderId] = fee.negate()
+        realizedBalance -= fee
+        ordersByCid[clientOrderId] = "FILLED"
+        orderFillQtyByCid[clientOrderId] = pending.qty
+        return true
+    }
+
     override suspend fun limitMakerEntry(
         symbol: String,
         side: PositionSide,
@@ -202,7 +247,25 @@ class PaperExchange(
         if (key in positionsMap) {
             throw ExchangeException.Rejected("Paper position already exists for $key")
         }
-        val fee = qty * price * feeRate
+        val curPrice = priceProvider(symbol)
+        val hasCandleFeed = latestCandleProvider(symbol) != null
+        val immediateTouch = !hasCandleFeed ||
+            (if (side == PositionSide.LONG) curPrice <= price else curPrice >= price)
+        if (!immediateTouch) {
+            pendingMakerByCid[clientOrderId] = PendingMakerEntry(
+                key = key,
+                symbol = symbol,
+                side = side,
+                qty = qty,
+                limitPrice = price,
+                clientOrderId = clientOrderId,
+                placedAtMs = nowMs()
+            )
+            ordersByCid[clientOrderId] = "NEW"
+            orderFillQtyByCid[clientOrderId] = BigDecimal.ZERO
+            return "NEW"
+        }
+        val fee = qty * price * makerFeeRate
         positionsMap[key] = qty to price
         cidBySlot[key] = clientOrderId
         entryFeeByCid[clientOrderId] = fee
@@ -214,10 +277,13 @@ class PaperExchange(
         return "FILLED"
     }
 
-    override suspend fun orderStatus(symbol: String, clientOrderId: String): String? =
-        ordersByCid[clientOrderId]
+    override suspend fun orderStatus(symbol: String, clientOrderId: String): String? {
+        tryFillPendingMaker(clientOrderId)
+        return ordersByCid[clientOrderId]
+    }
 
     override suspend fun orderStatusInfo(symbol: String, clientOrderId: String): OrderStatusInfo? {
+        tryFillPendingMaker(clientOrderId)
         val status = ordersByCid[clientOrderId] ?: return null
         return OrderStatusInfo(
             status = status,
@@ -299,6 +365,7 @@ class PaperExchange(
     }
 
     override suspend fun cancelOrder(symbol: String, clientOrderId: String) {
+        pendingMakerByCid.remove(clientOrderId)
         if (ordersByCid[clientOrderId] in setOf("NEW", "PARTIALLY_FILLED")) {
             ordersByCid[clientOrderId] = "CANCELED"
         }

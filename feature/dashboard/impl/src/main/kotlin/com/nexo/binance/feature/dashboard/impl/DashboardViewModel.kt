@@ -119,17 +119,21 @@ class DashboardViewModel(
             DashboardUiEvent.DismissEmergencyClose -> _state.update { it.copy(showEmergencyDialog = false) }
             DashboardUiEvent.ConfirmEmergencyClose -> viewModelScope.launch {
                 _state.update { it.copy(showEmergencyDialog = false) }
-                runtime.emergencyCloseAll()
+                runCatching { runtime.emergencyCloseAll() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             }
-            DashboardUiEvent.RefreshMarket -> viewModelScope.launch { runtime.refreshMarketReadOnly() }
+            DashboardUiEvent.RefreshMarket -> viewModelScope.launch {
+                runCatching { runtime.refreshMarketReadOnly() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            }
             is DashboardUiEvent.UpdateBatteryStatus -> _state.update { it.copy(batteryUnrestricted = event.unrestricted) }
-            is DashboardUiEvent.SetIntelligenceMode -> viewModelScope.launch { runtime.setIntelligenceMode(event.mode) }
+            is DashboardUiEvent.SetIntelligenceMode -> viewModelScope.launch {
+                runCatching { runtime.setIntelligenceMode(event.mode) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            }
             DashboardUiEvent.ResetAiBreaker -> runtime.resetAiBreaker()
             DashboardUiEvent.RequestClearHalt -> _state.update { it.copy(showClearHaltDialog = true) }
             DashboardUiEvent.DismissClearHalt -> _state.update { it.copy(showClearHaltDialog = false) }
             DashboardUiEvent.ConfirmClearHalt -> viewModelScope.launch {
                 _state.update { it.copy(showClearHaltDialog = false) }
-                runtime.clearSafetyHalt()
+                runCatching { runtime.clearSafetyHalt() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             }
         }
     }

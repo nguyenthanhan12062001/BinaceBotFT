@@ -262,6 +262,34 @@ object SizingUtils {
         return (cost / plan.slPct) <= maxCostR * squeezeGrace
     }
 
+    fun effectiveBreakevenR(config: BotConfig, strategy: com.nexo.binance.core.model.StrategyId?): Double =
+        when (strategy?.exitGroup) {
+            com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION -> minOf(config.breakevenR, 0.95)
+            com.nexo.binance.core.model.StrategyExitGroup.TREND_FOLLOWING -> maxOf(config.breakevenR, 1.35)
+            null -> config.breakevenR
+        }
+
+    fun effectiveTrailingMult(
+        config: BotConfig,
+        adx: Double?,
+        anchorR: Double?,
+        strategy: com.nexo.binance.core.model.StrategyId? = null
+    ): Double {
+        val base = config.trailingAtrMult
+        val groupScale = when (strategy?.exitGroup) {
+            com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION -> 0.85
+            com.nexo.binance.core.model.StrategyExitGroup.TREND_FOLLOWING ->
+                if (config.runnerModeEnabled && adx != null && !adx.isNaN() && adx >= 28.0) 1.25 else 1.15
+            null -> if (config.runnerModeEnabled && adx != null && !adx.isNaN() && adx >= 28.0) 1.25 else 1.0
+        }
+        val phaseScale = when {
+            anchorR == null || anchorR < 2.0 -> 1.0
+            anchorR >= 3.5 -> 0.55
+            else -> 0.72
+        }
+        return (base * groupScale * phaseScale).coerceAtLeast(0.45)
+    }
+
     fun reachedBreakeven(
         side: PositionSide,
         entry: BigDecimal,
@@ -279,10 +307,15 @@ object SizingUtils {
         entry: BigDecimal,
         price: BigDecimal,
         plan: ExitPlan,
-        config: BotConfig = BotConfig()
+        config: BotConfig = BotConfig(),
+        strategy: com.nexo.binance.core.model.StrategyId? = null
     ): Boolean {
         if (entry <= BigDecimal.ZERO) return false
-        val rawRMult = if (config.runnerModeEnabled) 1.5 else config.partialTpR.coerceIn(0.6, 1.5)
+        val baseR = if (config.runnerModeEnabled) 1.5 else config.partialTpR.coerceIn(0.6, 1.5)
+        val rawRMult = when (strategy?.exitGroup) {
+            com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION -> minOf(baseR, 1.0)
+            else -> baseR
+        }
         // Avoid triggering partial TP at/above full TP (e.g. Mean Reversion RR 1.5 in runner mode).
         val maxUsefulR = if (plan.slPct > 0.0) (plan.tpPct / plan.slPct) * 0.75 else rawRMult
         val rMult = minOf(rawRMult, maxOf(0.6, maxUsefulR))
@@ -297,12 +330,17 @@ object SizingUtils {
         atrPct: Double?,
         tickSize: BigDecimal,
         config: BotConfig,
-        adx: Double? = null
+        adx: Double? = null,
+        entryPrice: BigDecimal? = null,
+        slPct: Double = 0.0,
+        strategy: com.nexo.binance.core.model.StrategyId? = null
     ): BigDecimal? {
         if (anchorPrice <= 0.0 || atrPct == null || atrPct <= 0.0) return null
-        val atrMult = if (config.runnerModeEnabled && adx != null && !adx.isNaN() && adx >= 28.0) {
-            config.trailingAtrMult * 1.25
-        } else config.trailingAtrMult
+        val anchorR = if (entryPrice != null && entryPrice > BigDecimal.ZERO && slPct > 0.0) {
+            val dir = if (side == PositionSide.LONG) 1.0 else -1.0
+            (((anchorPrice / entryPrice.toDouble()) - 1.0) * dir) / slPct
+        } else null
+        val atrMult = effectiveTrailingMult(config, adx, anchorR, strategy)
         val trailDist = (atrPct * atrMult).coerceIn(config.minSlPct, effectiveMaxSlPct(config))
         val raw = if (side == PositionSide.LONG) {
             BigDecimal.valueOf(anchorPrice * (1.0 - trailDist))

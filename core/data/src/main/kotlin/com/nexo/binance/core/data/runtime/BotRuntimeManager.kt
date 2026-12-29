@@ -407,8 +407,13 @@ class BotRuntimeManager(
                     onSmartPicks = { picks ->
                         _snapshot.value = _snapshot.value.copy(smartScannerPicks = picks)
                         RuntimeLoopHelper.handleSmartScannerPicks(
-                            picks, liveCfg, st.slots.isNotEmpty(), restClient, prefs,
-                            onFiltersUpdated = { filters = filters + it }, onLog = ::logEvent
+                            picks = picks,
+                            liveCfg = liveCfg,
+                            lockedSymbols = st.slots.values.map { it.symbol }.toSet(),
+                            restClient = restClient,
+                            prefs = prefs,
+                            onFiltersUpdated = { filters = filters + it },
+                            onLog = ::logEvent
                         )
                     },
                     loadRecentTrades = { localStore.observeTrades().first() },
@@ -546,41 +551,119 @@ class BotRuntimeManager(
         )
     }
 
-    suspend fun closePosition(key: String) = engineMutex.withLock {
-        engine?.closeSlot(key, "manual_close"); engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
+    suspend fun closePosition(key: String): Result<Unit> = runCatching {
+        engineMutex.withLock {
+            engine?.closeSlot(key, "manual_close")
+            engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
+        }
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        val friendly = formatNetworkError(err)
+        _snapshot.value = _snapshot.value.copy(lastSyncError = friendly)
+        logEvent(LogLevel.WARN, "TRADE", "Đóng vị thế $key thất bại: $friendly")
     }
-    suspend fun movePositionToBreakeven(key: String): Boolean = engineMutex.withLock {
-        val ok = engine?.moveSlotToBreakeven(key) ?: false
-        engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
-        ok
+
+    suspend fun movePositionToBreakeven(key: String): Boolean = runCatching {
+        engineMutex.withLock {
+            val ok = engine?.moveSlotToBreakeven(key) ?: false
+            engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
+            ok
+        }
+    }.getOrElse { err ->
+        if (err is CancellationException) throw err
+        logEvent(LogLevel.WARN, "TRADE", "Dời BE $key thất bại: ${formatNetworkError(err)}")
+        false
     }
-    suspend fun takePartialPosition(key: String, fraction: Double = 0.5): Boolean = engineMutex.withLock {
-        val ok = engine?.takePartialSlot(key, fraction) ?: false
-        engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
-        ok
+
+    suspend fun takePartialPosition(key: String, fraction: Double = 0.5): Boolean = runCatching {
+        engineMutex.withLock {
+            val ok = engine?.takePartialSlot(key, fraction) ?: false
+            engine?.currentState()?.let { _snapshot.value = _snapshot.value.copy(engineState = it) }
+            ok
+        }
+    }.getOrElse { err ->
+        if (err is CancellationException) throw err
+        logEvent(LogLevel.WARN, "TRADE", "Chốt 50% $key thất bại: ${formatNetworkError(err)}")
+        false
     }
-    suspend fun adoptExchangePosition(symbol: String, side: PositionSide) = engineMutex.withLock {
-        val eng = engine ?: return@withLock
-        val client = activeClient ?: buildClient(prefs.getConfig())
-        if (symbol !in filters) filters = filters + client.fetchExchangeFilters(listOf(symbol))
-        val filter = filters[symbol] ?: return@withLock
-        if (eng.adoptExternalPosition(symbol, side, filter)) {
-            val st = eng.currentState()
-            _snapshot.value = _snapshot.value.copy(engineState = st, status = computeRuntimeStatus(st, _snapshot.value.pauseNewEntries, _snapshot.value.isServiceRunning))
+
+    suspend fun adoptExchangePosition(symbol: String, side: PositionSide): Result<Boolean> = runCatching {
+        engineMutex.withLock {
+            val eng = engine ?: return@runCatching false
+            val client = activeClient ?: buildClient(prefs.getConfig())
+            if (symbol !in filters) filters = filters + client.fetchExchangeFilters(listOf(symbol))
+            val filter = filters[symbol] ?: return@runCatching false
+            val adopted = eng.adoptExternalPosition(symbol, side, filter)
+            if (adopted) {
+                val st = eng.currentState()
+                _snapshot.value = _snapshot.value.copy(engineState = st, status = computeRuntimeStatus(st, _snapshot.value.pauseNewEntries, _snapshot.value.isServiceRunning))
+            }
+            adopted
+        }
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        val friendly = formatNetworkError(err)
+        _snapshot.value = _snapshot.value.copy(lastSyncError = friendly)
+        logEvent(LogLevel.WARN, "TRADE", "Nhận quản lý $symbol ${side.id} thất bại: $friendly")
+    }
+
+    suspend fun closeExchangePosition(symbol: String, side: PositionSide, qty: Double): Result<String> {
+        val qtyBd = if (qty.isFinite() && qty > 0.0) BigDecimal.valueOf(qty) else BigDecimal.ZERO
+        return try {
+            engineMutex.withLock {
+                val cfg = prefs.getConfig()
+                val eng = engine
+                val res = if (eng != null) {
+                    val client = activeClient ?: buildClient(cfg)
+                    if (symbol !in filters && cfg.mode != BotMode.PAPER) {
+                        runCatching { client.fetchExchangeFilters(listOf(symbol)) }.getOrNull()?.let { fetched ->
+                            if (fetched.isNotEmpty()) filters = filters + fetched
+                        }
+                    }
+                    eng.closeExternalPosition(symbol, side, qtyBd).also {
+                        val st = eng.currentState()
+                        val updatedExPos = if (cfg.mode != BotMode.PAPER) {
+                            runCatching {
+                                com.nexo.binance.core.data.network.BinanceAccountReader.fetchExchangePositionSnapshots(client)
+                            }.getOrNull() ?: _snapshot.value.exchangePositions
+                        } else emptyList()
+                        _snapshot.value = _snapshot.value.copy(
+                            engineState = st,
+                            exchangePositions = updatedExPos,
+                            status = computeRuntimeStatus(st, _snapshot.value.pauseNewEntries, _snapshot.value.isServiceRunning)
+                        )
+                    }
+                } else {
+                    if (cfg.mode == BotMode.PAPER) {
+                        Result.success("Chế độ Paper không có vị thế ngoài sàn để đóng.")
+                    } else {
+                        val client = buildClient(cfg)
+                        closeExternalOffline(client, symbol, side, qtyBd, filters[symbol]).also { result ->
+                            if (result.isSuccess) {
+                                logEvent(LogLevel.WARN, "TRADE", result.getOrNull().orEmpty(), true)
+                            }
+                            refreshMarketReadOnly()
+                        }
+                    }
+                }
+                res.onFailure { err ->
+                    val friendly = formatNetworkError(err)
+                    _snapshot.value = _snapshot.value.copy(lastSyncError = friendly)
+                    logEvent(LogLevel.WARN, "TRADE", "Đóng trên sàn $symbol ${side.id} thất bại: $friendly")
+                }
+                res
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            val friendly = formatNetworkError(err)
+            _snapshot.value = _snapshot.value.copy(lastSyncError = friendly)
+            logEvent(LogLevel.WARN, "TRADE", "Đóng trên sàn $symbol ${side.id} lỗi: $friendly")
+            Result.failure(err)
         }
     }
-    suspend fun closeExchangePosition(symbol: String, side: PositionSide, qty: Double) = engineMutex.withLock {
-        val qtyBd = BigDecimal.valueOf(qty)
-        val eng = engine
-        if (eng != null) {
-            eng.closeExternalPosition(symbol, side, qtyBd)
-            val st = eng.currentState()
-            _snapshot.value = _snapshot.value.copy(engineState = st, status = computeRuntimeStatus(st, _snapshot.value.pauseNewEntries, _snapshot.value.isServiceRunning))
-        } else {
-            closeExternalOffline(buildClient(prefs.getConfig()), symbol, side, qtyBd)
-            refreshMarketReadOnly()
-        }
-    }
+
     suspend fun emergencyCloseAll(): String = engineMutex.withLock {
         val eng = engine
         if (eng != null) {
@@ -601,7 +684,7 @@ class BotRuntimeManager(
             var closed = 0
             for (pos in livePos) {
                 runCatching {
-                    closeExternalOffline(client, pos.symbol, pos.side, BigDecimal.valueOf(pos.qty))
+                    closeExternalOffline(client, pos.symbol, pos.side, BigDecimal.valueOf(pos.qty), filters[pos.symbol]).getOrThrow()
                     closed++
                 }.onFailure { err -> errors += "${pos.symbol} ${pos.side.id}: ${err.message}" }
             }

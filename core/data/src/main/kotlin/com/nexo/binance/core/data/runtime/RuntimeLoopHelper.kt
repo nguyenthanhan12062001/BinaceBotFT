@@ -158,24 +158,20 @@ internal object RuntimeLoopHelper {
     suspend fun handleSmartScannerPicks(
         picks: List<SmartScanPick>,
         liveCfg: BotConfig,
-        hasOpenSlots: Boolean,
+        lockedSymbols: Set<String>,
         restClient: BinanceFuturesClient,
         prefs: BotPreferencesStore,
         onFiltersUpdated: (Map<String, ExchangeFilter>) -> Unit,
         onLog: (LogLevel, String, String, Boolean) -> Unit
     ) {
-        if (picks.isEmpty() || hasOpenSlots) {
-            if (hasOpenSlots && picks.isNotEmpty()) {
-                onLog(LogLevel.INFO, "SCAN", "SmartScanner tạm giữ cặp hiện tại vì đang có vị thế mở", false)
-            }
-            return
-        }
+        if (picks.isEmpty()) return
         val nextSyms = SmartSymbolScanner.selectWithHysteresis(
             currentSymbols = liveCfg.symbols,
             picks = picks,
             targetSize = maxOf(3, liveCfg.symbols.size.coerceAtMost(4)),
             minScoreAdvantage = 2.0,
-            pinnedSymbols = SmartSymbolScanner.PINNED_ANCHORS
+            pinnedSymbols = SmartSymbolScanner.PINNED_ANCHORS,
+            lockedSymbols = lockedSymbols
         )
         if (nextSyms == null) {
             onLog(

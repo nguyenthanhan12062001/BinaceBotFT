@@ -56,7 +56,8 @@ object BacktestEngine {
         var anchorPrice: Double,
         val openTimeMs: Long,
         val openBarMs: Long,
-        var barsHeld: Int = 0
+        var barsHeld: Int = 0,
+        var partialRealizedPnl: Double = 0.0
     )
 
     private data class PendingLimitOrder(
@@ -453,6 +454,7 @@ object BacktestEngine {
             }
 
             // 0. Process pending post-only maker limit orders: fill strictly if price trades THROUGH limit
+            val justFilledCutoffs = mutableMapOf<String, Long?>()
             for (sym in pendingLimits.keys.toList()) {
                 val pending = pendingLimits[sym] ?: continue
                 if (i > pending.expiresAtIdx || sym in openPositions) {
@@ -464,6 +466,12 @@ object BacktestEngine {
                 val bar = series[symIdx].candle
                 val filled = if (pending.side == PositionSide.LONG) bar.low < pending.limitPrice else bar.high > pending.limitPrice
                 if (filled) {
+                    val subBars1m = raw1mMap[sym]?.filter { it.openTimeMs >= bar.openTimeMs && it.closeTimeMs <= bar.closeTimeMs }.orEmpty()
+                    val fillSub = if (subBars1m.size >= 2) {
+                        subBars1m.firstOrNull { mb ->
+                            if (pending.side == PositionSide.LONG) mb.low < pending.limitPrice else mb.high > pending.limitPrice
+                        }
+                    } else null
                     val dir = if (pending.side == PositionSide.LONG) 1.0 else -1.0
                     val stop = pending.limitPrice * (1.0 - pending.slPct * dir)
                     val target = if (config.exitMode == BacktestExitMode.TRAILING_ONLY) {
@@ -475,8 +483,9 @@ object BacktestEngine {
                         side = pending.side, strategyId = pending.strategyId, entry = pending.limitPrice, stop = stop, target = target,
                         slPct = pending.slPct, riskFraction = pending.riskFraction, notionalUsdt = pending.notionalUsdt,
                         breakevenMoved = false, partialTaken = false, sizeFraction = 1.0,
-                        anchorPrice = pending.limitPrice, openTimeMs = bar.closeTimeMs, openBarMs = barTime
+                        anchorPrice = pending.limitPrice, openTimeMs = fillSub?.closeTimeMs ?: bar.closeTimeMs, openBarMs = barTime
                     )
+                    justFilledCutoffs[sym] = fillSub?.openTimeMs
                     tradesToday++
                     pendingLimits.remove(sym)
                 }
@@ -489,20 +498,41 @@ object BacktestEngine {
                 val ac = series[symIdx]
                 val bar = ac.candle
                 val t = openPositions[sym] ?: continue
-                if (bar.openTimeMs <= t.openBarMs) continue
-                t.barsHeld++
+                val justFilled = sym in justFilledCutoffs
+                if (!justFilled && bar.openTimeMs <= t.openBarMs) continue
+                if (!justFilled) t.barsHeld++
                 val dir = if (t.side == PositionSide.LONG) 1.0 else -1.0
 
                 // 2.4: Check SL/TP FIRST against bar extremes BEFORE updating trailing stop or time-stop!
                 val subBars1m = raw1mMap[sym]?.filter { it.openTimeMs >= bar.openTimeMs && it.closeTimeMs <= bar.closeTimeMs }.orEmpty()
-                val intraHit = if (subBars1m.size >= 2) {
-                    subBars1m.firstNotNullOfOrNull { mb -> SizingUtils.resolveCandleExit(t.side, mb.open, mb.high, mb.low, t.stop, t.target) }
-                } else null
-                val barHit = intraHit ?: SizingUtils.resolveCandleExit(t.side, bar.open, bar.high, bar.low, t.stop, t.target)
+                val barHit = if (justFilled) {
+                    val fillCutoff = justFilledCutoffs[sym]
+                    if (fillCutoff != null && subBars1m.size >= 2) {
+                        subBars1m.filter { it.openTimeMs >= fillCutoff }.firstNotNullOfOrNull { mb ->
+                            val lo = if (mb.openTimeMs == fillCutoff) t.entry.coerceAtMost(mb.open) else mb.open
+                            SizingUtils.resolveCandleExit(t.side, lo, mb.high, mb.low, t.stop, t.target)
+                        }
+                    } else {
+                        val slTriggered = if (t.side == PositionSide.LONG) bar.low <= t.stop else bar.high >= t.stop
+                        if (slTriggered) "stop_loss" to t.stop else null
+                    }
+                } else {
+                    val intraHit = if (subBars1m.size >= 2) {
+                        subBars1m.firstNotNullOfOrNull { mb -> SizingUtils.resolveCandleExit(t.side, mb.open, mb.high, mb.low, t.stop, t.target) }
+                    } else null
+                    intraHit ?: SizingUtils.resolveCandleExit(t.side, bar.open, bar.high, bar.low, t.stop, t.target)
+                }
 
                 val favPct = ((bar.close / t.entry) - 1.0) * dir
-                val timeStopHit = barHit == null && config.botConfig.timeStopBars > 0 &&
-                    t.barsHeld >= config.botConfig.timeStopBars && favPct < t.slPct * 0.5
+                val isMeanRevOrSideways = t.strategyId.exitGroup == com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION ||
+                    favPct >= -0.05 * t.slPct
+                val effTimeStopBars = if (isMeanRevOrSideways) {
+                    kotlin.math.ceil(config.botConfig.timeStopBars * 1.5).toInt()
+                } else {
+                    config.botConfig.timeStopBars
+                }
+                val timeStopHit = !justFilled && barHit == null && config.botConfig.timeStopBars > 0 &&
+                    t.barsHeld >= effTimeStopBars && favPct < t.slPct * 0.5
                 val hit = barHit ?: if (timeStopHit) "time_stop" to bar.close else null
 
                 if (hit != null) {
@@ -520,10 +550,11 @@ object BacktestEngine {
                     val pnl = t.notionalUsdt * netRet * t.sizeFraction
                     equity = max(1.0, equity + pnl)
                     peak = max(peak, equity)
-                    allPnls += i to pnl
+                    val combinedPnl = t.partialRealizedPnl + pnl
+                    allPnls += i to combinedPnl
                     openPositions.remove(sym)
                     val scopedKey = "$sym:${t.strategyId.id}"
-                    if (pnl < 0.0) {
+                    if (combinedPnl < 0.0) {
                         consecutiveLosses++
                         if (consecutiveLosses >= config.botConfig.maxConsecutiveLosses) {
                             cooldownUntilIdx = i + cooldownBars
@@ -538,10 +569,17 @@ object BacktestEngine {
                     }
                     continue
                 }
+                if (justFilled) continue
 
                 // Update BE, Partial TP, and Trailing AFTER bar exit checks (no same-bar lookahead!)
-                val favCloseReached = favPct + 1e-12 >= t.slPct * config.botConfig.breakevenR.coerceAtLeast(0.5)
-                val partialR = if (config.botConfig.runnerModeEnabled) 1.5 else config.botConfig.partialTpR.coerceIn(0.6, 1.5)
+                val effBeR = SizingUtils.effectiveBreakevenR(config.botConfig, t.strategyId)
+                val favCloseReached = favPct + 1e-12 >= t.slPct * effBeR
+                val basePartialR = if (config.botConfig.runnerModeEnabled) 1.5 else config.botConfig.partialTpR.coerceIn(0.6, 1.5)
+                val partialR = if (t.strategyId.exitGroup == com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION) {
+                    min(basePartialR, 1.0)
+                } else {
+                    basePartialR
+                }
                 val partialFrac = if (config.botConfig.runnerModeEnabled) 0.35 else 0.50
                 if (allowBreakeven && !t.breakevenMoved && favCloseReached) {
                     val beStop = t.entry * (1.0 + lossCost * dir)
@@ -554,7 +592,7 @@ object BacktestEngine {
                     val pnlPart = t.notionalUsdt * netRet * partialFrac
                     equity = max(1.0, equity + pnlPart)
                     peak = max(peak, equity)
-                    allPnls += i to pnlPart
+                    t.partialRealizedPnl += pnlPart
                     t.partialTaken = true
                     t.sizeFraction = 1.0 - partialFrac
                     t.breakevenMoved = true
@@ -565,7 +603,8 @@ object BacktestEngine {
                     t.anchorPrice = if (t.side == PositionSide.LONG) max(t.anchorPrice, bar.high) else min(t.anchorPrice, bar.low)
                     val atr = ac.atrPct
                     if (atr != null && atr > 0.0) {
-                        val mult = if (config.botConfig.runnerModeEnabled && (ac.adx ?: 0.0) >= 28.0) config.botConfig.trailingAtrMult * 1.25 else config.botConfig.trailingAtrMult
+                        val anchorR = if (t.slPct > 0.0) (((t.anchorPrice / t.entry) - 1.0) * dir) / t.slPct else 0.0
+                        val mult = SizingUtils.effectiveTrailingMult(config.botConfig, ac.adx, anchorR, t.strategyId)
                         val trailDist = (atr * mult).coerceIn(config.botConfig.minSlPct, SizingUtils.effectiveMaxSlPct(config.botConfig))
                         val cand = t.anchorPrice * (1.0 - trailDist * dir)
                         t.stop = if (t.side == PositionSide.LONG) max(t.stop, cand) else min(t.stop, cand)
@@ -734,10 +773,20 @@ object BacktestEngine {
                     val entryPx = slice.last().candle.close
                     val useMakerPending = config.useMakerFee && config.botConfig.entryOrderType == EntryOrderType.LIMIT_MAKER
                     if (useMakerPending) {
+                        val limitPx = if (config.botConfig.antiCrowdMode) {
+                            SmartExecution.passiveAntiCrowdLimitPrice(
+                                side = side,
+                                bookRefPrice = java.math.BigDecimal.valueOf(entryPx),
+                                signalCandle = slice.last().candle,
+                                tickSize = java.math.BigDecimal.valueOf(max(1e-8, entryPx * 0.0001))
+                            ).toDouble()
+                        } else {
+                            entryPx
+                        }
                         pendingLimits[sym] = PendingLimitOrder(
                             side = side,
                             strategyId = owner.id,
-                            limitPrice = entryPx,
+                            limitPrice = limitPx,
                             slPct = plan.slPct,
                             tpPct = plan.tpPct,
                             riskFraction = unitRisk,
@@ -771,6 +820,9 @@ object BacktestEngine {
                 val bnh = config.startBalance * (primarySignal[i].candle.close / firstClose)
                 buyAndHoldCurve += EquityPoint(barTime, bnh, 0.0)
             }
+        }
+        openPositions.values.filter { it.partialRealizedPnl != 0.0 }.forEach { openTrade ->
+            allPnls += (n - 1) to openTrade.partialRealizedPnl
         }
 
         // 2.2: 3-way split: 60% Train / 20% Validation / 20% Locked Test

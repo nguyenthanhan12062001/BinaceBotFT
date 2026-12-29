@@ -65,6 +65,7 @@ class AtomicStateStore(private val context: Context) {
                         tpPct = p.getDouble("tp"),
                         breakevenMoved = p.optBoolean("be", false),
                         partialTpTaken = p.optBoolean("pt", false),
+                        scaledStep = p.optInt("scaledStep", 0),
                         trailingAnchorPrice = p.optDouble("trailAnchor", 0.0)
                     ),
                     riskUsdt = BigDecimal(o.optString("risk", "0")),
@@ -190,6 +191,7 @@ class AtomicStateStore(private val context: Context) {
                             put("tp", s.plan.tpPct)
                             put("be", s.plan.breakevenMoved)
                             put("pt", s.plan.partialTpTaken)
+                            put("scaledStep", s.plan.scaledStep)
                             put("trailAnchor", s.plan.trailingAnchorPrice)
                         })
                     }
@@ -221,6 +223,8 @@ class AtomicStateStore(private val context: Context) {
         put("results", JSONObject().apply { for ((k, v) in p.resultsByCid) put(k, v.toPlainString()) })
         put("cidBySlot", JSONObject(p.cidBySlot))
         put("entryFeeByCid", JSONObject().apply { for ((k, v) in p.entryFeeByCid) put(k, v.toPlainString()) })
+        put("totalFeeByCid", JSONObject().apply { for ((k, v) in p.totalFeeByCid) put(k, v.toPlainString()) })
+        put("exitPriceByCid", JSONObject().apply { for ((k, v) in p.exitPriceByCid) put(k, v.toPlainString()) })
         put("protections", JSONObject().apply {
             for ((k, o) in p.protections) {
                 put(k, JSONObject().apply {
@@ -253,6 +257,10 @@ class AtomicStateStore(private val context: Context) {
         o.optJSONObject("cidBySlot")?.let { co -> for (k in co.keys()) cids[k] = co.getString(k) }
         val fees = mutableMapOf<String, BigDecimal>()
         o.optJSONObject("entryFeeByCid")?.let { fo -> for (k in fo.keys()) fees[k] = BigDecimal(fo.getString(k)) }
+        val totalFees = mutableMapOf<String, BigDecimal>()
+        o.optJSONObject("totalFeeByCid")?.let { fo -> for (k in fo.keys()) totalFees[k] = BigDecimal(fo.getString(k)) }
+        val exitPrices = mutableMapOf<String, BigDecimal>()
+        o.optJSONObject("exitPriceByCid")?.let { eo -> for (k in eo.keys()) exitPrices[k] = BigDecimal(eo.getString(k)) }
         val prots = mutableMapOf<String, ProtectionOrder>()
         o.optJSONObject("protections")?.let { pr ->
             for (k in pr.keys()) {
@@ -276,6 +284,8 @@ class AtomicStateStore(private val context: Context) {
             resultsByCid = results,
             cidBySlot = cids,
             entryFeeByCid = fees,
+            totalFeeByCid = totalFees,
+            exitPriceByCid = exitPrices,
             protections = prots
         )
     }

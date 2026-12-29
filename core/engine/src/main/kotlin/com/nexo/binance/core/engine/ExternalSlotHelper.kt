@@ -159,13 +159,61 @@ internal object ExternalSlotHelper {
         symbol: String,
         side: PositionSide,
         qty: BigDecimal,
+        filter: ExchangeFilter? = null,
         onLog: (com.nexo.binance.core.model.LogLevel, String, String, Boolean) -> Unit,
         onManage: suspend () -> Unit
-    ) {
-        val cid = newEngineOrderId("EX")
-        exchange.market(symbol, side, qty, cid, close = true)
-        onLog(com.nexo.binance.core.model.LogLevel.WARN, "TRADE", "Đã gửi lệnh đóng vị thế sàn $symbol ${side.id} qty=${DecimalMath.formatQty(qty)}", true)
-        onManage()
+    ): Result<String> {
+        return try {
+            runCatching { exchange.refreshPositionMode() }
+            val liveMap = runCatching { exchange.positions() }.getOrNull()
+            val liveQty = if (liveMap != null) liveMap[symbol to side]?.first else null
+            if (liveMap != null && (liveQty == null || liveQty <= BigDecimal.ZERO)) {
+                for (o in runCatching { exchange.protections(symbol, side) }.getOrDefault(emptyList())) {
+                    runCatching { exchange.cancelProtection(symbol, o.id) }
+                }
+                val msg = "Vị thế $symbol ${side.id} đã đóng trên sàn."
+                onLog(com.nexo.binance.core.model.LogLevel.INFO, "TRADE", msg, false)
+                runCatching { onManage() }
+                return Result.success(msg)
+            }
+            val rawQty = liveQty ?: qty
+            val orderQty = if (filter != null && filter.stepSize > BigDecimal.ZERO) {
+                DecimalMath.roundStep(rawQty, filter.stepSize, RoundingMode.DOWN)
+                    .takeIf { it > BigDecimal.ZERO } ?: rawQty
+            } else {
+                rawQty
+            }
+            if (orderQty <= BigDecimal.ZERO) {
+                return Result.failure(IllegalArgumentException("Khối lượng đóng $symbol ${side.id} không hợp lệ"))
+            }
+            val cid = newEngineOrderId("EX")
+            try {
+                exchange.market(symbol, side, orderQty, cid, close = true)
+            } catch (rej: ExchangeException.Rejected) {
+                if (rej.code == -4061) {
+                    runCatching { exchange.refreshPositionMode() }
+                    exchange.market(symbol, side, orderQty, newEngineOrderId("EX"), close = true)
+                } else if (rej.code == -2022) {
+                    val stillOpen = runCatching { exchange.positions()[symbol to side] }.getOrNull()
+                    if (stillOpen != null) throw rej
+                } else {
+                    throw rej
+                }
+            }
+            for (o in runCatching { exchange.protections(symbol, side) }.getOrDefault(emptyList())) {
+                runCatching { exchange.cancelProtection(symbol, o.id) }
+            }
+            val msg = "Đã gửi lệnh đóng vị thế sàn $symbol ${side.id} qty=${DecimalMath.formatQty(orderQty)}"
+            onLog(com.nexo.binance.core.model.LogLevel.WARN, "TRADE", msg, true)
+            runCatching { onManage() }
+            Result.success(msg)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            val msg = "Đóng vị thế sàn $symbol ${side.id} thất bại: ${err.message ?: err.javaClass.simpleName}"
+            onLog(com.nexo.binance.core.model.LogLevel.WARN, "TRADE", msg, false)
+            Result.failure(err)
+        }
     }
 }
 

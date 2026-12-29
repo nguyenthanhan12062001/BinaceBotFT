@@ -47,7 +47,6 @@ class TradingEngine(
     private fun memoryWeightFor(symbol: String, strategy: StrategyId, regime: String): Double =
         regimeMemoryWeightProvider?.invoke(symbol, strategy, regime) ?: strategyWeightProvider(symbol, strategy)
     private var state: EngineState = initialState
-    private val scaledTierProgress = mutableMapOf<String, Int>()
     private val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
         timeZone = TimeZone.getTimeZone("UTC")
     }
@@ -298,7 +297,7 @@ class TradingEngine(
         }
 
         if (cfg.breakevenEnabled && !slot.plan.breakevenMoved &&
-            SizingUtils.reachedBreakeven(side, slot.entryPrice, currentMark, slot.plan, cfg.breakevenR)
+            SizingUtils.reachedBreakeven(side, slot.entryPrice, currentMark, slot.plan, SizingUtils.effectiveBreakevenR(cfg, slot.strategy))
         ) {
             slot = slot.copy(plan = slot.plan.copy(breakevenMoved = true))
             filtersProvider()[symbol]?.let { filter ->
@@ -315,8 +314,7 @@ class TradingEngine(
             filtersProvider()[symbol]?.let { f ->
                 slot = executePartialOrScaledExit(
                     key = key, initial = slot, currentMark = currentMark, filter = f, cfg = cfg,
-                    exchange = exchange, scaledEnabled = scaledOn, scaledStepDone = scaledTierProgress[key] ?: 0,
-                    onStepAdvance = { scaledTierProgress[key] = it },
+                    exchange = exchange, scaledEnabled = scaledOn,
                     onCommitSlot = { s -> commit(state.copy(slots = state.slots + (key to s))) },
                     onLog = onLog
                 )
@@ -436,7 +434,7 @@ class TradingEngine(
                 .onFailure { err -> errors += "$key: ${err.message}" }
         }
         for ((keyPair, posPair) in unmanaged) {
-            runCatching { closeExternalPosition(keyPair.first, keyPair.second, posPair.first) }
+            runCatching { closeExternalPosition(keyPair.first, keyPair.second, posPair.first).getOrThrow() }
                 .onFailure { err -> errors += "${keyPair.first}:${keyPair.second.id}: ${err.message}" }
         }
         val remaining = runCatching { exchange.positions() }.getOrNull()
@@ -457,11 +455,10 @@ class TradingEngine(
         ) { key, adopted -> verifyAndProtectSlot(key, adopted, exchange, cfg, filter, onLog, ::halt, ::closeSlot) }
     }
 
-    suspend fun closeExternalPosition(symbol: String, side: PositionSide, qty: BigDecimal) =
-        ExternalSlotHelper.closeExternal(exchange, symbol, side, qty, onLog) { manage() }
+    suspend fun closeExternalPosition(symbol: String, side: PositionSide, qty: BigDecimal): Result<String> =
+        ExternalSlotHelper.closeExternal(exchange, symbol, side, qty, filtersProvider()[symbol], onLog) { manage() }
 
     private suspend fun dropSlot(key: String) {
-        scaledTierProgress.remove(key)
         commit(state.copy(slots = state.slots - key))
     }
 
@@ -478,11 +475,9 @@ class TradingEngine(
             for (o in exchange.protections(slot.symbol, slot.side)) {
                 runCatching { exchange.cancelProtection(slot.symbol, o.id) }
             }
-            scaledTierProgress.remove(key)
             halt("unable to retrieve PnL for $key")
             nextState = state
         } else {
-            scaledTierProgress.remove(key)
             for (o in exchange.protections(slot.symbol, slot.side)) {
                 runCatching { exchange.cancelProtection(slot.symbol, o.id) }
             }
@@ -550,8 +545,12 @@ class TradingEngine(
         val otherKey = "$symbol:${side.opposite().id}"
         val key = "$symbol:${side.id}"
         state.slots[otherKey]?.let { opp ->
-            if (opp.status == SlotStatus.OPEN && opp.strategy == owner.id) closeSlot(otherKey, "reversal")
-            return
+            if (opp.status == SlotStatus.OPEN && opp.strategy == owner.id) {
+                closeSlot(otherKey, "reversal")
+            }
+            if (otherKey in state.slots || runCatching { exchange.positions()[symbol to side.opposite()] != null }.getOrDefault(true)) {
+                return
+            }
         }
         if (key in state.slots) return
 
@@ -786,8 +785,12 @@ class TradingEngine(
         val blockedBySlot = stateMutex.withLock {
             val opp = state.slots[otherKey]
             if (opp != null) {
-                if (opp.status == SlotStatus.OPEN && opp.strategy == owner.id) closeSlot(otherKey, "reversal")
-                true
+                if (opp.status == SlotStatus.OPEN && opp.strategy == owner.id) {
+                    closeSlot(otherKey, "reversal")
+                    otherKey in state.slots || key in state.slots
+                } else {
+                    true
+                }
             } else key in state.slots
         }
         if (blockedBySlot) {

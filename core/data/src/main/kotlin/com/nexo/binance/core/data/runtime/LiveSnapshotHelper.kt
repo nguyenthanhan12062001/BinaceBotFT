@@ -241,10 +241,57 @@ internal suspend fun closeExternalOffline(
     client: BinanceFuturesClient,
     symbol: String,
     side: com.nexo.binance.core.model.PositionSide,
-    qty: BigDecimal
-) {
-    client.syncServerTime()
-    client.market(symbol, side, qty, "FVB7-EX-${System.currentTimeMillis() % 1000000}", close = true)
+    qty: BigDecimal,
+    cachedFilter: com.nexo.binance.core.model.ExchangeFilter? = null
+): Result<String> {
+    return try {
+        if (!client.hasCredentials()) {
+            return Result.failure(IllegalStateException("Chưa cấu hình API Key/Secret Binance"))
+        }
+        client.syncServerTime()
+        runCatching { client.refreshPositionMode() }
+        val liveMap = runCatching { client.positions() }.getOrNull()
+        val liveQty = if (liveMap != null) liveMap[symbol to side]?.first else null
+        if (liveMap != null && (liveQty == null || liveQty <= BigDecimal.ZERO)) {
+            for (o in runCatching { client.protections(symbol, side) }.getOrDefault(emptyList())) {
+                runCatching { client.cancelProtection(symbol, o.id) }
+            }
+            return Result.success("Vị thế $symbol ${side.id} đã đóng trên sàn.")
+        }
+        val filter = cachedFilter ?: runCatching { client.fetchExchangeFilters(listOf(symbol))[symbol] }.getOrNull()
+        val rawQty = liveQty ?: qty
+        val orderQty = if (filter != null && filter.stepSize > BigDecimal.ZERO) {
+            com.nexo.binance.core.common.DecimalMath.roundStep(rawQty, filter.stepSize, java.math.RoundingMode.DOWN)
+                .takeIf { it > BigDecimal.ZERO } ?: rawQty
+        } else {
+            rawQty
+        }
+        if (orderQty <= BigDecimal.ZERO) {
+            return Result.failure(IllegalArgumentException("Khối lượng đóng $symbol ${side.id} không hợp lệ"))
+        }
+        val cid = "FVB7-EX-${System.currentTimeMillis() % 1000000}"
+        try {
+            client.market(symbol, side, orderQty, cid, close = true)
+        } catch (rej: com.nexo.binance.core.engine.ExchangeException.Rejected) {
+            if (rej.code == -4061) {
+                runCatching { client.refreshPositionMode() }
+                client.market(symbol, side, orderQty, "FVB7-EX-${(System.currentTimeMillis() + 1) % 1000000}", close = true)
+            } else if (rej.code == -2022) {
+                val stillOpen = runCatching { client.positions()[symbol to side] }.getOrNull()
+                if (stillOpen != null) throw rej
+            } else {
+                throw rej
+            }
+        }
+        for (o in runCatching { client.protections(symbol, side) }.getOrDefault(emptyList())) {
+            runCatching { client.cancelProtection(symbol, o.id) }
+        }
+        Result.success("Đã đóng vị thế $symbol ${side.id} (${com.nexo.binance.core.common.DecimalMath.formatQty(orderQty)}) trên sàn.")
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
+    } catch (err: Exception) {
+        Result.failure(err)
+    }
 }
 
 internal suspend fun refreshMarketReadOnlySnapshot(

@@ -38,6 +38,11 @@ enum class SlotStatus(val id: String) {
     }
 }
 
+enum class StrategyExitGroup {
+    TREND_FOLLOWING,
+    MEAN_REVERSION
+}
+
 enum class StrategyId(val id: String, val shortCode: String, val displayLabel: String) {
     TREND("trend", "T", "Trend"),
     MEAN_REVERSION("mean_reversion", "MR", "Mean Rev"),
@@ -47,6 +52,12 @@ enum class StrategyId(val id: String, val shortCode: String, val displayLabel: S
     VWAP_REVERSION("vwap_reversion", "VW", "VWAP"),
     VOLATILITY_SPIKE("volatility_spike", "VS", "Spike"),
     EXTERNAL("external", "EXT", "External");
+
+    val exitGroup: StrategyExitGroup
+        get() = when (this) {
+            MEAN_REVERSION, VWAP_REVERSION, LIQUIDITY_SWEEP -> StrategyExitGroup.MEAN_REVERSION
+            TREND, MOMENTUM, SQUEEZE, VOLATILITY_SPIKE, EXTERNAL -> StrategyExitGroup.TREND_FOLLOWING
+        }
 
     companion object {
         fun fromId(id: String): StrategyId = entries.firstOrNull { it.id.equals(id, true) } ?: TREND
@@ -372,6 +383,7 @@ data class ExitPlan(
     val tpPct: Double,
     val breakevenMoved: Boolean = false,
     val partialTpTaken: Boolean = false,
+    val scaledStep: Int = 0,
     val trailingAnchorPrice: Double = 0.0,
     val mfePct: Double = 0.0,
     val maePct: Double = 0.0
@@ -513,6 +525,8 @@ data class PaperStoreState(
     val resultsByCid: Map<String, BigDecimal> = emptyMap(),
     val cidBySlot: Map<String, String> = emptyMap(),
     val entryFeeByCid: Map<String, BigDecimal> = emptyMap(),
+    val totalFeeByCid: Map<String, BigDecimal> = emptyMap(),
+    val exitPriceByCid: Map<String, BigDecimal> = emptyMap(),
     val protections: Map<String, ProtectionOrder> = emptyMap()
 )
 

@@ -18,7 +18,9 @@ data class PositionsUiState(
     val isBotRunning: Boolean = false,
     val pendingCloseKey: String? = null,
     val pendingExternalClose: ExchangePositionSnapshot? = null,
-    val protectionsExpanded: Boolean = true
+    val protectionsExpanded: Boolean = true,
+    val actionFeedback: String? = null,
+    val actionIsError: Boolean = false
 )
 
 sealed interface PositionsUiEvent {
@@ -32,4 +34,5 @@ sealed interface PositionsUiEvent {
     data object DismissCloseExternal : PositionsUiEvent
     data object ConfirmCloseExternal : PositionsUiEvent
     data object ToggleProtections : PositionsUiEvent
+    data object DismissActionFeedback : PositionsUiEvent
 }
