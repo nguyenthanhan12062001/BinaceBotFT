@@ -89,6 +89,27 @@ object ProfitGuards {
         }
     }
 
+    /**
+     * L1 Order Book Imbalance anti-adverse-selection guard:
+     * Rejects LONG when ask book depth overwhelms bids (OBI < -0.55) and SHORT when bid book
+     * depth overwhelms asks (OBI > +0.55) to avoid stepping in front of toxic walls/sweeps.
+     */
+    fun checkObiGuard(
+        side: PositionSide,
+        flow: OrderflowSnapshot?,
+        cfg: BotConfig
+    ): String? {
+        if (!cfg.obiFilterEnabled || flow == null) return null
+        val obi = flow.orderBookImbalance ?: return null
+        return when {
+            side == PositionSide.LONG && obi < -0.55 ->
+                "sổ lệnh L1 nghiêng bán gắt (OBI=${fmt2(obi)} < -0.55)"
+            side == PositionSide.SHORT && obi > 0.55 ->
+                "sổ lệnh L1 nghiêng mua gắt (OBI=+${fmt2(obi)} > +0.55)"
+            else -> null
+        }
+    }
+
     fun liquidationBoost(
         side: PositionSide,
         strategy: StrategyId,
@@ -432,6 +453,7 @@ object ProfitGuards {
         val avgQuoteVol = if (cfg.antiCrowdMode) avgBarQuoteVolume(signalFrame) else null
         return checkMacroEventBlackout(nowMs, cfg)
             ?: checkTelemetryGuard(side, fundingRate, spreadPct, cfg)
+            ?: checkObiGuard(side, flow, cfg)
             ?: checkOrderflowGuard(side, flow, cfg, avgQuoteVol)
             ?: checkFundingWindowGuard(side, fundingRate, nowMs, cfg, nextFundingTimeMs)
             ?: checkRelativeStrengthGuard(symbol, side, signalFrame, btcTrend, cfg)

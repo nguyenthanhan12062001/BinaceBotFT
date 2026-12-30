@@ -205,6 +205,10 @@ class PresetAndScorecardTest {
         assertTrue(scalp.strictEntryFiltersEnabled)
         assertTrue(scalp.btcMacroFilterEnabled)
         assertTrue(scalp.orderflowFilterEnabled)
+        assertTrue(scalp.smartLadderEnabled)
+        assertTrue(scalp.obiFilterEnabled)
+        assertTrue(scalp.meanTargetExitEnabled)
+        assertTrue(scalp.timeDecayRoiEnabled)
     }
 
     @Test
@@ -221,6 +225,10 @@ class PresetAndScorecardTest {
         assertTrue(alpha.btcLeadLagEnabled)
         assertTrue(alpha.freeRollRiskEnabled)
         assertTrue(alpha.runnerModeEnabled)
+        assertTrue(alpha.leaderRotationEnabled)
+        assertFalse(alpha.smartLadderEnabled)
+        assertTrue(StrategyId.SESSION_ORB in alpha.activeStrategies)
+        assertTrue(StrategyId.PAIR_SPREAD in alpha.activeStrategies)
         assertEquals(0, alpha.maxPortfolioBetaRiskPct.compareTo(BigDecimal("0.03")))
         assertTrue("QUANT_ALPHA constraints: ${alpha.validateConstraints()}", alpha.validateConstraints().isEmpty())
 
@@ -231,6 +239,8 @@ class PresetAndScorecardTest {
         assertFalse(safe.pyramidingEnabled)
         assertFalse(safe.banditWeightingEnabled)
         assertFalse(safe.btcLeadLagEnabled)
+        assertFalse(safe.leaderRotationEnabled)
+        assertFalse(safe.smartLadderEnabled)
         assertEquals(0, safe.maxWeeklyLossPct.compareTo(BigDecimal("0.03")))
         assertEquals(0, safe.maxPortfolioBetaRiskPct.compareTo(BigDecimal("0.03")))
     }

@@ -100,6 +100,9 @@ data class OrderflowSnapshot(
     val bestBid: Double? = null,
     val bestAsk: Double? = null,
     val spreadPct: Double? = null,
+    val bidQty: Double? = null,
+    val askQty: Double? = null,
+    val orderBookImbalance: Double? = null,
     val updatedAtMs: Long = 0L
 )
 

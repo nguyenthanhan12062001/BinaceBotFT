@@ -69,6 +69,7 @@ class AtomicStateStore(private val context: Context) {
                         scaledStep = p.optInt("scaledStep", 0),
                         trailingAnchorPrice = p.optDouble("trailAnchor", 0.0),
                         pyramidCount = p.optInt("pyramidCount", 0),
+                        dcaCount = p.optInt("dcaCount", 0),
                         mfePct = p.optDouble("mfePct", 0.0),
                         maePct = p.optDouble("maePct", 0.0)
                     ),
@@ -78,7 +79,8 @@ class AtomicStateStore(private val context: Context) {
                     stopPrice = o.optString("stop").takeIf { it.isNotEmpty() }?.let { BigDecimal(it) },
                     targetPrice = o.optString("target").takeIf { it.isNotEmpty() }?.let { BigDecimal(it) },
                     regime = o.optString("regime", ""),
-                    invalidationThesisVi = o.optString("invalidationThesis", "")
+                    invalidationThesisVi = o.optString("invalidationThesis", ""),
+                    lastDcaTimeMs = o.optLong("lastDcaMs", 0L)
                 )
             }
 
@@ -190,6 +192,7 @@ class AtomicStateStore(private val context: Context) {
                         s.targetPrice?.let { put("target", it.toPlainString()) }
                         put("regime", s.regime)
                         if (s.invalidationThesisVi.isNotBlank()) put("invalidationThesis", s.invalidationThesisVi)
+                        if (s.lastDcaTimeMs > 0L) put("lastDcaMs", s.lastDcaTimeMs)
                         put("plan", JSONObject().apply {
                             put("sl", s.plan.slPct)
                             put("tp", s.plan.tpPct)
@@ -199,6 +202,7 @@ class AtomicStateStore(private val context: Context) {
                             put("scaledStep", s.plan.scaledStep)
                             put("trailAnchor", s.plan.trailingAnchorPrice)
                             put("pyramidCount", s.plan.pyramidCount)
+                            put("dcaCount", s.plan.dcaCount)
                             put("mfePct", s.plan.mfePct)
                             put("maePct", s.plan.maePct)
                         })

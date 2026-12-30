@@ -406,6 +406,11 @@ private fun buildPresetDiffSummary(
     addIfDiff(if (isVi) "Free-Roll Pyramiding" else "Free-Roll Pyramiding", cur.pyramidingEnabled.toString(), next.pyramidingEnabled.toString())
     addIfDiff(if (isVi) "Bandit Weighting" else "Bandit Weighting", cur.banditWeightingEnabled.toString(), next.banditWeightingEnabled.toString())
     addIfDiff("BTC Lead-Lag", cur.btcLeadLagEnabled.toString(), next.btcLeadLagEnabled.toString())
+    addIfDiff(if (isVi) "Lọc OBI L1" else "L1 OBI guard", cur.obiFilterEnabled.toString(), next.obiFilterEnabled.toString())
+    addIfDiff(if (isVi) "Chốt hồi Mean" else "Mean-target exit", cur.meanTargetExitEnabled.toString(), next.meanTargetExitEnabled.toString())
+    addIfDiff(if (isVi) "Time-Decay ROI" else "Time-Decay ROI", cur.timeDecayRoiEnabled.toString(), next.timeDecayRoiEnabled.toString())
+    addIfDiff(if (isVi) "Xoay vòng Leader RS" else "Leader rotation", cur.leaderRotationEnabled.toString(), next.leaderRotationEnabled.toString())
+    addIfDiff(if (isVi) "Rải lệnh thông minh" else "Smart Ladder DCA", cur.smartLadderEnabled.toString(), next.smartLadderEnabled.toString())
     addIfDiff(if (isVi) "Trần SL" else "Max SL", optPct(cur.maxSlPct), optPct(next.maxSlPct))
     addIfDiff(if (isVi) "Chiến lược" else "Strategies", cur.activeStrategies.joinToString(",") { it.shortCode }, next.activeStrategies.joinToString(",") { it.shortCode })
     return if (lines.isEmpty()) {

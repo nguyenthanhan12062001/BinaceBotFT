@@ -49,9 +49,11 @@ internal fun DashboardStrategyBreakdownCard(st: DashboardUiState, s: BotStrings)
             StrategyId.SQUEEZE to BotColors.Cyan,
             StrategyId.LIQUIDITY_SWEEP to BotColors.Warning,
             StrategyId.VWAP_REVERSION to BotColors.Profit,
-            StrategyId.VOLATILITY_SPIKE to BotColors.Loss
+            StrategyId.VOLATILITY_SPIKE to BotColors.Loss,
+            StrategyId.SESSION_ORB to BotColors.Cyan,
+            StrategyId.PAIR_SPREAD to BotColors.Purple
         )
-        StrategyId.entries.forEach { id ->
+        StrategyId.entries.filter { it != StrategyId.EXTERNAL }.forEach { id ->
             val color = palette[id] ?: BotColors.Accent
             val v = st.strategyBreakdown[id] ?: 0.0
             Row(

@@ -230,7 +230,7 @@ fun HistoryScreen(
                 st.availableSymbols.forEach { sym ->
                     FilterChipPill(sym, st.symbolFilter == sym) { viewModel.onEvent(HistoryUiEvent.SelectSymbol(if (st.symbolFilter == sym) null else sym)) }
                 }
-                StrategyId.entries.forEach { id ->
+                StrategyId.entries.filter { it != StrategyId.EXTERNAL }.forEach { id ->
                     FilterChipPill(id.displayLabel, st.strategyFilter == id) { viewModel.onEvent(HistoryUiEvent.SelectStrategy(if (st.strategyFilter == id) null else id)) }
                 }
             }
@@ -315,9 +315,11 @@ fun HistoryScreen(
                     StrategyId.SQUEEZE to BotColors.Cyan,
                     StrategyId.LIQUIDITY_SWEEP to BotColors.Warning,
                     StrategyId.VWAP_REVERSION to BotColors.Profit,
-                    StrategyId.VOLATILITY_SPIKE to BotColors.Loss
+                    StrategyId.VOLATILITY_SPIKE to BotColors.Loss,
+                    StrategyId.SESSION_ORB to BotColors.Cyan,
+                    StrategyId.PAIR_SPREAD to BotColors.Purple
                 )
-                StrategyId.entries.forEach { id ->
+                StrategyId.entries.filter { it != StrategyId.EXTERNAL }.forEach { id ->
                     val color = palette[id] ?: BotColors.Accent
                     val v = st.analytics.strategyBreakdown[id] ?: 0.0
                     val m = st.analytics.strategyMetrics[id]

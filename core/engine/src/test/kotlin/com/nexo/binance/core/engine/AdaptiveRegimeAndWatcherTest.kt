@@ -73,7 +73,8 @@ class AdaptiveRegimeAndWatcherTest {
         }
         val choppyReg = AdaptiveRegimeDetector.detect(choppy, null, BotConfig())
         assertEquals(AdaptiveRegime.CHOPPY_WHIPSAW, choppyReg)
-        assertEquals(0.50, AdaptiveRegimeDetector.sizeScaleFor(choppyReg, BotConfig()), 1e-9)
+        assertEquals(0.0, AdaptiveRegimeDetector.sizeScaleFor(choppyReg, BotConfig()), 1e-9)
+        assertEquals(0.50, AdaptiveRegimeDetector.sizeScaleFor(choppyReg, BotConfig(antiCrowdMode = true)), 1e-9)
 
         // VOLATILITY_SHOCK: respects dangerMarketMode = false vs true
         val shock = (0 until 40).map { i ->

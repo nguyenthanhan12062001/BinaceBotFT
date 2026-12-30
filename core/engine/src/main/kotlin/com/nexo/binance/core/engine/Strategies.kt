@@ -269,7 +269,7 @@ class MomentumStrategy : TradingStrategy {
         profile: TimeframeProfile,
         config: BotConfig
     ): PositionSide? {
-        val lookbackBars = if (!config.strictEntryFiltersEnabled && profile.intervalMinutes <= 5) 10 else 20
+        val lookbackBars = if (!config.strictEntryFiltersEnabled && profile.intervalMinutes <= 5) 14 else 20
         if (signal.size < lookbackBars + 2) return null
         val cur = signal.last()
         val prev = signal[signal.lastIndex - 1]
@@ -277,7 +277,7 @@ class MomentumStrategy : TradingStrategy {
         val high = window.maxOf { it.candle.high }
         val low = window.minOf { it.candle.low }
         val volAvg = window.map { it.candle.volume }.average()
-        val minVolMult = if (config.strictEntryFiltersEnabled) 1.2 else 1.05
+        val minVolMult = if (config.strictEntryFiltersEnabled) 1.22 else 1.12
         if (volAvg <= 0.0 || cur.candle.volume < volAvg * minVolMult) return null
 
         val (trendSide, slopeOk) = hasAlignedSlope(trend)
@@ -290,28 +290,42 @@ class MomentumStrategy : TradingStrategy {
             val adx = cur.adx
             if (adx != null && adx < profile.minAdx) return null
             if (!trend.isNullOrEmpty() && (trendSide == null || !slopeOk)) return null
+        } else if (!trend.isNullOrEmpty() && slopeOk && trendSide == null) {
+            return null
         }
 
         val closeRatio = closeLocationRatio(cur.candle)
         val rsi = cur.rsi
+        val atr = cur.atr ?: (cur.candle.close * (cur.atrPct ?: 0.003))
+        val fastEma = cur.fastEma
+        val slowEma = cur.slowEma
+        val notOverstretched = fastEma == null || atr <= 0.0 || abs(cur.candle.close - fastEma) <= atr * 2.4
 
-        val longBreak = cur.candle.close > high && cur.candle.close > prev.candle.close &&
-            (trendSide == null || trendSide == PositionSide.LONG)
-        if (longBreak) {
-            if (config.strictEntryFiltersEnabled) {
-                if (closeRatio < 0.65) return null
-                if (rsi != null && rsi > 75.0) return null
-            }
+        // Tight Coil / Inside-Bar Flag continuation in established trends
+        val coilWindow = signal.subList(signal.size - 7, signal.size - 1)
+        val coilHigh = coilWindow.maxOf { it.candle.high }
+        val coilLow = coilWindow.minOf { it.candle.low }
+        val tightCoil = atr > 0.0 && (coilHigh - coilLow) <= atr * 2.2
+
+        val longAlign = (trendSide == null || !slopeOk || trendSide == PositionSide.LONG)
+        val longDonchian = cur.candle.close > high && cur.candle.close > prev.candle.close
+        val longCoilBreak = tightCoil && fastEma != null && slowEma != null &&
+            fastEma > slowEma && cur.candle.close > coilHigh && cur.candle.close > prev.candle.close
+        if ((longDonchian || longCoilBreak) && longAlign && notOverstretched) {
+            val minCloseLoc = if (config.strictEntryFiltersEnabled) 0.65 else 0.56
+            if (closeRatio < minCloseLoc) return null
+            if (rsi != null && rsi > 75.0) return null
             return PositionSide.LONG
         }
 
-        val shortBreak = cur.candle.close < low && cur.candle.close < prev.candle.close &&
-            (trendSide == null || trendSide == PositionSide.SHORT)
-        if (shortBreak) {
-            if (config.strictEntryFiltersEnabled) {
-                if (closeRatio > 0.35) return null
-                if (rsi != null && rsi < 25.0) return null
-            }
+        val shortAlign = (trendSide == null || !slopeOk || trendSide == PositionSide.SHORT)
+        val shortDonchian = cur.candle.close < low && cur.candle.close < prev.candle.close
+        val shortCoilBreak = tightCoil && fastEma != null && slowEma != null &&
+            fastEma < slowEma && cur.candle.close < coilLow && cur.candle.close < prev.candle.close
+        if ((shortDonchian || shortCoilBreak) && shortAlign && notOverstretched) {
+            val maxCloseLoc = if (config.strictEntryFiltersEnabled) 0.35 else 0.44
+            if (closeRatio > maxCloseLoc) return null
+            if (rsi != null && rsi < 25.0) return null
             return PositionSide.SHORT
         }
 
@@ -339,7 +353,9 @@ object StrategyRegistry {
         SqueezeBreakoutStrategy(),
         LiquiditySweepStrategy(),
         VwapReversionStrategy(),
-        VolatilitySpikeStrategy()
+        VolatilitySpikeStrategy(),
+        SessionOrbStrategy(),
+        PairSpreadStrategy()
     )
 
     fun all(): List<TradingStrategy> = orderedAll

@@ -51,12 +51,14 @@ enum class StrategyId(val id: String, val shortCode: String, val displayLabel: S
     LIQUIDITY_SWEEP("liquidity_sweep", "SW", "Sweep"),
     VWAP_REVERSION("vwap_reversion", "VW", "VWAP"),
     VOLATILITY_SPIKE("volatility_spike", "VS", "Spike"),
+    SESSION_ORB("session_orb", "ORB", "Session ORB"),
+    PAIR_SPREAD("pair_spread", "SPR", "Spread vs BTC"),
     EXTERNAL("external", "EXT", "External");
 
     val exitGroup: StrategyExitGroup
         get() = when (this) {
-            MEAN_REVERSION, VWAP_REVERSION, LIQUIDITY_SWEEP -> StrategyExitGroup.MEAN_REVERSION
-            TREND, MOMENTUM, SQUEEZE, VOLATILITY_SPIKE, EXTERNAL -> StrategyExitGroup.TREND_FOLLOWING
+            MEAN_REVERSION, VWAP_REVERSION, LIQUIDITY_SWEEP, PAIR_SPREAD -> StrategyExitGroup.MEAN_REVERSION
+            TREND, MOMENTUM, SQUEEZE, VOLATILITY_SPIKE, SESSION_ORB, EXTERNAL -> StrategyExitGroup.TREND_FOLLOWING
         }
 
     companion object {
@@ -305,7 +307,7 @@ data class BotConfig(
     val makerTpEnabled: Boolean = true,
     val orderflowFilterEnabled: Boolean = true,
     val rsFundingGuardEnabled: Boolean = true,
-    val runnerModeEnabled: Boolean = true,
+    val runnerModeEnabled: Boolean = false,
     val freeRollRiskEnabled: Boolean = false,
     val partialTpR: Double = 1.0,
     val liveConfirmed: Boolean = false,
@@ -321,6 +323,11 @@ data class BotConfig(
     val pyramidingEnabled: Boolean = false,
     val banditWeightingEnabled: Boolean = false,
     val btcLeadLagEnabled: Boolean = false,
+    val obiFilterEnabled: Boolean = true,
+    val meanTargetExitEnabled: Boolean = true,
+    val timeDecayRoiEnabled: Boolean = true,
+    val leaderRotationEnabled: Boolean = false,
+    val smartLadderEnabled: Boolean = false,
     val activeScenarioPreset: BotScenarioPreset? = null,
     val version: String = "7.7.0"
 ) {
@@ -395,6 +402,7 @@ data class ExitPlan(
     val partialTpTaken: Boolean = false,
     val scaledStep: Int = 0,
     val pyramidCount: Int = 0,
+    val dcaCount: Int = 0,
     val trailingAnchorPrice: Double = 0.0,
     val mfePct: Double = 0.0,
     val maePct: Double = 0.0
@@ -426,7 +434,8 @@ data class PositionSlot(
     val regime: String = "",
     val invalidationThesisVi: String = "",
     val convictionScore: Int? = null,
-    val aiEntryNote: String = ""
+    val aiEntryNote: String = "",
+    val lastDcaTimeMs: Long = 0L
 ) {
     val unrealizedPnl: BigDecimal
         get() {
@@ -484,6 +493,9 @@ data class SymbolMarketSnapshot(
     val nextFundingTimeMs: Long? = null,
     val adaptiveRegime: AdaptiveRegime? = null,
     val convictionScore: Int? = null,
+    val rsRank: Int? = null,
+    val rsTotalSymbols: Int? = null,
+    val obi: Double? = null,
     val lastUpdatedMs: Long = 0L
 )
 
@@ -671,9 +683,9 @@ data class BacktestGridCandidate(
 )
 
 enum class BacktestBenchmarkType(val id: String, val labelVi: String, val labelEn: String) {
-    PRESETS("presets", "7 Hồ sơ Preset", "7 Presets"),
+    PRESETS("presets", "8 Hồ sơ Preset", "8 Presets"),
     TIMEFRAMES("timeframes", "Đa khung giờ", "Timeframes"),
-    STRATEGIES("strategies", "7 Chiến lược", "7 Strategies"),
+    STRATEGIES("strategies", "9 Chiến lược", "9 Strategies"),
     MODES("modes", "Thoát & Bộ lọc", "Exits & Filters")
 }
 

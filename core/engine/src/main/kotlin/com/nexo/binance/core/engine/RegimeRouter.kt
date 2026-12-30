@@ -90,6 +90,7 @@ object RegimeRouter {
     ): Double = when (regime) {
         MarketRegime.TRENDING -> when (strategy) {
             StrategyId.TREND -> 1.35
+            StrategyId.SESSION_ORB -> 1.25
             StrategyId.MOMENTUM -> 1.25
             StrategyId.SQUEEZE -> 1.05
             StrategyId.LIQUIDITY_SWEEP -> if (antiCrowdMode) 1.15 else 0.0
@@ -98,8 +99,10 @@ object RegimeRouter {
         MarketRegime.SIDEWAY -> when (strategy) {
             StrategyId.MEAN_REVERSION -> if (antiCrowdMode) 1.15 else 1.35
             StrategyId.VWAP_REVERSION -> 1.25
+            StrategyId.PAIR_SPREAD -> 1.15
             StrategyId.LIQUIDITY_SWEEP -> if (antiCrowdMode) 1.30 else 1.15
             StrategyId.SQUEEZE -> 0.85
+            StrategyId.SESSION_ORB -> 0.75
             else -> 0.0
         }
         MarketRegime.HIGH_VOL -> if (dangerMode) {

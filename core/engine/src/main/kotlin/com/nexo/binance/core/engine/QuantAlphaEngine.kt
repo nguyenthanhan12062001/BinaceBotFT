@@ -113,18 +113,21 @@ object QuantAlphaEngine {
         if (!cfg.sessionPlaybookEnabled) return 1.0
         return when (session) {
             MarketSession.ASIA_RANGE -> when (strategy) {
-                StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP -> 1.25
+                StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP, StrategyId.PAIR_SPREAD -> 1.25
+                StrategyId.SESSION_ORB -> 0.90
                 StrategyId.TREND, StrategyId.MOMENTUM -> 0.75
                 else -> 1.0
             }
             MarketSession.LONDON_OPEN -> when (strategy) {
+                StrategyId.SESSION_ORB -> 1.30
                 StrategyId.LIQUIDITY_SWEEP, StrategyId.SQUEEZE -> 1.25
                 StrategyId.MEAN_REVERSION -> 0.80
                 else -> 1.0
             }
             MarketSession.NY_TREND -> when (strategy) {
                 StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE, StrategyId.VOLATILITY_SPIKE -> 1.30
-                StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION -> 0.75
+                StrategyId.SESSION_ORB -> 1.20
+                StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION, StrategyId.PAIR_SPREAD -> 0.75
                 else -> 1.0
             }
             MarketSession.FUNDING_WINDOW -> {
@@ -136,7 +139,7 @@ object QuantAlphaEngine {
                     if (strategy.exitGroup == StrategyExitGroup.MEAN_REVERSION) 1.15 else 0.85
                 }
             }
-            MarketSession.OFF_HOURS -> 1.0
+            MarketSession.OFF_HOURS -> if (strategy == StrategyId.PAIR_SPREAD) 1.10 else 1.0
         }
     }
 
@@ -311,8 +314,7 @@ object QuantAlphaEngine {
     ): Boolean {
         if (!cfg.earlyThesisDecayEnabled) return false
         if (slot.strategy == StrategyId.EXTERNAL) return false
-        val isDecayEligible = slot.strategy.exitGroup == StrategyExitGroup.TREND_FOLLOWING ||
-            slot.strategy == StrategyId.LIQUIDITY_SWEEP
+        val isDecayEligible = slot.strategy.exitGroup == StrategyExitGroup.TREND_FOLLOWING
         if (!isDecayEligible) return false
         if (slot.entryPrice <= BigDecimal.ZERO || slot.plan.slPct <= 0.0) return false
         val minHeldMs = 4L * cfg.activeProfile.intervalMinutes * 60_000L
@@ -329,7 +331,7 @@ object QuantAlphaEngine {
         return weakVol || weakAdx
     }
 
-    fun probeEntryScale(cfg: BotConfig): Double = if (cfg.pyramidingEnabled) 0.50 else 1.0
+    fun probeEntryScale(cfg: BotConfig): Double = SmartScalpLadder.effectiveProbeScale(cfg)
 
     fun canPyramidAddOn(
         slot: PositionSlot,

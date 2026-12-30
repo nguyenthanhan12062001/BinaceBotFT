@@ -37,7 +37,8 @@ object ConvictionScorer {
         plan: ExitPlan,
         btcTrend: List<TrendCandle>?,
         flow: OrderflowSnapshot?,
-        cfg: BotConfig
+        cfg: BotConfig,
+        leaderRank: LeaderRankInfo? = null
     ): ConvictionOutcome {
         val isSmartScalp = cfg.activeScenarioPreset == BotScenarioPreset.HYPER_SCALP
         var score = 55
@@ -58,6 +59,11 @@ object ConvictionScorer {
             score += ((consensusCount - 1) * 10).coerceAtMost(20)
             notes += "đồng thuận $consensusCount chiến lược"
         }
+
+        // Cross-sectional Relative Strength Leader Rotation boost / counter-rank penalty.
+        val (rsDelta, rsNote) = LeaderRotationHelper.convictionAdjustment(side, leaderRank, cfg.leaderRotationEnabled)
+        if (rsDelta != 0) score += rsDelta
+        if (!rsNote.isNullOrBlank()) notes += rsNote
 
         // Soft 30-bar swing obstacle: pull TP inside wall if both RR and expected cost floor hold.
         if (signalFrame.size >= 31 && plan.slPct > 0.0) {
@@ -102,7 +108,7 @@ object ConvictionScorer {
             }
         }
 
-        // Supportive orderflow confirmation.
+        // Supportive orderflow & L1 OBI confirmation.
         if (flow != null) {
             val taker = flow.takerBuySellRatio ?: 1.0
             if ((side == PositionSide.LONG && taker > 1.08) || (side == PositionSide.SHORT && taker < 0.92)) {
@@ -110,6 +116,19 @@ object ConvictionScorer {
             }
             flow.oiChangePct?.let { oi ->
                 if (oi >= 0.8) score += 5
+            }
+            if (cfg.obiFilterEnabled && flow.orderBookImbalance != null) {
+                val obi = flow.orderBookImbalance!!
+                when {
+                    (side == PositionSide.LONG && obi >= 0.30) || (side == PositionSide.SHORT && obi <= -0.30) -> {
+                        score += 5
+                        notes += "OBI thuận (${String.format(Locale.US, "%+.0f%%", obi * 100)})"
+                    }
+                    (side == PositionSide.LONG && obi <= -0.30) || (side == PositionSide.SHORT && obi >= 0.30) -> {
+                        score -= 5
+                        notes += "OBI ngược (${String.format(Locale.US, "%+.0f%%", obi * 100)})"
+                    }
+                }
             }
         }
 

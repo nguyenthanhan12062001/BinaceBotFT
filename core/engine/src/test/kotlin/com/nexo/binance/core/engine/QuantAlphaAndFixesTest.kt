@@ -3,6 +3,7 @@ package com.nexo.binance.core.engine
 import com.nexo.binance.core.model.AnalyzedCandle
 import com.nexo.binance.core.model.BotConfig
 import com.nexo.binance.core.model.Candle
+import com.nexo.binance.core.model.EngineState
 import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.ExitPlan
 import com.nexo.binance.core.model.OrderflowSnapshot
@@ -346,4 +347,178 @@ class QuantAlphaAndFixesTest {
         assertNotNull(info)
         assertEquals(100.0, info!!.avgPrice.toDouble(), 0.001)
     }
+
+    @Test
+    fun reachedBreakevenSafePreventsZeroCushionStopOutOnTightScalp() {
+        val cfg = BotConfig(
+            entryOrderType = EntryOrderType.MARKET,
+            breakevenEnabled = true,
+            breakevenR = 0.65
+        )
+        // slPct = 0.0020 (0.20%), lossCost = 0.0012 (0.12%), minCushion = 0.0010 -> required = 0.0022 (0.22%)
+        val plan = ExitPlan(slPct = 0.0020, tpPct = 0.0044)
+        val entry = BigDecimal("100.00")
+        // +0.13% clears 0.65R (0.13%) and bare fee (0.12%) by only 0.01% -> must NOT move SL yet
+        assertFalse(SizingUtils.reachedBreakevenSafe(PositionSide.LONG, entry, BigDecimal("100.13"), plan, cfg, strategy = null))
+        // +0.23% clears fee + 0.10% cushion -> safe to move SL to breakeven
+        assertTrue(SizingUtils.reachedBreakevenSafe(PositionSide.LONG, entry, BigDecimal("100.23"), plan, cfg, strategy = null))
+    }
+
+    @Test
+    fun earlyThesisDecayDoesNotKillLiquiditySweepInLowAdxRange() {
+        val cfg = BotConfig(earlyThesisDecayEnabled = true)
+        val sweepSlot = makeSlot(
+            strategy = StrategyId.LIQUIDITY_SWEEP,
+            entry = "100",
+            stop = "99.4",
+            slPct = 0.006,
+            tpPct = 0.010,
+            openTimeMs = 1_000L
+        )
+        val flatLowAdx = makeAnalyzed(
+            idx = 10, open = 100.0, high = 100.1, low = 99.9, close = 100.02,
+            volume = 60.0, volumeAvg = 100.0, adx = 12.0, atrPct = 0.004
+        )
+        assertFalse(
+            QuantAlphaEngine.shouldDecayEarly(
+                slot = sweepSlot,
+                currentMark = BigDecimal("100.02"),
+                lastCandle = flatLowAdx,
+                cfg = cfg,
+                nowMs = 1_000L + 5L * 900_000L
+            )
+        )
+    }
+
+    @Test
+    fun tradingEngineSyncsClientOrderIdWhenLimitMakerFallsBackToMarket() = runBlocking {
+        var mark = BigDecimal("100.00")
+        val initialPrice = BigDecimal("100.00")
+        val basePaper = PaperExchange(
+            priceProvider = { mark },
+            initialStore = PaperStoreState(realizedBalance = BigDecimal("1000")),
+            feeRate = BigDecimal("0.0005"),
+            slippageRate = BigDecimal.ZERO
+        )
+        // Simulate GTX post-only rejection (-5022) so EntryExecutor falls back to MF market order ID
+        val ex = object : ExchangeClient by basePaper {
+            override suspend fun limitMakerEntry(
+                symbol: String,
+                side: PositionSide,
+                qty: BigDecimal,
+                price: BigDecimal,
+                clientOrderId: String
+            ): String {
+                throw ExchangeException.Rejected("Post-only would match immediately", -5022)
+            }
+        }
+        val cfg = BotConfig(
+            symbols = listOf("BTCUSDT"),
+            activeStrategies = setOf(StrategyId.MOMENTUM),
+            entryOrderType = EntryOrderType.LIMIT_MAKER,
+            postOnlyMakerEnabled = true,
+            marketFallbackOnTimeoutEnabled = true,
+            antiCrowdMode = false,
+            aiPreEntryFilterEnabled = false,
+            strictEntryFiltersEnabled = false,
+            regimeRoutingEnabled = false,
+            orderflowFilterEnabled = false,
+            rsFundingGuardEnabled = false,
+            btcMacroFilterEnabled = false,
+            sessionFilterEnabled = false,
+            maxSpreadPct = 0.01
+        )
+        var latestState = EngineState(paperState = basePaper.snapshot())
+        val closed = mutableListOf<com.nexo.binance.core.model.ClosedTradeRecord>()
+        val filter = com.nexo.binance.core.model.ExchangeFilter(
+            symbol = "BTCUSDT",
+            stepSize = BigDecimal("0.001"),
+            minQty = BigDecimal("0.001"),
+            maxQty = BigDecimal("1000"),
+            tickSize = BigDecimal("0.01"),
+            minNotional = BigDecimal("5")
+        )
+        val logs = mutableListOf<String>()
+        var clock = 1_700_000_000_000L
+        val engine = TradingEngine(
+            exchange = ex,
+            filtersProvider = { mapOf("BTCUSDT" to filter) },
+            configProvider = { cfg },
+            initialState = latestState,
+            onStateChanged = { latestState = it },
+            onTradeClosed = { closed += it },
+            onLog = { _, tag, msg, _ -> logs += "$tag: $msg" },
+            nowMs = { clock }
+        )
+        val frames = (0..30).map { i ->
+            val close = if (i < 30) 99.0 + i * 0.02 else initialPrice.toDouble()
+            val vol = if (i < 30) 100.0 else 300.0
+            makeAnalyzed(
+                idx = i, open = close - 0.1, high = close + 0.05, low = close - 0.15, close = close,
+                volume = vol, volumeAvg = 100.0, adx = 30.0, rsi = 62.0, atrPct = 0.005,
+                bbUpper = 99.5, bbLower = 97.5
+            ).copy(fastEma = close * 1.005, slowEma = close * 0.995)
+        }
+        engine.onCandle("BTCUSDT", frames, trendFrame = null, pauseNewEntries = false)
+        val openSlot = latestState.slots["BTCUSDT:LONG"]
+        assertNotNull("Expected slot to open, logs=${logs.joinToString(" | ")}", openSlot)
+        assertTrue("Expected FVB7-MF clientOrderId, got ${openSlot!!.clientOrderId}", openSlot.clientOrderId.contains("-MF-"))
+
+        // Price hits TP and closes trade: verify PnL resolves with no Safety Halt
+        mark = openSlot.targetPrice!!.add(BigDecimal("0.50"))
+        clock += 60_000L
+        engine.manage()
+        assertNull(latestState.haltReason)
+        assertTrue(closed.isNotEmpty())
+    }
+
+    @Test
+    fun paperExchangeIgnoresPrePlacementCandleWickAfterRestartRestore() = runBlocking {
+        var currentCandle = Candle(
+            openTimeMs = 1_000L,
+            open = 100.0,
+            high = 101.0,
+            low = 90.0, // historical wick inside candle that happened before protection placement
+            close = 100.0,
+            volume = 100.0,
+            closeTimeMs = 2_000L
+        )
+        val ex1 = PaperExchange(
+            priceProvider = { BigDecimal("100.0") },
+            latestCandleProvider = { currentCandle },
+            initialStore = PaperStoreState(realizedBalance = BigDecimal("1000")),
+            feeRate = BigDecimal("0.0005"),
+            slippageRate = BigDecimal.ZERO,
+            nowMs = { 1_500L }
+        )
+        ex1.market("BTCUSDT", PositionSide.LONG, BigDecimal("1"), "EN1", close = false)
+        ex1.protectWithQty("BTCUSDT", PositionSide.LONG, "STOP_MARKET", BigDecimal("95.0"), BigDecimal("1"), "SL1")
+        ex1.protectWithQty("BTCUSDT", PositionSide.LONG, "TAKE_PROFIT_MARKET", BigDecimal("105.0"), BigDecimal("1"), "TP1")
+
+        // Restore fresh PaperExchange instance (protectionCandleOpenAtPlace map is empty after app restart)
+        val ex2 = PaperExchange(
+            priceProvider = { BigDecimal("100.0") },
+            latestCandleProvider = { currentCandle },
+            initialStore = ex1.snapshot(),
+            feeRate = BigDecimal("0.0005"),
+            slippageRate = BigDecimal.ZERO,
+            nowMs = { 1_600L }
+        )
+        val posAfterRestart = ex2.positions()["BTCUSDT" to PositionSide.LONG]
+        assertNotNull(posAfterRestart)
+
+        // Next candle with low <= 95 SHOULD trigger stop
+        currentCandle = Candle(
+            openTimeMs = 2_000L,
+            open = 100.0,
+            high = 100.2,
+            low = 94.5,
+            close = 95.0,
+            volume = 100.0,
+            closeTimeMs = 3_000L
+        )
+        val posAfterNextCandle = ex2.positions()["BTCUSDT" to PositionSide.LONG]
+        assertNull(posAfterNextCandle)
+    }
 }
+

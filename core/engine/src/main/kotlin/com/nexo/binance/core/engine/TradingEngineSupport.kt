@@ -114,6 +114,57 @@ internal fun checkTelemetryGuard(
     return null
 }
 
+internal fun effectiveTimeStopBars(strategy: StrategyId, cfg: BotConfig): Int {
+    val isMeanRev = strategy.exitGroup == com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION
+    return if (isMeanRev) kotlin.math.ceil(cfg.timeStopBars * 1.5).toInt() else cfg.timeStopBars
+}
+
+internal fun computeDecayedTpPct(
+    elapsedRatio: Double,
+    currentTpPct: Double,
+    slPct: Double,
+    feeFloor: Double
+): Double {
+    if (elapsedRatio < 0.50 || currentTpPct <= feeFloor) return currentTpPct
+    val reduction = (elapsedRatio - 0.50).coerceIn(0.0, 0.35)
+    return maxOf(feeFloor, currentTpPct * (1.0 - reduction))
+}
+
+internal data class TimeDecayEvaluation(
+    val closeReason: String? = null,
+    val tightenedPlan: com.nexo.binance.core.model.ExitPlan? = null
+)
+
+internal fun evaluateTimeDecayExit(
+    slot: PositionSlot,
+    currentMark: BigDecimal,
+    cfg: BotConfig,
+    nowMs: Long
+): TimeDecayEvaluation {
+    if (!cfg.timeDecayRoiEnabled || slot.strategy == StrategyId.EXTERNAL) return TimeDecayEvaluation()
+    if (cfg.timeStopBars <= 0 || slot.entryPrice <= BigDecimal.ZERO || slot.plan.slPct <= 0.0) return TimeDecayEvaluation()
+    val effBars = effectiveTimeStopBars(slot.strategy, cfg).coerceAtLeast(2)
+    val maxOpenMs = effBars.toLong() * cfg.activeProfile.intervalMinutes * 60_000L
+    if (maxOpenMs <= 0L) return TimeDecayEvaluation()
+    val elapsedMs = (nowMs - slot.openTimeMs).coerceAtLeast(0L)
+    val ratio = elapsedMs.toDouble() / maxOpenMs.toDouble()
+    if (ratio < 0.50) return TimeDecayEvaluation()
+
+    val dir = if (slot.side == PositionSide.LONG) 1.0 else -1.0
+    val favRet = (currentMark.toDouble() / slot.entryPrice.toDouble() - 1.0) * dir
+    val feeFloor = maxOf(
+        SizingUtils.lossRoundTripCost(cfg, slot.strategy).toDouble() + 0.0008,
+        slot.plan.slPct * 0.28
+    )
+    if (ratio >= 0.75 && favRet >= feeFloor) {
+        return TimeDecayEvaluation(closeReason = "time_decay_roi")
+    }
+    val nextTp = computeDecayedTpPct(ratio, slot.plan.tpPct, slot.plan.slPct, feeFloor)
+    return if (nextTp < slot.plan.tpPct - 0.0006) {
+        TimeDecayEvaluation(tightenedPlan = slot.plan.copy(tpPct = nextTp))
+    } else TimeDecayEvaluation()
+}
+
 internal fun shouldTimeStopSlot(
     slot: PositionSlot,
     currentMark: BigDecimal,
@@ -125,8 +176,7 @@ internal fun shouldTimeStopSlot(
     if (cfg.timeStopBars <= 0 || slot.entryPrice <= BigDecimal.ZERO) return false
     val dir = if (slot.side == PositionSide.LONG) 1.0 else -1.0
     val favRet = (currentMark.toDouble() / slot.entryPrice.toDouble() - 1.0) * dir
-    val isMeanRev = slot.strategy.exitGroup == com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION
-    val effBars = if (isMeanRev) kotlin.math.ceil(cfg.timeStopBars * 1.5).toLong() else cfg.timeStopBars.toLong()
+    val effBars = effectiveTimeStopBars(slot.strategy, cfg).toLong()
     val maxOpenMs = effBars * cfg.activeProfile.intervalMinutes * 60_000L
     if (nowMs - slot.openTimeMs < maxOpenMs) return false
     return favRet < slot.plan.slPct * 0.5

@@ -46,7 +46,8 @@ class TradingEngine(
     private val regimeMemoryWeightProvider: ((String, StrategyId, String) -> Double)? = null,
     private val onSlotOpened: (suspend (PositionSlot) -> Unit)? = null,
     private val lastCandleProvider: (String) -> AnalyzedCandle? = { null },
-    private val btcSignalFrameProvider: () -> List<AnalyzedCandle>? = { null }
+    private val btcSignalFrameProvider: () -> List<AnalyzedCandle>? = { null },
+    private val leaderRankProvider: () -> Map<String, LeaderRankInfo> = { emptyMap() }
 ) {
     private fun memoryWeightFor(symbol: String, strategy: StrategyId, regime: String): Double =
         regimeMemoryWeightProvider?.invoke(symbol, strategy, regime) ?: strategyWeightProvider(symbol, strategy)
@@ -313,7 +314,7 @@ class TradingEngine(
         }
 
         if (cfg.breakevenEnabled && !slot.plan.breakevenMoved &&
-            SizingUtils.reachedBreakeven(side, slot.entryPrice, currentMark, slot.plan, SizingUtils.effectiveBreakevenR(cfg, slot.strategy))
+            SizingUtils.reachedBreakevenSafe(side, slot.entryPrice, currentMark, slot.plan, cfg, slot.strategy)
         ) {
             slot = slot.copy(plan = slot.plan.copy(breakevenMoved = true, breakevenConfirmed = false))
             filtersProvider()[symbol]?.let { filter ->
@@ -346,6 +347,65 @@ class TradingEngine(
             }
         }
 
+        val filter = filtersProvider()[slot.symbol] ?: return
+
+        // Smart Order Laddering ("Rải lệnh thông minh"): bounded ATR-spaced DCA tranches up to 2x.
+        val dcaFrac = SmartScalpLadder.evaluateAddOnFraction(
+            slot = slot,
+            currentPrice = currentMark.toDouble(),
+            ac = lastCandleProvider(symbol),
+            flow = orderflowProvider(symbol),
+            cfg = cfg,
+            nowMs = nowMs()
+        )
+        if (dcaFrac != null) {
+            val addQty = SmartScalpLadder.computeAddOnQty(slot.qty, dcaFrac, currentMark, filter)
+            if (addQty != null) {
+                val blockWhy = checkAddOnPortfolioCaps(symbol, side, slot, addQty, currentMark, cfg)
+                if (blockWhy != null) {
+                    onLog(LogLevel.INFO, "RISK", "SmartLadder bỏ qua $key: $blockWhy", false)
+                } else {
+                    val addCid = newEngineOrderId("DL")
+                    var addAmbiguous = false
+                    val added = try {
+                        exchange.market(symbol, side, addQty, addCid, close = false)
+                        true
+                    } catch (exc: ExchangeException.Rejected) {
+                        onLog(LogLevel.WARN, "RISK", "SmartLadder DCA bị từ chối $key: ${exc.message}", false)
+                        false
+                    } catch (exc: Exception) {
+                        addAmbiguous = true
+                        onLog(LogLevel.WARN, "RISK", "SmartLadder DCA không rõ kết quả $key (${exc.message}) — đối soát lại vị thế", false)
+                        false
+                    }
+                    if (added || addAmbiguous) {
+                        val refreshedPos = runCatching { exchange.positions()[symbol to side] }.getOrNull()
+                        val filledLikely = added || (refreshedPos != null && refreshedPos.first > slot.qty)
+                        if (filledLikely) {
+                            val nextQty = refreshedPos?.first ?: (slot.qty + addQty)
+                            val nextEntry = refreshedPos?.second ?: slot.entryPrice
+                            val updatedPlan = SmartScalpLadder.recomputePlanAfterDca(slot.plan, cfg, slot.strategy)
+                            val (_, nextTarget) = SizingUtils.protectionLevels(side, nextEntry, filter.tickSize, updatedPlan, cfg, slot.strategy)
+                            slot = syncSlotPosition(
+                                slot.copy(plan = updatedPlan, lastDcaTimeMs = nowMs(), targetPrice = nextTarget),
+                                nextQty to nextEntry,
+                                currentMark,
+                                cfg,
+                                filter
+                            )
+                            commit(state.copy(slots = state.slots + (key to slot)))
+                            onLog(
+                                LogLevel.INFO,
+                                "TRADE",
+                                "SmartLadder DCA #${updatedPlan.dcaCount} $key (+${DecimalMath.formatQty(addQty)} @ ${DecimalMath.formatPrice(currentMark.toDouble())} -> TB ${DecimalMath.formatPrice(slot.entryPrice.toDouble())})",
+                                false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Layer 3 Early Thesis Decay: cut stale breakout/sweep trades pinned near 0R after 4 bars.
         if (QuantAlphaEngine.shouldDecayEarly(slot, currentMark, lastCandleProvider(symbol), cfg, nowMs())) {
             onLog(LogLevel.INFO, "RISK", "Early thesis decay closing stale slot $key after >=4 bars", false)
@@ -360,7 +420,19 @@ class TradingEngine(
             return
         }
 
-        val filter = filtersProvider()[slot.symbol] ?: return
+        // Time-Decay ROI: progressively lock green exits or close stalled winners past 75% hold time.
+        val timeDecay = evaluateTimeDecayExit(slot, currentMark, cfg, nowMs())
+        if (timeDecay.closeReason != null) {
+            onLog(LogLevel.INFO, "TRADE", "Time-Decay ROI chốt lãi $key trước mốc time-stop", false)
+            closeSlot(key, timeDecay.closeReason)
+            return
+        }
+        if (timeDecay.tightenedPlan != null) {
+            val nextTarget = SizingUtils.protectionLevels(side, slot.entryPrice, filter.tickSize, timeDecay.tightenedPlan, cfg, slot.strategy).second
+            slot = slot.copy(plan = timeDecay.tightenedPlan, targetPrice = nextTarget)
+            commit(state.copy(slots = state.slots + (key to slot)))
+        }
+
         val verified = verifyAndProtectSlot(key, slot, exchange, cfg, filter, onLog, ::halt, ::closeSlot)
         if (verified && slot.plan.breakevenMoved && !slot.plan.breakevenConfirmed) {
             slot = slot.copy(plan = slot.plan.copy(breakevenConfirmed = true))
@@ -372,42 +444,7 @@ class TradingEngine(
         if (verified && QuantAlphaEngine.canPyramidAddOn(slot, currentMark, orderflowProvider(symbol), cfg)) {
             val addQty = QuantAlphaEngine.computeAddOnQty(slot, currentMark, filter)
             if (addQty != null) {
-                val equity = runCatching { exchange.equityBalance() }.getOrNull() ?: BigDecimal.ZERO
-                val addNotional = addQty * currentMark
-                val lev = BigDecimal.valueOf(cfg.leverage.coerceAtLeast(1).toLong())
-                val addMargin = addNotional.divide(lev, 8, RoundingMode.HALF_UP)
-                val roundTripCost = SizingUtils.effectiveRoundTripCost(cfg, slot.strategy)
-                val addRisk = addNotional * (BigDecimal.valueOf(slot.plan.slPct) + roundTripCost)
-                val currentMargin = state.slots.values.fold(BigDecimal.ZERO) { acc, s -> acc + s.marginUsdt }
-                val newTotalMargin = currentMargin + addMargin
-                val newSlotMargin = slot.marginUsdt + addMargin
-                val currentRisk = ProfitGuards.computeEffectiveOpenRisk(state.slots.values, cfg)
-                val hardCapHit = cfg.hardMarginCapUsdt > BigDecimal.ZERO && newTotalMargin > cfg.hardMarginCapUsdt
-                val perSlotCapHit = equity > BigDecimal.ZERO && newSlotMargin > equity * cfg.maxMarginFraction
-                val portfolioMarginHit = cfg.maxPortfolioMarginPct != null && equity > BigDecimal.ZERO &&
-                    newTotalMargin > equity * cfg.maxPortfolioMarginPct!!
-                val openRiskHit = equity > BigDecimal.ZERO && cfg.maxOpenRiskPct != null &&
-                    (currentRisk + addRisk) > equity * cfg.maxOpenRiskPct!!
-                val betaRiskBlock = if (equity > BigDecimal.ZERO) {
-                    InstitutionalRisk.checkBetaWeightedRiskCap(
-                        candidateSymbol = symbol,
-                        candidateSide = side,
-                        candidateRiskUsdt = addRisk,
-                        openSlots = state.slots.values.map { Triple(it.symbol, it.side, it.riskUsdt) },
-                        betaBySymbol = betaMapProvider(),
-                        equity = equity,
-                        maxPortfolioBetaRiskPct = cfg.maxPortfolioBetaRiskPct
-                    )
-                } else "Thiếu equity để kiểm tra pyramid"
-                val blockWhy = when {
-                    equity <= BigDecimal.ZERO -> "Equity không hợp lệ"
-                    hardCapHit -> "Vượt trần margin cứng (${DecimalMath.formatPlain(cfg.hardMarginCapUsdt)} USDT)"
-                    perSlotCapHit -> "Vượt trần margin mỗi slot"
-                    portfolioMarginHit -> "Vượt trần tổng margin danh mục"
-                    openRiskHit -> "Vượt trần rủi ro mở tối đa"
-                    betaRiskBlock != null -> betaRiskBlock
-                    else -> null
-                }
+                val blockWhy = checkAddOnPortfolioCaps(symbol, side, slot, addQty, currentMark, cfg)
                 if (blockWhy != null) {
                     onLog(LogLevel.INFO, "RISK", "Pyramid blocked for $key: $blockWhy", false)
                 } else {
@@ -458,6 +495,48 @@ class TradingEngine(
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun checkAddOnPortfolioCaps(
+        symbol: String,
+        side: PositionSide,
+        slot: PositionSlot,
+        addQty: BigDecimal,
+        currentMark: BigDecimal,
+        cfg: BotConfig
+    ): String? {
+        val equity = runCatching { exchange.equityBalance() }.getOrNull() ?: BigDecimal.ZERO
+        if (equity <= BigDecimal.ZERO) return "Equity không hợp lệ"
+        val addNotional = addQty * currentMark
+        val lev = BigDecimal.valueOf(cfg.leverage.coerceAtLeast(1).toLong())
+        val addMargin = addNotional.divide(lev, 8, RoundingMode.HALF_UP)
+        val roundTripCost = SizingUtils.effectiveRoundTripCost(cfg, slot.strategy)
+        val addRisk = addNotional * (BigDecimal.valueOf(slot.plan.slPct) + roundTripCost)
+        val currentMargin = state.slots.values.fold(BigDecimal.ZERO) { acc, s -> acc + s.marginUsdt }
+        val newTotalMargin = currentMargin + addMargin
+        val newSlotMargin = slot.marginUsdt + addMargin
+        val currentRisk = ProfitGuards.computeEffectiveOpenRisk(state.slots.values, cfg)
+        val hardCapHit = cfg.hardMarginCapUsdt > BigDecimal.ZERO && newTotalMargin > cfg.hardMarginCapUsdt
+        val perSlotCapHit = newSlotMargin > equity * cfg.maxMarginFraction
+        val portfolioMarginHit = cfg.maxPortfolioMarginPct != null && newTotalMargin > equity * cfg.maxPortfolioMarginPct!!
+        val openRiskHit = cfg.maxOpenRiskPct != null && (currentRisk + addRisk) > equity * cfg.maxOpenRiskPct!!
+        val betaRiskBlock = InstitutionalRisk.checkBetaWeightedRiskCap(
+            candidateSymbol = symbol,
+            candidateSide = side,
+            candidateRiskUsdt = addRisk,
+            openSlots = state.slots.values.map { Triple(it.symbol, it.side, it.riskUsdt) },
+            betaBySymbol = betaMapProvider(),
+            equity = equity,
+            maxPortfolioBetaRiskPct = cfg.maxPortfolioBetaRiskPct
+        )
+        return when {
+            hardCapHit -> "Vượt trần margin cứng (${DecimalMath.formatPlain(cfg.hardMarginCapUsdt)} USDT)"
+            perSlotCapHit -> "Vượt trần margin mỗi slot"
+            portfolioMarginHit -> "Vượt trần tổng margin danh mục"
+            openRiskHit -> "Vượt trần rủi ro mở tối đa"
+            betaRiskBlock != null -> betaRiskBlock
+            else -> null
         }
     }
 
@@ -663,8 +742,9 @@ class TradingEngine(
         } else currentRegimeLabel(symbol, signalFrame, trendFrame, cfg)
         val (preFunding, _) = telemetryProvider(symbol)
         val preFlow = orderflowProvider(symbol)
-        val preBtcFrame = if (cfg.btcLeadLagEnabled) btcSignalFrameProvider() else null
-        val preBeta = if (cfg.btcLeadLagEnabled) {
+        val needBtcFrame = cfg.btcLeadLagEnabled || StrategyId.PAIR_SPREAD in cfg.activeStrategies
+        val preBtcFrame = if (needBtcFrame) btcSignalFrameProvider() else null
+        val preBeta = if (needBtcFrame) {
             betaMapProvider()[symbol] ?: preBtcFrame?.let { bf ->
                 InstitutionalRisk.computeBetaVsBtc(signalFrame.map { it.candle }, bf.map { it.candle })
             } ?: 1.0
@@ -713,6 +793,8 @@ class TradingEngine(
             ProfitGuards.applyRunnerPlan(it, signalFrame.last().adx, cfg, owner.id)
         }?.let {
             SizingUtils.applyAntiCrowdStopOffset(side, signalFrame.last().candle.close, it, signalFrame, cfg, owner.id)
+        }?.let {
+            SizingUtils.applyMeanTargetAdjustment(side, signalFrame.last().candle.close, signalFrame.last(), it, cfg, owner.id)
         }
         if (basePlan == null || !SizingUtils.worthTrading(basePlan, cfg, owner.id, signalFrame)) {
             logWorthTradingSkip(symbol, side, owner.id, basePlan, cfg, signalFrame, trendFrame)
@@ -732,10 +814,12 @@ class TradingEngine(
         }
         val regimeW = RegimeRouter.resolveVoteWeight(owner.id, detectedRegime, detectedAdaptive, cfg)
         val isQuiet = detectedAdaptive == AdaptiveRegime.QUIET_RANGE || detectedAdaptive == AdaptiveRegime.SQUEEZE_COIL || detectedRegime == MarketRegime.SIDEWAY
+        val leaderRank = leaderRankProvider()[symbol]
         val (conviction, plan) = TradingEnginePipelineHelper.evaluateConviction(
             side = side, strategy = owner.id, regimeWeight = regimeW,
             isQuietRegime = isQuiet, consensusCount = consensus,
-            signalFrame = signalFrame, basePlan = basePlan, btcTrend = btcTrendProvider(), flow = flow, cfg = cfg
+            signalFrame = signalFrame, basePlan = basePlan, btcTrend = btcTrendProvider(), flow = flow, cfg = cfg,
+            leaderRank = leaderRank
         )
         if (!conviction.allowEntry) {
             val reason = "conviction thấp (${conviction.score}/100): ${conviction.notes.joinToString("; ")}"
@@ -802,12 +886,13 @@ class TradingEngine(
         val adaptiveSizeScale = detectedAdaptive?.let { AdaptiveRegimeDetector.sizeScaleFor(it, cfg) } ?: 1.0
         val lossStreakScale = if (state.lossStreakRiskHalf) 0.5 else 1.0
         val probeScale = QuantAlphaEngine.probeEntryScale(cfg)
+        val leaderScale = LeaderRotationHelper.sizeMultiplier(side, leaderRank, cfg.leaderRotationEnabled)
         var mult = ProfitGuards.applyEvBoost(
             riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
                 .multiply(liqMult)
                 .multiply(ddTierMult)
                 .multiply(betaMult)
-                .multiply(BigDecimal.valueOf(corrScale * eqCurveMult * conviction.riskScale * adaptiveSizeScale * lossStreakScale * probeScale)),
+                .multiply(BigDecimal.valueOf(corrScale * eqCurveMult * conviction.riskScale * adaptiveSizeScale * lossStreakScale * probeScale * leaderScale)),
             memoryWeightFor(symbol, owner.id, regimeLabel), cfg
         )
         var qty = DecimalMath.roundStep(baseQty.multiply(mult), filter.stepSize, RoundingMode.DOWN)
@@ -892,11 +977,15 @@ class TradingEngine(
             exchange, symbol, side, sizing.qty, price, filter, cid, cfg, onLog,
             strategy = owner.id, ufrWarning = ufrWarningProvider(), spreadPct = spreadPct,
             chasingEnabled = chasingLimitProvider(), twapSlices = twapSlicesProvider(),
-            signalCandle = signalFrame.last().candle
+            signalCandle = signalFrame.last().candle,
+            flowProvider = { orderflowProvider(symbol) }
         )
         if (execOutcome.dropSlot) {
             dropSlot(key)
             return
+        }
+        if (execOutcome.placed && !execOutcome.actualClientOrderId.isNullOrBlank() && execOutcome.actualClientOrderId != cid) {
+            state.slots[key]?.let { commit(state.copy(slots = state.slots + (key to it.copy(clientOrderId = execOutcome.actualClientOrderId)))) }
         }
         if (execOutcome.shouldManage) manage()
     }
@@ -923,8 +1012,9 @@ class TradingEngine(
         } else currentRegimeLabel(symbol, signalFrame, trendFrame, cfg)
         val (preFunding, _) = telemetryProvider(symbol)
         val preFlow = orderflowProvider(symbol)
-        val preBtcFrame = if (cfg.btcLeadLagEnabled) btcSignalFrameProvider() else null
-        val preBeta = if (cfg.btcLeadLagEnabled) {
+        val needBtcFrame = cfg.btcLeadLagEnabled || StrategyId.PAIR_SPREAD in cfg.activeStrategies
+        val preBtcFrame = if (needBtcFrame) btcSignalFrameProvider() else null
+        val preBeta = if (needBtcFrame) {
             betaMapProvider()[symbol] ?: preBtcFrame?.let { bf ->
                 InstitutionalRisk.computeBetaVsBtc(signalFrame.map { it.candle }, bf.map { it.candle })
             } ?: 1.0
@@ -971,6 +1061,8 @@ class TradingEngine(
             ProfitGuards.applyRunnerPlan(it, signalFrame.last().adx, cfg, owner.id)
         }?.let {
             SizingUtils.applyAntiCrowdStopOffset(side, signalFrame.last().candle.close, it, signalFrame, cfg, owner.id)
+        }?.let {
+            SizingUtils.applyMeanTargetAdjustment(side, signalFrame.last().candle.close, signalFrame.last(), it, cfg, owner.id)
         }
         if (basePlan == null || !SizingUtils.worthTrading(basePlan, cfg, owner.id, signalFrame)) {
             logWorthTradingSkip(symbol, side, owner.id, basePlan, cfg, signalFrame, trendFrame)
@@ -990,10 +1082,12 @@ class TradingEngine(
         }
         val regimeW = RegimeRouter.resolveVoteWeight(owner.id, detectedRegime, detectedAdaptive, cfg)
         val isQuiet = detectedAdaptive == AdaptiveRegime.QUIET_RANGE || detectedAdaptive == AdaptiveRegime.SQUEEZE_COIL || detectedRegime == MarketRegime.SIDEWAY
+        val leaderRank = leaderRankProvider()[symbol]
         val (conviction, plan) = TradingEnginePipelineHelper.evaluateConviction(
             side = side, strategy = owner.id, regimeWeight = regimeW,
             isQuietRegime = isQuiet, consensusCount = consensus,
-            signalFrame = signalFrame, basePlan = basePlan, btcTrend = btcTrendProvider(), flow = flow, cfg = cfg
+            signalFrame = signalFrame, basePlan = basePlan, btcTrend = btcTrendProvider(), flow = flow, cfg = cfg,
+            leaderRank = leaderRank
         )
         if (!conviction.allowEntry) {
             val reason = "conviction thấp (${conviction.score}/100): ${conviction.notes.joinToString("; ")}"
@@ -1077,12 +1171,13 @@ class TradingEngine(
             val adaptiveSizeScale = detectedAdaptive?.let { AdaptiveRegimeDetector.sizeScaleFor(it, cfg) } ?: 1.0
             val lossStreakScale = if (state.lossStreakRiskHalf) 0.5 else 1.0
             val probeScale = QuantAlphaEngine.probeEntryScale(cfg)
+            val leaderScale = LeaderRotationHelper.sizeMultiplier(side, leaderRank, cfg.leaderRotationEnabled)
             val mult = ProfitGuards.applyEvBoost(
                 riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
                     .multiply(liqMult)
                     .multiply(ddTierMult)
                     .multiply(betaMult)
-                    .multiply(BigDecimal.valueOf(corrScale * eqCurveMult * conviction.riskScale * adaptiveSizeScale * lossStreakScale * probeScale)),
+                    .multiply(BigDecimal.valueOf(corrScale * eqCurveMult * conviction.riskScale * adaptiveSizeScale * lossStreakScale * probeScale * leaderScale)),
                 memoryWeightFor(symbol, owner.id, regimeLabel), cfg
             )
             var qty = DecimalMath.roundStep(baseQty.multiply(mult), filter.stepSize, RoundingMode.DOWN)
@@ -1151,11 +1246,17 @@ class TradingEngine(
             exchange, symbol, side, qty, priceAndFilter.first, priceAndFilter.second, cid, cfg, onLog,
             strategy = owner.id, ufrWarning = ufrWarningProvider(), spreadPct = spreadPct,
             chasingEnabled = chasingLimitProvider(), twapSlices = twapSlicesProvider(),
-            signalCandle = signalFrame.last().candle
+            signalCandle = signalFrame.last().candle,
+            flowProvider = { orderflowProvider(symbol) }
         )
         stateMutex.withLock {
             if (execOutcome.dropSlot) dropSlot(key)
-            else if (execOutcome.shouldManage) manage()
+            else {
+                if (execOutcome.placed && !execOutcome.actualClientOrderId.isNullOrBlank() && execOutcome.actualClientOrderId != cid) {
+                    state.slots[key]?.let { commit(state.copy(slots = state.slots + (key to it.copy(clientOrderId = execOutcome.actualClientOrderId)))) }
+                }
+                if (execOutcome.shouldManage) manage()
+            }
         }
     }
 

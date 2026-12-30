@@ -289,6 +289,11 @@ class SettingsViewModel(
         BotToggle.PYRAMIDING -> cur.copy(pyramidingEnabled = on, activeScenarioPreset = null)
         BotToggle.BANDIT_WEIGHTING -> cur.copy(banditWeightingEnabled = on, activeScenarioPreset = null)
         BotToggle.BTC_LEAD_LAG -> cur.copy(btcLeadLagEnabled = on, activeScenarioPreset = null)
+        BotToggle.OBI_FILTER -> cur.copy(obiFilterEnabled = on, activeScenarioPreset = null)
+        BotToggle.MEAN_TARGET_EXIT -> cur.copy(meanTargetExitEnabled = on, activeScenarioPreset = null)
+        BotToggle.TIME_DECAY_ROI -> cur.copy(timeDecayRoiEnabled = on, activeScenarioPreset = null)
+        BotToggle.LEADER_ROTATION -> cur.copy(leaderRotationEnabled = on, activeScenarioPreset = null)
+        BotToggle.SMART_LADDER -> cur.copy(smartLadderEnabled = on, activeScenarioPreset = null)
     }
 
     private fun saveRiskFields(e: SettingsUiEvent.UpdateRiskFields) {

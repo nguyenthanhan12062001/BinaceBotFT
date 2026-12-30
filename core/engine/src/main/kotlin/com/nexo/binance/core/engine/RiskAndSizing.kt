@@ -115,7 +115,8 @@ object SizingUtils {
     private val MAKER_FRIENDLY_STRATEGIES = setOf(
         com.nexo.binance.core.model.StrategyId.MEAN_REVERSION,
         com.nexo.binance.core.model.StrategyId.VWAP_REVERSION,
-        com.nexo.binance.core.model.StrategyId.LIQUIDITY_SWEEP
+        com.nexo.binance.core.model.StrategyId.LIQUIDITY_SWEEP,
+        com.nexo.binance.core.model.StrategyId.PAIR_SPREAD
     )
 
     /** Expected round-trip cost used ONLY by worthTrading/minAtrForFee (keeps lossRoundTripCost for SL sizing). */
@@ -170,6 +171,40 @@ object SizingUtils {
         val roundTripCost = effectiveRoundTripCost(config, strategy).toDouble()
         val tp = sl * effectiveRr + (effectiveRr + 1.0) * roundTripCost
         return ExitPlan(slPct = sl, tpPct = tp, breakevenMoved = false)
+    }
+
+    /**
+     * Dynamic Mean-Target Exit: for Mean-Reversion / VWAP-Reversion / Pair-Spread strategies,
+     * pulls over-ambitious fixed-RR TP toward actual equilibrium (bbMid or VWAP) so winning
+     * bounces realize profit at true mean rather than reversing before touching the opposite band.
+     */
+    fun applyMeanTargetAdjustment(
+        side: PositionSide,
+        entryPrice: Double,
+        lastCandle: com.nexo.binance.core.model.AnalyzedCandle?,
+        plan: ExitPlan,
+        config: BotConfig,
+        strategy: com.nexo.binance.core.model.StrategyId?
+    ): ExitPlan {
+        if (!config.meanTargetExitEnabled || entryPrice <= 0.0 || plan.slPct <= 0.0 || lastCandle == null) return plan
+        if (strategy !in setOf(
+                com.nexo.binance.core.model.StrategyId.MEAN_REVERSION,
+                com.nexo.binance.core.model.StrategyId.VWAP_REVERSION,
+                com.nexo.binance.core.model.StrategyId.PAIR_SPREAD
+            )
+        ) return plan
+        val eqPrice = when (strategy) {
+            com.nexo.binance.core.model.StrategyId.VWAP_REVERSION -> lastCandle.vwap ?: lastCandle.bbMid
+            else -> lastCandle.bbMid ?: lastCandle.vwap
+        } ?: return plan
+        val distPct = if (side == PositionSide.LONG) (eqPrice - entryPrice) / entryPrice else (entryPrice - eqPrice) / entryPrice
+        if (distPct <= 0.0 || distPct >= plan.tpPct) return plan
+        val rtCost = expectedWorthCost(config, strategy).toDouble()
+        val targetCandidate = distPct * 1.05
+        if (targetCandidate / plan.slPct >= 0.95 && targetCandidate >= rtCost * 2.4) {
+            return plan.copy(tpPct = targetCandidate)
+        }
+        return plan
     }
 
     /**
@@ -303,6 +338,27 @@ object SizingUtils {
         if (entry <= BigDecimal.ZERO) return false
         val dir = if (side == PositionSide.LONG) 1.0 else -1.0
         return (price.toDouble() / entry.toDouble() - 1.0) * dir + 1e-12 >= plan.slPct * breakevenR.coerceAtLeast(0.5)
+    }
+
+    /**
+     * Fee-and-cushion-aware breakeven check: avoids jumping SL to `entry + lossCost` when mark
+     * has barely cleared fee cost (which leaves ~0.01% room on tight SL scalps and causes instant stop-outs).
+     */
+    fun reachedBreakevenSafe(
+        side: PositionSide,
+        entry: BigDecimal,
+        price: BigDecimal,
+        plan: ExitPlan,
+        config: BotConfig,
+        strategy: com.nexo.binance.core.model.StrategyId? = null
+    ): Boolean {
+        if (entry <= BigDecimal.ZERO || price <= BigDecimal.ZERO || plan.slPct <= 0.0) return false
+        val effBeR = effectiveBreakevenR(config, strategy)
+        val lossCost = lossRoundTripCost(config, strategy).toDouble()
+        val minCushion = maxOf(0.0010, plan.slPct * 0.25)
+        val requiredMove = maxOf(plan.slPct * effBeR.coerceAtLeast(0.5), lossCost + minCushion)
+        val dir = if (side == PositionSide.LONG) 1.0 else -1.0
+        return (price.toDouble() / entry.toDouble() - 1.0) * dir + 1e-12 >= requiredMove
     }
 
     fun reachedPartialTp(

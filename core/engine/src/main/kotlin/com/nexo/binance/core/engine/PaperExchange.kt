@@ -165,7 +165,7 @@ class PaperExchange(
                 val placedOnOpenTime = protectionCandleOpenAtPlace[o.id]
                 val candleIsAfterPlacement = candle != null &&
                     candle.closeTimeMs > o.createdAtMs &&
-                    (placedOnOpenTime == null || candle.openTimeMs > placedOnOpenTime)
+                    (placedOnOpenTime?.let { candle.openTimeMs > it } ?: (candle.openTimeMs > o.createdAtMs))
                 if (candleIsAfterPlacement && candle != null) {
                     val stopTrig = if (o.type == "STOP_MARKET") {
                         if (side == PositionSide.LONG) candle.low <= trigger.toDouble()

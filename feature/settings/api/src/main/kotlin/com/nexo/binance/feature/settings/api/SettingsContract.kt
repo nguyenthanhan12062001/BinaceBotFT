@@ -63,7 +63,12 @@ enum class BotToggle {
     EARLY_THESIS_DECAY,
     PYRAMIDING,
     BANDIT_WEIGHTING,
-    BTC_LEAD_LAG
+    BTC_LEAD_LAG,
+    OBI_FILTER,
+    MEAN_TARGET_EXIT,
+    TIME_DECAY_ROI,
+    LEADER_ROTATION,
+    SMART_LADDER
 }
 
 data class SettingsUiState(

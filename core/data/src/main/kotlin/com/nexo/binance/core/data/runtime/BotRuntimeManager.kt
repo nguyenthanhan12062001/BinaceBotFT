@@ -79,6 +79,7 @@ class BotRuntimeManager(
     private var recentEquityValues: List<Double> = emptyList()
     private var correlationMatrix: Map<String, Map<String, Double>> = emptyMap()
     @Volatile private var betaBySymbol: Map<String, Double> = emptyMap()
+    @Volatile private var leaderRankBySymbol: Map<String, com.nexo.binance.core.engine.LeaderRankInfo> = emptyMap()
     private val recentAudits = java.util.Collections.synchronizedList(mutableListOf<com.nexo.binance.core.model.SignalAuditRecord>())
     private val previousConfigBeforePreset = java.util.concurrent.atomic.AtomicReference<BotConfig?>(null)
     private val _hasPreviousPresetConfig = MutableStateFlow(false)
@@ -328,7 +329,8 @@ class BotRuntimeManager(
                         }
                     },
                     lastCandleProvider = { sym -> _snapshot.value.analyzedBySymbol[sym]?.lastOrNull() },
-                    btcSignalFrameProvider = { _snapshot.value.analyzedBySymbol["BTCUSDT"] }
+                    btcSignalFrameProvider = { _snapshot.value.analyzedBySymbol["BTCUSDT"] },
+                    leaderRankProvider = { leaderRankBySymbol }
                 )
                 engine = eng
                 activeClient = restClient
@@ -557,6 +559,7 @@ class BotRuntimeManager(
                 }
                 val wsSilent = marketFeed.isWsSilent(System.currentTimeMillis())
                 val (analyzedMap, trendMap, snaps) = marketFeed.loadMarketSnapshots(restClient, liveCfg, forceRest = wsSilent)
+                leaderRankBySymbol = marketFeed.leaderRankBySymbol
                 val displayAnalyzed = marketFeed.buildChartDisplayMap(analyzedMap, liveCfg.symbols)
                 ai.recordSkipHints(snaps)
                 snaps.forEach { maintenance.recordSkip(it.skipHint) }

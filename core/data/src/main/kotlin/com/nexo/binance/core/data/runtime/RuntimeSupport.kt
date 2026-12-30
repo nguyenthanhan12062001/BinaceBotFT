@@ -307,7 +307,12 @@ private fun resetPresetBaseline(cur: BotConfig, preset: BotScenarioPreset): BotC
     earlyThesisDecayEnabled = false,
     pyramidingEnabled = false,
     banditWeightingEnabled = false,
-    btcLeadLagEnabled = false
+    btcLeadLagEnabled = false,
+    obiFilterEnabled = true,
+    meanTargetExitEnabled = true,
+    timeDecayRoiEnabled = true,
+    leaderRotationEnabled = false,
+    smartLadderEnabled = false
 )
 
 fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
@@ -467,7 +472,11 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             minAtrPctBase = 0.0003,
             maxAtrPctBase = 0.010,
             maxSpreadPct = 0.0005,
-            maxFundingRateAbs = 0.0008
+            maxFundingRateAbs = 0.0008,
+            smartLadderEnabled = true,
+            obiFilterEnabled = true,
+            meanTargetExitEnabled = true,
+            timeDecayRoiEnabled = true
         )
         BotScenarioPreset.SMALL_CAPITAL -> base.copy(
             signalInterval = "15m",
@@ -637,7 +646,8 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             maxDrawdownPct = java.math.BigDecimal("0.08"),
             activeStrategies = setOf(
                 StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION,
-                StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP, StrategyId.SQUEEZE
+                StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP, StrategyId.SQUEEZE,
+                StrategyId.SESSION_ORB, StrategyId.PAIR_SPREAD
             ),
             entryOrderType = EntryOrderType.LIMIT_MAKER,
             postOnlyMakerEnabled = true,
@@ -661,7 +671,12 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             earlyThesisDecayEnabled = true,
             pyramidingEnabled = true,
             banditWeightingEnabled = true,
-            btcLeadLagEnabled = true
+            btcLeadLagEnabled = true,
+            obiFilterEnabled = true,
+            meanTargetExitEnabled = true,
+            timeDecayRoiEnabled = true,
+            leaderRotationEnabled = true,
+            smartLadderEnabled = false
         )
     }
 }

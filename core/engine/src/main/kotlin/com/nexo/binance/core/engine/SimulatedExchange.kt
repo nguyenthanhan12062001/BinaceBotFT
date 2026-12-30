@@ -151,7 +151,16 @@ class SimulatedExchange(
             val fillPx = raw * (BigDecimal.ONE + slippageRate * sign)
             val fee = qty * fillPx * takerFeeRate
             balance -= fee
-            openPos[symbol to side] = SimPos(qty, fillPx, clientOrderId, clockMs())
+            val existing = openPos[symbol to side]
+            if (existing == null) {
+                openPos[symbol to side] = SimPos(qty, fillPx, clientOrderId, clockMs())
+            } else {
+                val totalQty = existing.qty + qty
+                val avgEntry = if (totalQty > BigDecimal.ZERO) {
+                    (existing.qty * existing.entryPrice + qty * fillPx).divide(totalQty, 8, RoundingMode.HALF_UP)
+                } else fillPx
+                openPos[symbol to side] = existing.copy(qty = totalQty, entryPrice = avgEntry)
+            }
             orderStatuses[clientOrderId] = OrderStatusInfo("FILLED", qty, fillPx)
         }
     }
@@ -178,7 +187,16 @@ class SimulatedExchange(
         }
         val fee = qty * price * makerFeeRate
         balance -= fee
-        openPos[symbol to side] = SimPos(qty, price, clientOrderId, clockMs())
+        val existing = openPos[symbol to side]
+        if (existing == null) {
+            openPos[symbol to side] = SimPos(qty, price, clientOrderId, clockMs())
+        } else {
+            val totalQty = existing.qty + qty
+            val avgEntry = if (totalQty > BigDecimal.ZERO) {
+                (existing.qty * existing.entryPrice + qty * price).divide(totalQty, 8, RoundingMode.HALF_UP)
+            } else price
+            openPos[symbol to side] = existing.copy(qty = totalQty, entryPrice = avgEntry)
+        }
         orderStatuses[clientOrderId] = OrderStatusInfo("FILLED", qty, price)
         pendingLimitCrossTick[clientOrderId] = side to price
         return "FILLED"
@@ -281,6 +299,10 @@ object UnifiedBacktestRunner {
             activeStrategies = config.strategies,
             postOnlyMakerEnabled = config.useMakerFee
         )
+        val betaMap = InstitutionalRisk.computeBetaMap(candlesBySymbol)
+        val idxBySymTs = resampled.mapValues { (_, list) -> list.withIndex().associate { (i, a) -> a.candle.openTimeMs to i } }
+        var curTs = primary.first().candle.openTimeMs
+        var currentLeaderRanks = emptyMap<String, LeaderRankInfo>()
         val engine = TradingEngine(
             exchange = simEx,
             filtersProvider = { filters },
@@ -291,13 +313,20 @@ object UnifiedBacktestRunner {
             onLog = { _, _, _, _ -> },
             nowMs = { simNowMs },
             onSignalAudit = { audits += it },
-            betaMapProvider = { InstitutionalRisk.computeBetaMap(candlesBySymbol) }
+            betaMapProvider = { betaMap },
+            btcSignalFrameProvider = {
+                val btcSeries = resampled["BTCUSDT"]
+                val btcIdx = idxBySymTs["BTCUSDT"]?.get(curTs)
+                if (btcSeries != null && btcIdx != null) {
+                    btcSeries.subList(max(0, btcIdx - 80), btcIdx + 1)
+                } else null
+            },
+            leaderRankProvider = { currentLeaderRanks }
         )
 
         val eqCurve = mutableListOf<EquityPoint>()
         val bhCurve = mutableListOf<EquityPoint>()
         val firstClose = primary.first().candle.close
-        val idxBySymTs = resampled.mapValues { (_, list) -> list.withIndex().associate { (i, a) -> a.candle.openTimeMs to i } }
         val sortedFunding = fundingBySymbol.mapValues { (_, list) -> list.sortedBy { it.first } }
         val fundingCursor = config.symbols.associateWith { 0 }.toMutableMap()
         val hasHistoricalFunding = sortedFunding.values.any { it.isNotEmpty() }
@@ -305,6 +334,7 @@ object UnifiedBacktestRunner {
         for (i in 40 until primary.size) {
             curBarIdx = i
             val ts = primary[i].candle.openTimeMs
+            curTs = ts
             simNowMs = primary[i].candle.closeTimeMs
             if (i % 50 == 0) onProgress((i - 40).toFloat() / max(1, primary.size - 40), "Unified engine sim…")
             for (sym in config.symbols) {
@@ -319,6 +349,16 @@ object UnifiedBacktestRunner {
                 }
                 fundingCursor[sym] = fIdx
                 simEx.advanceBar(sym, ac.candle, barFunding)
+            }
+            if (botCfg.leaderRotationEnabled && resampled.size >= 3) {
+                val curSlices = resampled.mapNotNull { (sym, list) ->
+                    val sIdx = idxBySymTs[sym]?.get(ts) ?: return@mapNotNull null
+                    if (sIdx < 12) return@mapNotNull null
+                    sym to list.subList(max(0, sIdx - 30), sIdx + 1)
+                }.toMap()
+                currentLeaderRanks = LeaderRotationHelper.rankWatchlist(curSlices, betaMap)
+            } else {
+                currentLeaderRanks = emptyMap()
             }
             engine.account()
             engine.manage()

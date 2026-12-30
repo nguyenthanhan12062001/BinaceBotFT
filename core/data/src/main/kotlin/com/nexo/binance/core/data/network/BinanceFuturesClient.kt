@@ -230,16 +230,30 @@ class BinanceFuturesClient(
 
     suspend fun fetchFundingRate(symbol: String): Double? = fetchFundingInfo(symbol).first
 
-    suspend fun fetchBookSpread(symbol: String): Double? = withContext(Dispatchers.IO) {
+    data class BookTickerQuote(
+        val bid: Double,
+        val ask: Double,
+        val spreadPct: Double,
+        val bidQty: Double?,
+        val askQty: Double?
+    )
+
+    suspend fun fetchBookTickerQuote(symbol: String): BookTickerQuote? = withContext(Dispatchers.IO) {
         runCatching {
             val raw = executePublic("/fapi/v1/ticker/bookTicker", mapOf("symbol" to symbol))
             val obj = JSONObject(raw)
             val bid = obj.optString("bidPrice").toDoubleOrNull() ?: return@runCatching null
             val ask = obj.optString("askPrice").toDoubleOrNull() ?: return@runCatching null
+            val bidQty = obj.optString("bidQty").toDoubleOrNull()
+            val askQty = obj.optString("askQty").toDoubleOrNull()
             val mid = (bid + ask) / 2.0
-            if (mid > 0.0 && ask >= bid) (ask - bid) / mid else null
+            if (mid > 0.0 && ask >= bid) {
+                BookTickerQuote(bid, ask, (ask - bid) / mid, bidQty, askQty)
+            } else null
         }.onFailure { if (it is CancellationException) throw it }.getOrNull()
     }
+
+    suspend fun fetchBookSpread(symbol: String): Double? = fetchBookTickerQuote(symbol)?.spreadPct
 
     override suspend fun equityBalance(): BigDecimal {
         val raw = executeSigned("GET", "/fapi/v2/account", emptyMap())

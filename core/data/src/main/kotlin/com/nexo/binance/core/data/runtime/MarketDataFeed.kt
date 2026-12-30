@@ -54,6 +54,10 @@ internal class MarketDataFeed(
     private val spreadBySymbol = ConcurrentHashMap<String, Double>()
     private val spreadUpdatedMsBySymbol = ConcurrentHashMap<String, Long>()
     private val bestBidAskBySymbol = ConcurrentHashMap<String, Pair<Double, Double>>()
+    private val bestBookQtyBySymbol = ConcurrentHashMap<String, Pair<Double, Double>>()
+    private val obiBySymbol = ConcurrentHashMap<String, Double>()
+    @Volatile var leaderRankBySymbol: Map<String, com.nexo.binance.core.engine.LeaderRankInfo> = emptyMap()
+        private set
     private val orderflowBySymbol = ConcurrentHashMap<String, OrderflowSnapshot>()
     private val liqEventsBySymbol = mutableMapOf<String, ArrayDeque<Triple<Long, String, Double>>>()
     private val lastAtrPctBySymbol = ConcurrentHashMap<String, Double>()
@@ -79,10 +83,18 @@ internal class MarketDataFeed(
         val base = orderflowBySymbol[symbol] ?: OrderflowSnapshot(symbol = symbol)
         val (l1, s1, l5, s5) = synchronized(liqEventsBySymbol) { summarizeLiq(symbol, now) }
         val ba = bestBidAskBySymbol[symbol]
+        val qtyPair = bestBookQtyBySymbol[symbol]
         return base.copy(
             liqLongUsd1m = l1, liqShortUsd1m = s1, liqLongUsd5m = l5, liqShortUsd5m = s5,
-            bestBid = ba?.first, bestAsk = ba?.second, spreadPct = spreadBySymbol[symbol]
+            bestBid = ba?.first, bestAsk = ba?.second, spreadPct = spreadBySymbol[symbol],
+            bidQty = qtyPair?.first, askQty = qtyPair?.second, orderBookImbalance = obiBySymbol[symbol]
         )
+    }
+
+    private fun computeObi(bidQty: Double?, askQty: Double?): Double? {
+        if (bidQty == null || askQty == null) return null
+        val total = bidQty + askQty
+        return if (total > 0.0) ((bidQty - askQty) / total).coerceIn(-1.0, 1.0) else null
     }
     fun lastCandleOpenTime(symbol: String): Long? = lastCandleBySymbol[symbol]
     fun setLastCandleOpenTime(symbol: String, openTimeMs: Long) {
@@ -168,6 +180,10 @@ internal class MarketDataFeed(
                     }
                     is BinanceStreamEvent.BookTickerUpdate -> {
                         bestBidAskBySymbol[event.symbol] = event.bestBid to event.bestAsk
+                        if (event.bidQty != null && event.askQty != null) {
+                            bestBookQtyBySymbol[event.symbol] = event.bidQty to event.askQty
+                            computeObi(event.bidQty, event.askQty)?.let { obiBySymbol[event.symbol] = it }
+                        }
                         val mid = (event.bestBid + event.bestAsk) / 2.0
                         if (mid > 0.0) {
                             spreadBySymbol[event.symbol] = (event.bestAsk - event.bestBid) / mid
@@ -266,7 +282,15 @@ internal class MarketDataFeed(
             nextTs?.let { nextFundingTimeBySymbol[sym] = it }
             val wsSpreadFresh = (now - (spreadUpdatedMsBySymbol[sym] ?: 0L)) < 15_000L
             if (!wsSpreadFresh || force) {
-                client.fetchBookSpread(sym)?.let { spreadBySymbol[sym] = it }
+                client.fetchBookTickerQuote(sym)?.let { quote ->
+                    bestBidAskBySymbol[sym] = quote.bid to quote.ask
+                    spreadBySymbol[sym] = quote.spreadPct
+                    spreadUpdatedMsBySymbol[sym] = now
+                    if (quote.bidQty != null && quote.askQty != null) {
+                        bestBookQtyBySymbol[sym] = quote.bidQty to quote.askQty
+                        computeObi(quote.bidQty, quote.askQty)?.let { obiBySymbol[sym] = it }
+                    }
+                }
             }
         }
         val orderflowPollMs = when (cfg.signalInterval) {
@@ -391,9 +415,52 @@ internal class MarketDataFeed(
                 fundingRate = funding,
                 spreadPct = spread,
                 nextFundingTimeMs = nextFundingTimeBySymbol[sym],
-                lastUpdatedMs = livePriceUpdatedMsBySymbol[sym] ?: now
+                lastUpdatedMs = livePriceUpdatedMsBySymbol[sym] ?: now,
+                obi = obiBySymbol[sym]
             )
         }
-        return Triple(analyzedMap, trendMap, snaps)
+        val betaMap = com.nexo.binance.core.engine.InstitutionalRisk.computeBetaMap(
+            analyzedMap.mapValues { (_, list) -> list.map { it.candle } }
+        )
+        val ranks = com.nexo.binance.core.engine.LeaderRotationHelper.rankWatchlist(analyzedMap, betaMap)
+        leaderRankBySymbol = ranks
+        val btcAnalyzed = analyzedMap["BTCUSDT"] ?: if (com.nexo.binance.core.model.StrategyId.PAIR_SPREAD in cfg.activeStrategies) {
+            runCatching {
+                Indicators.analyzeSignal(client.fetchKlines("BTCUSDT", profile.signalInterval, limit = 120, dropForming = true))
+            }.getOrNull()
+        } else null
+        val enrichedSnaps = snaps.map { snap ->
+            val rankInfo = ranks[snap.symbol]
+            val series = analyzedMap[snap.symbol]
+            val tr = trendMap[snap.symbol]
+            val pairSig = if (btcAnalyzed != null && series != null && !snap.symbol.equals("BTCUSDT", ignoreCase = true)) {
+                val beta = betaMap[snap.symbol] ?: com.nexo.binance.core.engine.InstitutionalRisk.computeBetaVsBtc(
+                    series.map { it.candle }, btcAnalyzed.map { it.candle }
+                )
+                com.nexo.binance.core.engine.PairSpreadStrategy.generateCrossSignal(
+                    symbol = snap.symbol,
+                    signal = series,
+                    btcSignal = btcAnalyzed,
+                    betaVsBtc = beta,
+                    trend = tr,
+                    profile = profile,
+                    config = cfg
+                )
+            } else null
+            val updatedSignals = if (pairSig != null) {
+                snap.strategySignals + (com.nexo.binance.core.model.StrategyId.PAIR_SPREAD to pairSig)
+            } else snap.strategySignals
+            val longs = updatedSignals.values.count { it == PositionSide.LONG }
+            val shorts = updatedSignals.values.count { it == PositionSide.SHORT }
+            val consensus = if (longs != shorts) maxOf(longs, shorts) else 0
+            snap.copy(
+                strategySignals = updatedSignals,
+                consensusCount = consensus,
+                rsRank = rankInfo?.rank,
+                rsTotalSymbols = rankInfo?.total ?: 0,
+                obi = obiBySymbol[snap.symbol]
+            )
+        }
+        return Triple(analyzedMap, trendMap, enrichedSnaps)
     }
 }

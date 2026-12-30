@@ -145,7 +145,7 @@ class TradingEngineTest {
                 bbMid = base, bbUpper = base + 1.0, bbLower = base - 1.0
             )
         }
-        // Breaks above 20-bar high with volume, but closes near low (long upper wick fakeout).
+        // Breaks above 20-bar high with volume, but closes near low (long upper wick fakeout: closeRatio=0.15).
         val fakeoutBar = com.nexo.binance.core.model.AnalyzedCandle(
             candle = Candle(21 * 300_000L, 101.2, 105.0, 101.0, 101.6, 200.0, 22 * 300_000L - 1),
             fastEma = 101.5, slowEma = 100.5, rsi = 62.0, volumeAvg = 100.0,
@@ -154,7 +154,15 @@ class TradingEngineTest {
         )
         val series = history + fakeoutBar
         assertEquals(null, strat.generateSignal(series, null, profile, BotConfig(strictEntryFiltersEnabled = true)))
-        assertEquals(PositionSide.LONG, strat.generateSignal(series, null, profile, BotConfig(strictEntryFiltersEnabled = false)))
+        assertEquals(null, strat.generateSignal(series, null, profile, BotConfig(strictEntryFiltersEnabled = false)))
+
+        // Moderate upper wick (closeRatio=0.60): rejected by strict (>=0.65), accepted by non-strict (>=0.56).
+        val moderateBar = fakeoutBar.copy(
+            candle = Candle(21 * 300_000L, 101.1, 102.0, 101.0, 101.6, 200.0, 22 * 300_000L - 1)
+        )
+        val modSeries = history + moderateBar
+        assertEquals(null, strat.generateSignal(modSeries, null, profile, BotConfig(strictEntryFiltersEnabled = true)))
+        assertEquals(PositionSide.LONG, strat.generateSignal(modSeries, null, profile, BotConfig(strictEntryFiltersEnabled = false)))
     }
 
     @Test

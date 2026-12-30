@@ -85,7 +85,19 @@ internal fun SymbolMatrixCardV2(
                 fontSize = 13.sp,
                 color = BotColors.TextPrimary
             )
-            snap.adaptiveRegime?.let { RegimeChip(regime = it, compact = true) }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                val rRank = snap.rsRank
+                val rTotal = snap.rsTotalSymbols ?: 0
+                if (rRank != null && rTotal >= 2) {
+                    val rsColor = when {
+                        rRank == 1 -> BotColors.Profit
+                        rRank == rTotal -> BotColors.Loss
+                        else -> BotColors.TextSecondary
+                    }
+                    StatusPill("#$rRank/$rTotal", rsColor)
+                }
+                snap.adaptiveRegime?.let { RegimeChip(regime = it, compact = true) }
+            }
         }
 
         Spacer(Modifier.height(4.dp))
@@ -143,8 +155,9 @@ internal fun SymbolMatrixCardV2(
         ) {
             val conv = snap.convictionScore
             if (conv != null) {
+                val stratTotal = StrategyId.entries.count { it != StrategyId.EXTERNAL }
                 AiBoostPill(
-                    label = if (snap.consensusCount >= 2) "${snap.consensusCount}/${StrategyId.entries.size} • ${conv}/100"
+                    label = if (snap.consensusCount >= 2) "${snap.consensusCount}/$stratTotal • ${conv}/100"
                     else "Conv $conv/100"
                 )
             } else {
@@ -222,7 +235,12 @@ internal fun SymbolSnapshotDetailDialog(
                 }
                 val meta = listOfNotNull(
                     snap.fundingRate?.let { String.format(Locale.US, "Funding: %.4f%%", it * 100.0) },
-                    snap.spreadPct?.let { String.format(Locale.US, "Spread: %.3f%%", it * 100.0) }
+                    snap.spreadPct?.let { String.format(Locale.US, "Spread: %.3f%%", it * 100.0) },
+                    snap.obi?.let { String.format(Locale.US, "OBI: %+.0f%%", it * 100.0) },
+                    snap.rsRank?.let { r ->
+                        val total = snap.rsTotalSymbols ?: 0
+                        if (total >= 2) "RS: #$r/$total" else null
+                    }
                 ).joinToString(" • ")
                 if (meta.isNotEmpty()) {
                     Text(meta, fontFamily = MonoFontFamily, fontSize = 10.sp, color = BotColors.TextSecondary)

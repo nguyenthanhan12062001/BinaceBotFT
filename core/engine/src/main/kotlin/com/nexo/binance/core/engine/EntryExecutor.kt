@@ -14,7 +14,8 @@ import java.math.RoundingMode
 internal data class EntryExecutionOutcome(
     val placed: Boolean,
     val shouldManage: Boolean,
-    val dropSlot: Boolean
+    val dropSlot: Boolean,
+    val actualClientOrderId: String? = null
 )
 
 /**
@@ -27,12 +28,14 @@ internal object EntryExecutor {
     private val REVERSAL_STRATEGIES = setOf(
         StrategyId.MEAN_REVERSION,
         StrategyId.VWAP_REVERSION,
-        StrategyId.LIQUIDITY_SWEEP
+        StrategyId.LIQUIDITY_SWEEP,
+        StrategyId.PAIR_SPREAD
     )
     private val MOMENTUM_STRATEGIES = setOf(
         StrategyId.MOMENTUM,
         StrategyId.VOLATILITY_SPIKE,
-        StrategyId.SQUEEZE
+        StrategyId.SQUEEZE,
+        StrategyId.SESSION_ORB
     )
 
     suspend fun execute(
@@ -50,7 +53,8 @@ internal object EntryExecutor {
         spreadPct: Double? = null,
         chasingEnabled: Boolean = true,
         twapSlices: Int = 1,
-        signalCandle: com.nexo.binance.core.model.Candle? = null
+        signalCandle: com.nexo.binance.core.model.Candle? = null,
+        flowProvider: (() -> com.nexo.binance.core.model.OrderflowSnapshot?)? = null
     ): EntryExecutionOutcome {
         val antiCrowd = cfg.antiCrowdMode
         val isReversal = strategy in REVERSAL_STRATEGIES
@@ -100,9 +104,10 @@ internal object EntryExecutor {
             var status = exchange.limitMakerEntry(symbol, side, qty, makerPx, clientOrderId)
             if (status == "FILLED") {
                 onLog(LogLevel.INFO, "EXEC", "LIMIT_MAKER khớp ngay $symbol ${side.id} @ ${DecimalMath.formatQty(makerPx)}", false)
-                return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+                return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = clientOrderId)
             }
             var activeCid = clientOrderId
+            var primaryFilledCid: String? = null
             var activePx = makerPx
             var filledSoFar = BigDecimal.ZERO
             var chasesLeft = if (chasingEnabled && !ufrWarning && !antiCrowd) 2 else 0
@@ -112,18 +117,37 @@ internal object EntryExecutor {
                 delay(pollMs)
                 val info = runCatching { exchange.orderStatusInfo(symbol, activeCid) }.getOrNull()
                 status = info?.status ?: status
-                val currentFilled = filledSoFar + (info?.executedQty ?: BigDecimal.ZERO)
+                val execNow = info?.executedQty ?: BigDecimal.ZERO
+                if (execNow > BigDecimal.ZERO && primaryFilledCid == null) primaryFilledCid = activeCid
+                val currentFilled = filledSoFar + execNow
                 if (status == "FILLED" || currentFilled.compareTo(qty) >= 0) {
                     onLog(LogLevel.INFO, "EXEC", "LIMIT_MAKER đã khớp sau ${(step + 1) * pollMs / 1000}s ($symbol ${side.id})", false)
-                    return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+                    return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = primaryFilledCid ?: activeCid)
                 }
                 if (status in setOf("CANCELED", "REJECTED", "EXPIRED")) {
                     if (currentFilled > BigDecimal.ZERO) {
                         onLog(LogLevel.WARN, "EXEC", "LIMIT_MAKER kết thúc $status nhưng đã khớp ${DecimalMath.formatQty(currentFilled)} ($symbol ${side.id}) -> gắn SL ngay", false)
-                        return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+                        return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = primaryFilledCid ?: activeCid)
                     }
                     onLog(LogLevel.WARN, "EXEC", "LIMIT_MAKER kết thúc $status ($symbol ${side.id})", false)
                     return EntryExecutionOutcome(placed = false, shouldManage = false, dropSlot = true)
+                }
+                if (cfg.obiFilterEnabled && currentFilled.compareTo(BigDecimal.ZERO) == 0) {
+                    val liveObi = flowProvider?.invoke()?.orderBookImbalance
+                    val toxicFlip = liveObi != null && (
+                        (side == PositionSide.LONG && liveObi < -0.60) ||
+                            (side == PositionSide.SHORT && liveObi > 0.60)
+                        )
+                    if (toxicFlip) {
+                        runCatching { exchange.cancelOrder(symbol, activeCid) }
+                        val abortCheck = runCatching { exchange.orderStatusInfo(symbol, activeCid) }.getOrNull()
+                        val abortExec = abortCheck?.executedQty ?: BigDecimal.ZERO
+                        if (abortExec > BigDecimal.ZERO) {
+                            return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = primaryFilledCid ?: activeCid)
+                        }
+                        onLog(LogLevel.INFO, "EXEC", "Hủy GTX sớm $symbol ${side.id}: sổ lệnh L1 đảo chiều gắt (OBI=${String.format(java.util.Locale.US, "%.2f", liveObi)})", false)
+                        return EntryExecutionOutcome(placed = false, shouldManage = false, dropSlot = true)
+                    }
                 }
                 if (chasesLeft > 0 && (step == 0 || step == waitSteps / 2)) {
                     val liveBook = runCatching { exchange.bestBidAsk(symbol) }.getOrNull()
@@ -139,10 +163,12 @@ internal object EntryExecutor {
                     if (chased == null && isBreakout && !allowMarketFallback) {
                         runCatching { exchange.cancelOrder(symbol, activeCid) }
                         val abortCheck = runCatching { exchange.orderStatusInfo(symbol, activeCid) }.getOrNull()
-                        filledSoFar += (abortCheck?.executedQty ?: BigDecimal.ZERO)
+                        val abortExec = abortCheck?.executedQty ?: BigDecimal.ZERO
+                        if (abortExec > BigDecimal.ZERO && primaryFilledCid == null) primaryFilledCid = activeCid
+                        filledSoFar += abortExec
                         if (filledSoFar > BigDecimal.ZERO) {
                             onLog(LogLevel.WARN, "EXEC", "Breakout đã khớp một phần ${DecimalMath.formatQty(filledSoFar)} trước khi trượt giá -> gắn SL ngay", false)
-                            return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+                            return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = primaryFilledCid ?: activeCid)
                         }
                         onLog(LogLevel.INFO, "EXEC", "Bỏ kèo Breakout $symbol ${side.id}: giá trượt >0.04% hoặc >2 tick (không đuổi Market)", false)
                         return EntryExecutionOutcome(placed = false, shouldManage = false, dropSlot = true)
@@ -151,58 +177,66 @@ internal object EntryExecutor {
                         runCatching { exchange.cancelOrder(symbol, activeCid) }
                         val verifyChase = runCatching { exchange.orderStatusInfo(symbol, activeCid) }.getOrNull()
                         val execThisOrder = verifyChase?.executedQty ?: BigDecimal.ZERO
+                        if (execThisOrder > BigDecimal.ZERO && primaryFilledCid == null) primaryFilledCid = activeCid
                         filledSoFar += execThisOrder
                         val remainingQty = (qty - filledSoFar).max(BigDecimal.ZERO)
                         if (verifyChase?.status == "FILLED" || remainingQty <= BigDecimal.ZERO) {
-                            return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+                            return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = primaryFilledCid ?: activeCid)
                         }
                         if (remainingQty < filter.minQty) {
                             onLog(LogLevel.INFO, "EXEC", "Đã khớp gần đủ ${DecimalMath.formatQty(filledSoFar)}/$qty ($symbol ${side.id}); dừng chase", false)
-                            return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+                            return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = primaryFilledCid ?: activeCid)
                         }
                         chasesLeft--
                         activeCid = newEngineOrderId("CH")
                         activePx = chased
                         status = exchange.limitMakerEntry(symbol, side, remainingQty, activePx, activeCid)
                         onLog(LogLevel.INFO, "EXEC", "Chasing Limit dời giá $symbol ${side.id} qty=${DecimalMath.formatQty(remainingQty)} -> ${DecimalMath.formatQty(activePx)}", false)
-                        if (status == "FILLED") return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+                        if (status == "FILLED") {
+                            if (primaryFilledCid == null) primaryFilledCid = activeCid
+                            return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = primaryFilledCid)
+                        }
                     }
                 }
             }
             runCatching { exchange.cancelOrder(symbol, activeCid) }
             val verify = runCatching { exchange.orderStatusInfo(symbol, activeCid) }.getOrNull()
-            filledSoFar += (verify?.executedQty ?: BigDecimal.ZERO)
+            val verifyExec = verify?.executedQty ?: BigDecimal.ZERO
+            if (verifyExec > BigDecimal.ZERO && primaryFilledCid == null) primaryFilledCid = activeCid
+            filledSoFar += verifyExec
             val remainingQty = (qty - filledSoFar).max(BigDecimal.ZERO)
             if (verify?.status == "FILLED" || (filledSoFar > BigDecimal.ZERO && remainingQty < filter.minQty)) {
                 onLog(LogLevel.INFO, "EXEC", "LIMIT_MAKER vừa khớp ngay lúc hủy ($symbol ${side.id}, qty=${DecimalMath.formatQty(filledSoFar)})", false)
-                return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+                return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = primaryFilledCid ?: activeCid)
             }
             if (allowMarketFallback && remainingQty >= filter.minQty) {
                 onLog(LogLevel.INFO, "EXEC", "GTX chưa khớp đủ (đã khớp ${DecimalMath.formatQty(filledSoFar)}) -> Fallback MARKET phần còn lại ${DecimalMath.formatQty(remainingQty)} ($symbol ${side.id})", false)
-                val marketOutcome = executeMarket(exchange, symbol, side, remainingQty, newEngineOrderId("MF"), onLog)
+                val mfCid = newEngineOrderId("MF")
+                val marketOutcome = executeMarket(exchange, symbol, side, remainingQty, mfCid, onLog)
                 // If partial fill already exists, NEVER drop slot even if remainder market order was rejected.
                 return if (filledSoFar > BigDecimal.ZERO) {
-                    EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+                    EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = primaryFilledCid ?: activeCid)
                 } else {
                     marketOutcome
                 }
             }
             if (filledSoFar > BigDecimal.ZERO) {
                 onLog(LogLevel.WARN, "EXEC", "LIMIT_MAKER khớp một phần ${DecimalMath.formatQty(filledSoFar)}/${DecimalMath.formatQty(qty)} ($symbol ${side.id}) -> giữ slot & gắn SL ngay", false)
-                return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+                return EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = primaryFilledCid ?: activeCid)
             }
             onLog(LogLevel.INFO, "EXEC", "Hủy LIMIT_MAKER chưa khớp sau ${waitSteps * pollMs / 1000}s ($symbol ${side.id}) — giữ kỷ luật phí", false)
             EntryExecutionOutcome(placed = false, shouldManage = false, dropSlot = true)
         } catch (exc: ExchangeException.Rejected) {
             if (exc.code == -5022 && allowMarketFallback) {
+                val mfCid = newEngineOrderId("MF")
                 onLog(LogLevel.INFO, "EXEC", "GTX -5022 -> Fallback MARKET bắt sóng ${strategy?.shortCode} ($symbol ${side.id})", false)
-                return executeMarket(exchange, symbol, side, qty, newEngineOrderId("MF"), onLog)
+                return executeMarket(exchange, symbol, side, qty, mfCid, onLog)
             }
             onLog(LogLevel.WARN, "EXEC", "Sàn từ chối LIMIT_MAKER $symbol ${side.id}: ${exc.message}", false)
             EntryExecutionOutcome(placed = false, shouldManage = false, dropSlot = true)
         } catch (exc: Exception) {
             onLog(LogLevel.CRITICAL, "EXEC", "Kết quả LIMIT_MAKER không rõ ràng $symbol ${side.id}; KHÔNG gửi lại: ${exc.message}", false)
-            EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+            EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = clientOrderId)
         }
     }
 
@@ -221,13 +255,17 @@ internal object EntryExecutor {
         if (slices.size <= 1) return executeMarket(exchange, symbol, side, qty, clientOrderId, onLog)
         onLog(LogLevel.INFO, "EXEC", "TWAP chia ${slices.size} phần $symbol ${side.id}", false)
         var anyPlaced = false
+        var firstPlacedCid: String? = null
         slices.forEachIndexed { idx, sliceQty ->
             val cid = if (idx == 0) clientOrderId else newEngineOrderId("TW")
             val outcome = executeMarket(exchange, symbol, side, sliceQty, cid, onLog)
-            if (outcome.placed) anyPlaced = true
+            if (outcome.placed) {
+                anyPlaced = true
+                if (firstPlacedCid == null) firstPlacedCid = outcome.actualClientOrderId ?: cid
+            }
             if (idx < slices.lastIndex) delay(1_200L)
         }
-        return EntryExecutionOutcome(placed = anyPlaced, shouldManage = anyPlaced, dropSlot = !anyPlaced)
+        return EntryExecutionOutcome(placed = anyPlaced, shouldManage = anyPlaced, dropSlot = !anyPlaced, actualClientOrderId = firstPlacedCid)
     }
 
     private suspend fun executeMarket(
@@ -239,12 +277,12 @@ internal object EntryExecutor {
         onLog: (LogLevel, String, String, Boolean) -> Unit
     ): EntryExecutionOutcome = try {
         exchange.market(symbol, side, qty, clientOrderId, close = false)
-        EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+        EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = clientOrderId)
     } catch (exc: ExchangeException.Rejected) {
         onLog(LogLevel.WARN, "EXEC", "Sàn từ chối lệnh $symbol ${side.id}: ${exc.message}", false)
         EntryExecutionOutcome(placed = false, shouldManage = false, dropSlot = true)
     } catch (exc: Exception) {
         onLog(LogLevel.CRITICAL, "EXEC", "Kết quả vào lệnh không rõ ràng $symbol ${side.id}; KHÔNG gửi lại: ${exc.message}", false)
-        EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false)
+        EntryExecutionOutcome(placed = true, shouldManage = true, dropSlot = false, actualClientOrderId = clientOrderId)
     }
 }

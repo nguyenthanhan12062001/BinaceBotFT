@@ -112,7 +112,8 @@ internal object TradingEnginePipelineHelper {
         basePlan: ExitPlan,
         btcTrend: List<TrendCandle>?,
         flow: OrderflowSnapshot?,
-        cfg: BotConfig
+        cfg: BotConfig,
+        leaderRank: LeaderRankInfo? = null
     ): Pair<ConvictionOutcome, ExitPlan> {
         val outcome = ConvictionScorer.evaluate(
             side = side,
@@ -124,7 +125,8 @@ internal object TradingEnginePipelineHelper {
             plan = basePlan,
             btcTrend = btcTrend,
             flow = flow,
-            cfg = cfg
+            cfg = cfg,
+            leaderRank = leaderRank
         )
         return outcome to ConvictionScorer.applyAdjustedTp(basePlan, outcome)
     }
@@ -153,13 +155,27 @@ internal object TradingEnginePipelineHelper {
         betaVsBtc: Double = 1.0,
         memoryWeightProvider: (StrategyId) -> Double
     ): ResolvedVoteWithGrid {
+        val pairStrat = strategies.firstOrNull { it.id == StrategyId.PAIR_SPREAD }
+        val enrichedFound = if (pairStrat != null && found[pairStrat] == null && btcSignalFrame != null) {
+            val crossSig = PairSpreadStrategy.generateCrossSignal(
+                symbol = symbol,
+                signal = signalFrame,
+                btcSignal = btcSignalFrame,
+                betaVsBtc = betaVsBtc,
+                trend = trendFrame,
+                profile = cfg.activeProfile,
+                config = cfg
+            )
+            if (crossSig != null) found + (pairStrat to crossSig) else found
+        } else found
+
         if (!cfg.regimeRoutingEnabled) {
             val reg = RegimeRouter.detectRegime(signalFrame.last(), trendFrame?.lastOrNull(), cfg, symbol = symbol)
-            val (v, skip) = resolveStrategyVote(found, cfg.requireConsensus, strategies.size)
+            val (v, skip) = resolveStrategyVote(enrichedFound, cfg.requireConsensus, strategies.size)
             return ResolvedVoteWithGrid(v, reg, null, skip, null, null)
         }
         val weighted = RegimeRouter.resolveWeightedVote(
-            found, signalFrame.last(), trendFrame?.lastOrNull(), cfg, symbol = symbol, signalFrame = signalFrame,
+            enrichedFound, signalFrame.last(), trendFrame?.lastOrNull(), cfg, symbol = symbol, signalFrame = signalFrame,
             memoryWeightProvider = memoryWeightProvider, nowMs = nowMs, fundingRate = fundingRate
         )
         if (weighted.vote != null) {

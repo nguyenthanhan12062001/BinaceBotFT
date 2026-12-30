@@ -110,7 +110,7 @@ class BotPreferencesStore(private val context: Context) {
             makerTpEnabled = prefs[KEY_MAKER_TP] ?: true,
             orderflowFilterEnabled = prefs[KEY_ORDERFLOW_FILTER] ?: true,
             rsFundingGuardEnabled = prefs[KEY_RS_FUNDING_GUARD] ?: true,
-            runnerModeEnabled = prefs[KEY_RUNNER_MODE] ?: true,
+            runnerModeEnabled = prefs[KEY_RUNNER_MODE] ?: false,
             freeRollRiskEnabled = prefs[KEY_FREE_ROLL_RISK] ?: false,
             partialTpR = prefs[KEY_PARTIAL_TP_R]?.toDoubleOrNull()?.coerceIn(0.6, 1.5) ?: 1.0,
             liveConfirmed = prefs[KEY_LIVE_CONFIRMED] ?: false,
@@ -128,7 +128,12 @@ class BotPreferencesStore(private val context: Context) {
             earlyThesisDecayEnabled = prefs[KEY_EARLY_THESIS_DECAY] ?: false,
             pyramidingEnabled = prefs[KEY_PYRAMIDING] ?: false,
             banditWeightingEnabled = prefs[KEY_BANDIT_WEIGHTING] ?: false,
-            btcLeadLagEnabled = prefs[KEY_BTC_LEAD_LAG] ?: false
+            btcLeadLagEnabled = prefs[KEY_BTC_LEAD_LAG] ?: false,
+            obiFilterEnabled = prefs[KEY_OBI_FILTER] ?: true,
+            meanTargetExitEnabled = prefs[KEY_MEAN_TARGET_EXIT] ?: true,
+            timeDecayRoiEnabled = prefs[KEY_TIME_DECAY_ROI] ?: true,
+            leaderRotationEnabled = prefs[KEY_LEADER_ROTATION] ?: false,
+            smartLadderEnabled = prefs[KEY_SMART_LADDER] ?: false
         )
     }
 
@@ -299,6 +304,11 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_PYRAMIDING] = config.pyramidingEnabled
             p[KEY_BANDIT_WEIGHTING] = config.banditWeightingEnabled
             p[KEY_BTC_LEAD_LAG] = config.btcLeadLagEnabled
+            p[KEY_OBI_FILTER] = config.obiFilterEnabled
+            p[KEY_MEAN_TARGET_EXIT] = config.meanTargetExitEnabled
+            p[KEY_TIME_DECAY_ROI] = config.timeDecayRoiEnabled
+            p[KEY_LEADER_ROTATION] = config.leaderRotationEnabled
+            p[KEY_SMART_LADDER] = config.smartLadderEnabled
             val dtOvr = config.maxDailyTradesOverride
             if (dtOvr != null && dtOvr > 0) p[KEY_MAX_DAILY_TRADES_OVERRIDE] = dtOvr else p.remove(KEY_MAX_DAILY_TRADES_OVERRIDE)
             val cdOvr = config.cooldownMinutesOverride
@@ -425,5 +435,10 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_PYRAMIDING = booleanPreferencesKey("alpha_pyramiding")
         private val KEY_BANDIT_WEIGHTING = booleanPreferencesKey("alpha_bandit_weighting")
         private val KEY_BTC_LEAD_LAG = booleanPreferencesKey("alpha_btc_lead_lag")
+        private val KEY_OBI_FILTER = booleanPreferencesKey("obi_filter_enabled")
+        private val KEY_MEAN_TARGET_EXIT = booleanPreferencesKey("mean_target_exit_enabled")
+        private val KEY_TIME_DECAY_ROI = booleanPreferencesKey("time_decay_roi_enabled")
+        private val KEY_LEADER_ROTATION = booleanPreferencesKey("leader_rotation_enabled")
+        private val KEY_SMART_LADDER = booleanPreferencesKey("smart_ladder_enabled")
     }
 }

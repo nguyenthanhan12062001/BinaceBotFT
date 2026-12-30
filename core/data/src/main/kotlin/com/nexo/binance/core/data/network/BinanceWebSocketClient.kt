@@ -41,7 +41,9 @@ sealed interface BinanceStreamEvent {
     data class BookTickerUpdate(
         val symbol: String,
         val bestBid: Double,
-        val bestAsk: Double
+        val bestAsk: Double,
+        val bidQty: Double? = null,
+        val askQty: Double? = null
     ) : BinanceStreamEvent
 
     data class AggTradeUpdate(
@@ -394,8 +396,10 @@ class BinanceWebSocketClient(
                     val sym = data.optString("s")
                     val bid = data.optString("b").toDoubleOrNull()
                     val ask = data.optString("a").toDoubleOrNull()
+                    val bidQty = data.optString("B").toDoubleOrNull()
+                    val askQty = data.optString("A").toDoubleOrNull()
                     if (sym.isNotBlank() && bid != null && ask != null && bid > 0.0 && ask >= bid) {
-                        _events.tryEmit(BinanceStreamEvent.BookTickerUpdate(sym, bid, ask))
+                        _events.tryEmit(BinanceStreamEvent.BookTickerUpdate(sym, bid, ask, bidQty, askQty))
                     }
                 }
                 "forceOrder" -> {

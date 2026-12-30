@@ -67,7 +67,9 @@ internal fun SettingsStrategyTab(
         cfg.postOnlyMakerEnabled,
         cfg.marketFallbackOnTimeoutEnabled,
         cfg.smartScannerEnabled,
-        cfg.regimeRoutingEnabled
+        cfg.regimeRoutingEnabled,
+        cfg.smartLadderEnabled,
+        cfg.leaderRotationEnabled
     ).count { it }
     val filtersOn = listOf(
         cfg.strictEntryFiltersEnabled,
@@ -75,6 +77,7 @@ internal fun SettingsStrategyTab(
         cfg.requireConsensus,
         cfg.btcMacroFilterEnabled,
         cfg.sessionFilterEnabled,
+        cfg.obiFilterEnabled,
         cfg.dangerMarketMode
     ).count { it }
     val exitOn = listOf(
@@ -82,6 +85,8 @@ internal fun SettingsStrategyTab(
         cfg.partialTpEnabled,
         cfg.trailingStopEnabled,
         cfg.timeStopBars > 0,
+        cfg.meanTargetExitEnabled,
+        cfg.timeDecayRoiEnabled,
         cfg.makerTpEnabled,
         cfg.paperWickSimulation
     ).count { it }
@@ -155,11 +160,12 @@ internal fun SettingsStrategyTab(
         }
 
         QuantCard {
+            val selectableStrategies = StrategyId.entries.filter { it != StrategyId.EXTERNAL }
             SettingsSectionHeader(Icons.Filled.Bolt, BotColors.Accent, s.strategies) {
-                StatusPill("${cfg.activeStrategies.size}/${StrategyId.entries.size}", BotColors.Accent)
+                StatusPill("${cfg.activeStrategies.count { it != StrategyId.EXTERNAL }}/${selectableStrategies.size}", BotColors.Accent)
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                StrategyId.entries.chunked(3).forEach { rowItems ->
+                selectableStrategies.chunked(3).forEach { rowItems ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         rowItems.forEach { id ->
                             val shortLabel = if (id == StrategyId.MEAN_REVERSION) "Mean Rev" else id.displayLabel
@@ -174,7 +180,7 @@ internal fun SettingsStrategyTab(
         SettingsCollapsibleCard(
             icon = Icons.Filled.SwapVert,
             iconTint = BotColors.Cyan,
-            title = if (s.isVi) "Khớp lệnh & Quét thông minh ($execOn/5)" else "Execution & Scanner ($execOn/5)",
+            title = if (s.isVi) "Khớp lệnh & Quét thông minh ($execOn/7)" else "Execution & Scanner ($execOn/7)",
             expanded = execExpanded,
             onToggleExpand = { execExpanded = !execExpanded },
             testTag = "settings_strategy_exec_toggle"
@@ -194,12 +200,18 @@ internal fun SettingsStrategyTab(
             SettingsToggleRow(Icons.Filled.AutoAwesome, BotColors.Cyan, if (s.isVi) "Regime Routing + Điểm tín hiệu" else "Regime Routing + Signal Score", cfg.regimeRoutingEnabled) {
                 onEvent(SettingsUiEvent.ToggleSetting(BotToggle.REGIME_ROUTING, it))
             }
+            SettingsToggleRow(Icons.Filled.Bolt, BotColors.Warning, if (s.isVi) "Rải lệnh thông minh (DCA 3 nhịp)" else "Smart Order Laddering (3-step DCA)", cfg.smartLadderEnabled, testTag = "toggle_smart_ladder") {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.SMART_LADDER, it))
+            }
+            SettingsToggleRow(Icons.AutoMirrored.Filled.ShowChart, BotColors.Profit, if (s.isVi) "Xoay vòng Leader RS (Relative Strength)" else "Cross-Sectional Leader Rotation", cfg.leaderRotationEnabled, testTag = "toggle_leader_rotation") {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.LEADER_ROTATION, it))
+            }
         }
 
         SettingsCollapsibleCard(
             icon = Icons.Filled.Shield,
             iconTint = BotColors.Profit,
-            title = if (s.isVi) "Bộ lọc vào lệnh ($filtersOn/6)" else "Entry Filters ($filtersOn/6)",
+            title = if (s.isVi) "Bộ lọc vào lệnh ($filtersOn/7)" else "Entry Filters ($filtersOn/7)",
             expanded = filtersExpanded,
             onToggleExpand = { filtersExpanded = !filtersExpanded },
             testTag = "settings_strategy_filters_toggle"
@@ -219,6 +231,9 @@ internal fun SettingsStrategyTab(
             SettingsToggleRow(Icons.Filled.CalendarToday, BotColors.TextSecondary, s.weekendSkipToggle, cfg.sessionFilterEnabled) {
                 onEvent(SettingsUiEvent.ToggleSetting(BotToggle.SESSION_FILTER, it))
             }
+            SettingsToggleRow(Icons.Filled.Shield, BotColors.Cyan, if (s.isVi) "Chặn lệch sổ lệnh L1 (OBI)" else "L1 Order Book Imbalance Guard", cfg.obiFilterEnabled, testTag = "toggle_obi_filter") {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.OBI_FILTER, it))
+            }
             SettingsToggleRow(Icons.Filled.Warning, BotColors.Warning, s.dangerMarketToggle, cfg.dangerMarketMode) {
                 onEvent(SettingsUiEvent.ToggleSetting(BotToggle.DANGER_MARKET, it))
             }
@@ -227,7 +242,7 @@ internal fun SettingsStrategyTab(
         SettingsCollapsibleCard(
             icon = Icons.Filled.VerifiedUser,
             iconTint = BotColors.Warning,
-            title = if (s.isVi) "Kế hoạch thoát lệnh ($exitOn/6)" else "Exit Plan ($exitOn/6)",
+            title = if (s.isVi) "Kế hoạch thoát lệnh ($exitOn/8)" else "Exit Plan ($exitOn/8)",
             expanded = exitExpanded,
             onToggleExpand = { exitExpanded = !exitExpanded },
             testTag = "settings_strategy_exit_toggle"
@@ -243,6 +258,12 @@ internal fun SettingsStrategyTab(
             }
             SettingsToggleRow(Icons.Filled.Schedule, BotColors.Warning, s.timeStopToggle, cfg.timeStopBars > 0) {
                 onEvent(SettingsUiEvent.ToggleSetting(BotToggle.TIME_STOP, it))
+            }
+            SettingsToggleRow(Icons.AutoMirrored.Filled.ShowChart, BotColors.Cyan, if (s.isVi) "Chốt hồi về Mean (BB/VWAP)" else "Mean-Target Exit (BB/VWAP)", cfg.meanTargetExitEnabled, testTag = "toggle_mean_target_exit") {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.MEAN_TARGET_EXIT, it))
+            }
+            SettingsToggleRow(Icons.Filled.Schedule, BotColors.Accent, if (s.isVi) "Time-Decay ROI (hạ TP theo thời gian)" else "Time-Decay ROI Exit", cfg.timeDecayRoiEnabled, testTag = "toggle_time_decay_roi") {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.TIME_DECAY_ROI, it))
             }
             SettingsToggleRow(Icons.Filled.SwapVert, BotColors.Profit, if (s.isVi) "TP Maker (phí 0.02%, 0 trượt)" else "Maker TP Exit (0.02% fee)", cfg.makerTpEnabled) {
                 onEvent(SettingsUiEvent.ToggleSetting(BotToggle.MAKER_TP, it))

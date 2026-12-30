@@ -141,12 +141,12 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             preset = BotScenarioPreset.HYPER_SCALP,
             group = PresetGroup.CORE_PROFILE,
             title = s.presetHyperScalp,
-            description = if (vi) "5m Maker, SL 1.8 ATR, R:R 1.35, lọc chặt."
-            else "5m Maker, SL 1.8 ATR, R:R 1.35.",
+            description = if (vi) "5m Maker • Rải lệnh DCA 3 nhịp • SL 1.8 ATR."
+            else "5m Maker • 3-step Smart Ladder DCA • SL 1.8 ATR.",
             timeframeChip = "5m→30m",
             icon = Icons.Filled.Bolt,
             accent = BotColors.Warning,
-            badge = "5m Maker",
+            badge = "5m Ladder",
             testTagSuffix = "hyper_scalp",
             frequencyScore = 5,
             riskScore = 3,
@@ -156,8 +156,8 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             preset = BotScenarioPreset.QUANT_ALPHA,
             group = PresetGroup.CORE_PROFILE,
             title = if (vi) "Alpha Thích Ứng" else "Quant Alpha",
-            description = if (vi) "3 tầng: Phiên UTC, Bẫy OI & Nhồi Free-Roll."
-            else "3-layer: Sessions, OI traps & Free-Roll.",
+            description = if (vi) "3 tầng + ORB, Pair Spread & Leader RS."
+            else "3-layer + ORB, Pair Spread & Leader RS.",
             timeframeChip = "15m→1h",
             icon = Icons.Filled.AutoAwesome,
             accent = BotColors.Cyan,
