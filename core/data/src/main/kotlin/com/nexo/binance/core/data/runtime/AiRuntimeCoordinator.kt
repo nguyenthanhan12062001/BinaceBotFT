@@ -164,7 +164,11 @@ class AiRuntimeCoordinator(
     suspend fun onTradeClosed(closed: ClosedTradeRecord) = autopilot.onTradeClosed(closed)
     suspend fun pinMemory(id: Long, pinned: Boolean) = localStore.pinAiMemory(id, pinned)
     suspend fun deleteMemory(id: Long) = localStore.deleteAiMemory(id)
-    suspend fun clearMemories() = localStore.clearAiMemories()
+    suspend fun clearMemories() {
+        localStore.clearAiMemories()
+        autopilot.clearCaches()
+        com.nexo.binance.core.engine.QuantAlphaEngine.globalBandit.reset()
+    }
 
     suspend fun buildBacktestFromPrompt(
         promptText: String,

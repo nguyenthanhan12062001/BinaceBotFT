@@ -76,6 +76,14 @@ internal class AiAutopilotCoordinator(
         memory.refreshWeightsCache(recentTradesSnapshot())
     }
 
+    fun clearCaches() {
+        cachedRecentTrades = emptyList()
+        cachedTradesLoadedMs = 0L
+        lastAutoAuditTradeId = null
+        aiScaledEntries.clear()
+        memory.clearCache()
+    }
+
     suspend fun evaluatePreEntry(
         symbol: String,
         side: PositionSide,
@@ -101,7 +109,10 @@ internal class AiAutopilotCoordinator(
         val t0 = System.currentTimeMillis()
         onThought(true, "AI-ENTRY", "Đang thẩm định $symbol ${side.id}…", AiThoughtTone.THINKING)
         onLog(LogLevel.INFO, "AI-ENTRY", "Đang hỏi AI thẩm định $symbol ${side.id} [${strategy.shortCode}]…")
-        val memCtx = memory.buildMemoryContext(symbol, strategy, recentTradesSnapshot())
+        val curRegime = if (signalFrame.size >= 30) {
+            com.nexo.binance.core.engine.AdaptiveRegimeDetector.detect(signalFrame, trendFrame?.lastOrNull(), BotConfig()).name
+        } else ""
+        val memCtx = memory.buildMemoryContext(symbol, strategy, recentTradesSnapshot(), regime = curRegime)
         val res = withTimeoutOrNull(3_500L) {
             gemini.evaluatePreEntry(symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, memCtx, orderflow)
         }

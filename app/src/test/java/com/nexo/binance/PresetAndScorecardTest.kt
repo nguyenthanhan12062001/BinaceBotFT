@@ -206,5 +206,68 @@ class PresetAndScorecardTest {
         assertTrue(scalp.btcMacroFilterEnabled)
         assertTrue(scalp.orderflowFilterEnabled)
     }
-}
 
+    @Test
+    fun quantAlphaPresetEnablesAllLayersAndResetsOnSwitchWithoutLeak() {
+        val small = mergeScenarioPreset(BotConfig(), BotScenarioPreset.SMALL_CAPITAL)
+        val beta = mergeScenarioPreset(small, BotScenarioPreset.BTC_BETA)
+        val alpha = mergeScenarioPreset(beta, BotScenarioPreset.QUANT_ALPHA)
+        assertEquals(BotScenarioPreset.QUANT_ALPHA, alpha.activeScenarioPreset)
+        assertTrue(alpha.sessionPlaybookEnabled)
+        assertTrue(alpha.crowdPainSignalsEnabled)
+        assertTrue(alpha.earlyThesisDecayEnabled)
+        assertTrue(alpha.pyramidingEnabled)
+        assertTrue(alpha.banditWeightingEnabled)
+        assertTrue(alpha.freeRollRiskEnabled)
+        assertTrue(alpha.runnerModeEnabled)
+        assertEquals(0, alpha.maxPortfolioBetaRiskPct.compareTo(BigDecimal("0.03")))
+        assertTrue("QUANT_ALPHA constraints: ${alpha.validateConstraints()}", alpha.validateConstraints().isEmpty())
+
+        val safe = mergeScenarioPreset(alpha, BotScenarioPreset.CONSERVATIVE)
+        assertFalse(safe.sessionPlaybookEnabled)
+        assertFalse(safe.crowdPainSignalsEnabled)
+        assertFalse(safe.earlyThesisDecayEnabled)
+        assertFalse(safe.pyramidingEnabled)
+        assertFalse(safe.banditWeightingEnabled)
+        assertEquals(0, safe.maxWeeklyLossPct.compareTo(BigDecimal("0.03")))
+        assertEquals(0, safe.maxPortfolioBetaRiskPct.compareTo(BigDecimal("0.03")))
+    }
+
+    @Test
+    fun clearAiLearnedDataWipesScorecardAndBiasCache() {
+        val tracker = AiScorecardTracker()
+        tracker.recordEvaluated(allowed = false)
+        tracker.recordBlocked("BTCUSDT", PositionSide.LONG, StrategyId.TREND, 100.0, 0.02, 0.04)
+        assertEquals(1, tracker.snapshot.value.blockedCount)
+        tracker.reset()
+        assertEquals(0, tracker.snapshot.value.blockedCount)
+        assertEquals(0, tracker.snapshot.value.totalEvaluated)
+
+        val bias = com.nexo.binance.core.data.runtime.AiContextBiasCache(ttlMs = 60_000L)
+        bias.updateFromEntryDecision(
+            "BTCUSDT",
+            PositionSide.LONG,
+            com.nexo.binance.core.model.AiEntryDecision(allow = true, riskScale = 1.2, confidence = 85, reasonVi = "ok")
+        )
+        bias.updateBriefing(
+            com.nexo.binance.core.model.AiMarketBriefing(
+                expectedVolatility = "NORMAL",
+                preferredRegime = "TREND",
+                btcBias = AiMarketBias.BULLISH,
+                riskBudgetMultiplier = 1.1,
+                summaryVi = "bull"
+            )
+        )
+        assertTrue(bias.snapshot().isNotEmpty())
+        bias.clear()
+        assertTrue(bias.snapshot().isEmpty())
+        assertNull(bias.currentBriefing())
+    }
+
+    @Test
+    fun longShortRatioConvertsCorrectlyToFraction() {
+        val lsr = 3.0
+        val fraction = lsr / (1.0 + lsr)
+        assertEquals(0.75, fraction, 1e-9)
+    }
+}

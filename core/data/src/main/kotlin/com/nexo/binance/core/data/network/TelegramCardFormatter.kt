@@ -37,6 +37,16 @@ object TelegramCardFormatter {
         )
     )
 
+    fun multiPositionActionButtons(openSlots: List<PositionSlot>): List<List<Pair<String, String>>> =
+        openSlots.take(4).map { slot ->
+            val shortSym = slot.symbol.removeSuffix("USDT").removeSuffix("USDC").take(6)
+            listOf(
+                "🛡 $shortSym BE" to "be:${slot.key}",
+                "✂️ $shortSym 50%" to "pt:${slot.key}",
+                "🚨 $shortSym Đóng" to "cl:${slot.key}"
+            )
+        }
+
     fun tunerActionButtons(cardId: String): List<List<Pair<String, String>>> = listOf(
         listOf(
             "✅ Áp dụng ngay" to "ta:$cardId",
@@ -225,10 +235,120 @@ object TelegramCardFormatter {
     }.trimEnd()
 
     fun formatDiagnosticCard(diagnosisVi: String, skipBreakdown: String): String = buildString {
-        appendLine("🩺 <b>AI BÁC SĨ KÈO (>4H CHƯA CÓ LỆNH)</b>")
+        appendLine("🩺 <b>AI BÁC SĨ KÈO (&gt;4H CHƯA CÓ LỆNH)</b>")
         appendLine("━━━━━━━━━━━━━━━━━━")
         appendLine("• <b>Chẩn đoán:</b> ${escapeHtml(diagnosisVi)}")
         append("• <b>Phân bổ skip:</b> <code>${escapeHtml(skipBreakdown)}</code>")
+    }.trimEnd()
+
+    fun formatStatusHtml(
+        header: String,
+        nowMs: Long,
+        uptimeH: Double,
+        statusLabel: String,
+        equity: Double,
+        realizedBalance: Double,
+        unrealizedPnl: Double,
+        openSlots: List<PositionSlot>,
+        wsConnected: Boolean,
+        todayCount: Int,
+        todayWins: Int,
+        todayLosses: Int,
+        todayNet: Double,
+        totalTrades: Int,
+        winRatePct: Double,
+        profitFactor: Double,
+        netPnl: Double,
+        recent: List<ClosedTradeRecord>,
+        hasTodayTrades: Boolean
+    ): String = buildString {
+        appendLine("<b>${escapeHtml(header)}</b> | <code>${escapeHtml(statusLabel)}</code>")
+        appendLine("━━━━━━━━━━━━━━━━━━")
+        appendLine("• <b>Kết nối:</b> <code>${if (wsConnected) "WS OK" else "WS Fallback"}</code> | <b>Uptime:</b> <code>${fmt1(uptimeH)}h</code>")
+        appendLine("• <b>Equity:</b> <b>${DecimalMath.formatUsdt(equity)} USDT</b> | <b>Số dư:</b> <code>${DecimalMath.formatUsdt(realizedBalance)}</code> | <b>uPnL:</b> <code>${DecimalMath.formatUsdt(unrealizedPnl, signed = true)} USDT</code>")
+        if (openSlots.isEmpty()) {
+            appendLine("• <b>Đang giữ:</b> Không có vị thế mở")
+        } else {
+            appendLine("• <b>Đang giữ (${openSlots.size}):</b>")
+            openSlots.take(6).forEach { slot ->
+                val entry = slot.entryPrice.toDouble()
+                val mark = slot.markPrice.toDouble()
+                val upnl = slot.unrealizedPnl.toDouble()
+                val slStr = slot.stopPrice?.toDouble()?.let { DecimalMath.formatPrice(it) } ?: "-"
+                val tpStr = slot.targetPrice?.toDouble()?.let { DecimalMath.formatPrice(it) } ?: "-"
+                appendLine("  └ <b>${escapeHtml(slot.symbol)} ${slot.side.id}</b> [<code>${slot.strategy.shortCode}</code>] KL <code>${DecimalMath.formatQty(slot.qty)}</code> | ${DecimalMath.formatPrice(entry)} → ${DecimalMath.formatPrice(mark)} | <b>${DecimalMath.formatUsdt(upnl, signed = true)} $</b> (${DecimalMath.formatPct(slot.unrealizedPnlPct, signed = true)}) | SL:<code>$slStr</code> TP:<code>$tpStr</code>")
+            }
+            if (openSlots.size > 6) appendLine("  ...và ${openSlots.size - 6} vị thế khác")
+        }
+        appendLine("• <b>Hôm nay:</b> $todayCount lệnh (${todayWins}T/${todayLosses}B) | <b>${DecimalMath.formatUsdt(todayNet, signed = true)} USDT</b>")
+        appendLine("• <b>Tổng:</b> $totalTrades lệnh | WR <code>${fmt1(winRatePct)}%</code> | PF <code>${fmt2(profitFactor)}</code> | Ròng <b>${DecimalMath.formatUsdt(netPnl, signed = true)} USDT</b>")
+        if (recent.isNotEmpty()) {
+            appendLine(if (hasTodayTrades) "<b>🧾 Lệnh hôm nay:</b>" else "<b>🧾 Lệnh gần nhất:</b>")
+            recent.forEach { t ->
+                val icon = if (t.netPnl > 0.005) "✅" else if (t.netPnl < -0.005) "❌" else "⚪"
+                val exitStr = if (t.exitPrice > 0.0) DecimalMath.formatPrice(t.exitPrice) else "-"
+                appendLine("  $icon <code>${escapeHtml(t.symbol)} ${t.side.id}</code> [${t.strategy.shortCode}] ${DecimalMath.formatPrice(t.entryPrice)} → $exitStr | <b>${DecimalMath.formatUsdt(t.netPnl, signed = true)} $</b>")
+            }
+        }
+        append("🕒 ${fmtLocalTime(nowMs)}")
+    }.trimEnd()
+
+    fun formatDailySummaryHtml(
+        prevDay: String,
+        nowMs: Long,
+        equity: Double,
+        openCount: Int,
+        prevDayCount: Int,
+        prevWins: Int,
+        prevLosses: Int,
+        prevNet: Double,
+        totalTrades: Int,
+        winRatePct: Double,
+        profitFactor: Double,
+        netPnl: Double,
+        maxDrawdownPct: Double,
+        topSkips: String
+    ): String = buildString {
+        appendLine("📊 <b>TỔNG KẾT NGÀY ${escapeHtml(prevDay)} (UTC)</b>")
+        appendLine("━━━━━━━━━━━━━━━━━━")
+        appendLine("• <b>Equity:</b> <code>${fmt2(equity)} USDT</code> | <b>Vị thế mở:</b> <code>$openCount</code>")
+        appendLine("• <b>Trong ngày:</b> $prevDayCount lệnh (${prevWins}T/${prevLosses}B) | <b>${DecimalMath.formatUsdt(prevNet, signed = true)} USDT</b>")
+        appendLine("• <b>Tích lũy:</b> $totalTrades lệnh | WR <code>${fmt1(winRatePct)}%</code> | PF <code>${fmt2(profitFactor)}</code>")
+        appendLine("• <b>PnL ròng:</b> <b>${DecimalMath.formatUsdt(netPnl, signed = true)} USDT</b> | <b>DD:</b> <code>-${fmt1(maxDrawdownPct)}%</code>")
+        appendLine("• <b>Bỏ qua nhiều nhất:</b> ${escapeHtml(topSkips)}")
+        append("🕒 ${fmtLocalTime(nowMs)}")
+    }.trimEnd()
+
+    fun formatEventHtml(message: String, nowMs: Long = System.currentTimeMillis()): String {
+        val clean = escapeHtml(message)
+        return buildString {
+            appendLine("🔔 <b>BotFT Thông báo</b>")
+            appendLine(clean)
+            if ("🕒" !in message) append("🕒 ${fmtLocalTime(nowMs)}")
+        }.trimEnd()
+    }
+
+    fun formatHelpHtml(nowMs: Long = System.currentTimeMillis()): String = buildString {
+        appendLine("📖 <b>HƯỚNG DẪN LỆNH BOTFT TELEGRAM</b>")
+        appendLine("━━━━━━━━━━━━━━━━━━")
+        appendLine("<b>Theo dõi &amp; Báo cáo:</b>")
+        appendLine("• <code>/status</code> — Trạng thái bot, Equity, vị thế &amp; lệnh gần nhất")
+        appendLine("• <code>/positions</code> — Chi tiết vị thế đang mở (kèm nút BE / 50% / Đóng)")
+        appendLine("• <code>/pnl</code> — Thống kê PnL hôm nay, 7 ngày &amp; theo chiến lược")
+        appendLine("• <code>/skip</code> — Top lý do bộ lọc bỏ qua kèo gần đây")
+        appendLine()
+        appendLine("<b>Điều khiển nhanh:</b>")
+        appendLine("• <code>/preset &lt;tên&gt;</code> — Đổi nhanh preset cấu hình")
+        appendLine("  └ <code>smart_scalp_5m</code>, <code>smart_overnight</code>, <code>growth_runner</code>, <code>conservative</code>, <code>small_capital</code>, <code>anti_crowd</code>, <code>smart_money</code>, <code>btc_beta</code>")
+        appendLine("• <code>/pause</code> — Tạm dừng mở lệnh mới (giữ nguyên SL/TP)")
+        appendLine("• <code>/resume</code> — Mở lại tín hiệu vào lệnh")
+        appendLine("• <code>/closeall</code> — Đóng khẩn cấp toàn bộ vị thế đang mở")
+        appendLine("• <code>/help</code> — Xem lại hướng dẫn này")
+        appendLine()
+        appendLine("<b>Nút bấm tương tác dưới thẻ lệnh:</b>")
+        appendLine("• 🛡 <b>Dời BE</b> • ✂️ <b>Chốt 50%</b> • 🚨 <b>Đóng lệnh</b>")
+        appendLine("• ✅ <b>Áp dụng Tuner</b> • 🛠 <b>1-Tap Fix Bác sĩ Kèo</b>")
+        append("🕒 ${fmtLocalTime(nowMs)}")
     }.trimEnd()
 
     private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)

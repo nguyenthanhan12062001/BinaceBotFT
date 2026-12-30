@@ -61,7 +61,8 @@ private val BACKTEST_PRESETS: List<Pair<BotScenarioPreset, String>> = listOf(
     BotScenarioPreset.HYPER_SCALP to "Siêu lướt 5m",
     BotScenarioPreset.DANGER_HUNTER to "Biến động",
     BotScenarioPreset.ANTI_CROWD to "Anti-Crowd",
-    BotScenarioPreset.SMART_MONEY to "Smart Money"
+    BotScenarioPreset.SMART_MONEY to "Smart Money",
+    BotScenarioPreset.QUANT_ALPHA to "Alpha"
 )
 
 @Composable

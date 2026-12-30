@@ -269,7 +269,12 @@ internal class MarketDataFeed(
                 client.fetchBookSpread(sym)?.let { spreadBySymbol[sym] = it }
             }
         }
-        if (force || now - lastOrderflowFetchMs >= 10 * 60_000L) {
+        val orderflowPollMs = when (cfg.signalInterval) {
+            "1m", "5m" -> 2 * 60_000L
+            "15m" -> 3 * 60_000L
+            else -> 5 * 60_000L
+        }
+        if (force || now - lastOrderflowFetchMs >= orderflowPollMs) {
             lastOrderflowFetchMs = now
             val telemetry = BinanceTelemetryClient(client)
             val period = if (cfg.signalInterval in setOf("5m", "15m", "30m", "1h")) cfg.signalInterval else "15m"

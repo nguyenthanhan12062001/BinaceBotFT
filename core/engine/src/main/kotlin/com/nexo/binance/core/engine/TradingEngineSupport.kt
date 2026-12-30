@@ -48,10 +48,10 @@ internal fun syncSlotPosition(
     val qty = pos.first
     val entry = pos.second
     val notional = qty * entry
-    val cost = SizingUtils.lossRoundTripCost(cfg)
+    val cost = SizingUtils.lossRoundTripCost(cfg, slot.strategy)
     val risk = notional * (BigDecimal.valueOf(slot.plan.slPct) + cost)
     val margin = notional.divide(BigDecimal.valueOf(cfg.leverage.coerceAtLeast(1).toLong()), 8, RoundingMode.HALF_UP)
-    val levels = filter?.let { SizingUtils.protectionLevels(slot.side, entry, it.tickSize, slot.plan, cfg) }
+    val levels = filter?.let { SizingUtils.protectionLevels(slot.side, entry, it.tickSize, slot.plan, cfg, slot.strategy) }
     val safeStop = tightenStopPrice(slot.side, slot.stopPrice, levels?.first)
     return slot.copy(
         qty = qty,
@@ -125,9 +125,8 @@ internal fun shouldTimeStopSlot(
     if (cfg.timeStopBars <= 0 || slot.entryPrice <= BigDecimal.ZERO) return false
     val dir = if (slot.side == PositionSide.LONG) 1.0 else -1.0
     val favRet = (currentMark.toDouble() / slot.entryPrice.toDouble() - 1.0) * dir
-    val isMeanRevOrSideways = slot.strategy.exitGroup == com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION ||
-        favRet >= -0.05 * slot.plan.slPct
-    val effBars = if (isMeanRevOrSideways) kotlin.math.ceil(cfg.timeStopBars * 1.5).toLong() else cfg.timeStopBars.toLong()
+    val isMeanRev = slot.strategy.exitGroup == com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION
+    val effBars = if (isMeanRev) kotlin.math.ceil(cfg.timeStopBars * 1.5).toLong() else cfg.timeStopBars.toLong()
     val maxOpenMs = effBars * cfg.activeProfile.intervalMinutes * 60_000L
     if (nowMs - slot.openTimeMs < maxOpenMs) return false
     return favRet < slot.plan.slPct * 0.5
@@ -172,8 +171,8 @@ internal suspend fun verifyAndProtectSlot(
     onLog: (LogLevel, String, String, Boolean) -> Unit,
     onHalt: suspend (String) -> Unit,
     onEmergencyClose: suspend (String, String) -> Unit
-) {
-    val (baseStop, target) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, slot.plan, cfg)
+): Boolean {
+    val (baseStop, target) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, slot.plan, cfg, slot.strategy)
     val stop = tightenStopPrice(slot.side, slot.stopPrice, baseStop) ?: baseStop
     val markCrossedTp = slot.markPrice > BigDecimal.ZERO &&
         if (slot.side == PositionSide.LONG) slot.markPrice >= target else slot.markPrice <= target
@@ -189,7 +188,7 @@ internal suspend fun verifyAndProtectSlot(
 
     val have = exchange.protections(slot.symbol, slot.side)
     val allWantMatched = want.all { (kind, trigger) -> have.any { matchesOrder(it, kind, trigger) } }
-    if (have.size == want.size && allWantMatched) return
+    if (have.size == want.size && allWantMatched) return true
 
     suspend fun placeSingle(kind: String, trigger: BigDecimal) {
         if (kind == "LIMIT") {
@@ -225,10 +224,10 @@ internal suspend fun verifyAndProtectSlot(
                     if (kind == "STOP_MARKET" && !alreadyHasSameType) {
                         onLog(LogLevel.CRITICAL, "RISK", "Stop -2021 would immediately trigger for $key; closing position", true)
                         onEmergencyClose(key, "stop_crossed_2021")
-                        return
+                        return false
                     }
                     onLog(LogLevel.WARN, "RISK", "Bỏ qua cập nhật $kind cho $key (-2021 giá đã vượt mốc ${DecimalMath.formatQty(trigger)})", false)
-                    return
+                    return false
                 } else {
                     throw exc
                 }
@@ -251,9 +250,10 @@ internal suspend fun verifyAndProtectSlot(
             "SL/TP verified $key (SL=${DecimalMath.formatQty(stop)} | $tpKind=${DecimalMath.formatQty(target)} | qty=${DecimalMath.formatQty(slot.qty)})",
             false
         )
+        return true
     } catch (exc: Exception) {
         val stillOpen = (slot.symbol to slot.side) in exchange.positions()
-        if (!stillOpen) return
+        if (!stillOpen) return false
         val remaining = exchange.protections(slot.symbol, slot.side)
         val remainingTypes = remaining.map { it.type }.toSet()
         val hasTp = "TAKE_PROFIT_MARKET" in remainingTypes || "LIMIT" in remainingTypes
@@ -265,6 +265,7 @@ internal suspend fun verifyAndProtectSlot(
         } else {
             onLog(LogLevel.WARN, "RISK", "SL/TP update warning for $key (existing SL still active): ${exc.message}", false)
         }
+        return false
     }
 }
 

@@ -133,24 +133,29 @@ object RegimeRouter {
         symbol: String = "GLOBAL",
         state: State = defaultState,
         signalFrame: List<AnalyzedCandle>? = null,
-        memoryWeightProvider: (StrategyId) -> Double = { 1.0 }
+        memoryWeightProvider: (StrategyId) -> Double = { 1.0 },
+        nowMs: Long = 0L,
+        fundingRate: Double? = null,
+        banditTracker: BanditStrategyTracker = QuantAlphaEngine.globalBandit
     ): WeightedVoteOutcome {
         val adaptive = if (signalFrame != null && signalFrame.size >= 30) {
             AdaptiveRegimeDetector.detect(signalFrame, trend, cfg)
         } else null
         val regime = adaptive?.let { AdaptiveRegimeDetector.toMarketRegime(it) }
             ?: detectRegime(last, trend, cfg, symbol = symbol, state = state)
+        val regimeLabel = adaptive?.name ?: regime.name
         if (regime == MarketRegime.HIGH_VOL && !cfg.dangerMarketMode) {
             return WeightedVoteOutcome(
                 vote = null,
                 regime = regime,
                 longScore = 0.0,
                 shortScore = 0.0,
-                detail = "Regime=${adaptive?.name ?: "HIGH_VOL"}",
-                skipReason = "chế độ biến động mạnh (${adaptive?.name ?: "HIGH_VOL"}) -> đứng ngoài bảo vệ vốn",
+                detail = "Regime=$regimeLabel",
+                skipReason = "chế độ biến động mạnh ($regimeLabel) -> đứng ngoài bảo vệ vốn",
                 adaptiveRegime = adaptive
             )
         }
+        val session = if (cfg.sessionPlaybookEnabled && nowMs > 0L) QuantAlphaEngine.detectSession(nowMs) else null
         val longEntries = mutableListOf<Pair<TradingStrategy, Double>>()
         val shortEntries = mutableListOf<Pair<TradingStrategy, Double>>()
 
@@ -159,14 +164,17 @@ object RegimeRouter {
             val regimeW = resolveVoteWeight(strat.id, regime, adaptive, cfg)
             if (regimeW <= 0.0) continue
             val memW = memoryWeightProvider(strat.id).coerceIn(0.45, 1.45)
-            val w = regimeW * memW
+            val sessW = if (session != null) QuantAlphaEngine.sessionWeightMultiplier(session, strat.id, side, fundingRate, cfg) else 1.0
+            val banditW = banditTracker.weightFor(regimeLabel, strat.id, cfg.banditWeightingEnabled)
+            val w = regimeW * memW * sessW * banditW
             if (side == PositionSide.LONG) longEntries += strat to w
             else shortEntries += strat to w
         }
 
         val longScore = longEntries.sumOf { it.second }
         val shortScore = shortEntries.sumOf { it.second }
-        val scoreStr = "Regime=${adaptive?.name ?: regime.name} | L=${fmt(longScore)} (${longEntries.joinToString("+") { it.first.id.shortCode }.ifBlank { "-" }}) vs S=${fmt(shortScore)} (${shortEntries.joinToString("+") { it.first.id.shortCode }.ifBlank { "-" }})"
+        val sessTag = session?.let { " | Sess=${it.name}" }.orEmpty()
+        val scoreStr = "Regime=$regimeLabel$sessTag | L=${fmt(longScore)} (${longEntries.joinToString("+") { it.first.id.shortCode }.ifBlank { "-" }}) vs S=${fmt(shortScore)} (${shortEntries.joinToString("+") { it.first.id.shortCode }.ifBlank { "-" }})"
 
         if (longEntries.isEmpty() && shortEntries.isEmpty()) {
             return WeightedVoteOutcome(null, regime, 0.0, 0.0, scoreStr, null, adaptive)

@@ -27,7 +27,8 @@ internal object MicroGridRangeHelper {
         signalFrame: List<AnalyzedCandle>,
         adaptiveRegime: AdaptiveRegime?,
         strategies: List<TradingStrategy>,
-        cfg: BotConfig
+        cfg: BotConfig,
+        trend: List<com.nexo.binance.core.model.TrendCandle>? = null
     ): MicroGridSignal? {
         if (!cfg.regimeRoutingEnabled || adaptiveRegime != AdaptiveRegime.QUIET_RANGE) return null
         if (signalFrame.size < 20) return null
@@ -41,6 +42,28 @@ internal object MicroGridRangeHelper {
         val close = cur.candle.close
         val atrPct = cur.atrPct ?: return null
         if (close <= 0.0 || atrPct <= 0.0) return null
+
+        if (cfg.strictEntryFiltersEnabled) {
+            val volAvg = cur.volumeAvg
+            if (volAvg != null && volAvg > 0.0 && cur.candle.volume < volAvg * 0.75) return null
+        }
+
+        val (trendSide, trendSlopeOk) = if (cfg.btcMacroFilterEnabled && !trend.isNullOrEmpty()) {
+            val lastTrend = trend.last()
+            val ema = lastTrend.trendEma
+            val slope = lastTrend.slope
+            if (ema != null && lastTrend.candle.close > 0.0) {
+                val side = if (lastTrend.candle.close > ema) PositionSide.LONG else PositionSide.SHORT
+                val clear = slope == null || (
+                    kotlin.math.abs(slope) / lastTrend.candle.close >= 0.00002 &&
+                        (slope > 0.0) == (side == PositionSide.LONG)
+                    )
+                side to clear
+            } else null to false
+        } else null to false
+
+        fun allowsMacro(side: PositionSide): Boolean =
+            !cfg.btcMacroFilterEnabled || trendSide == null || !trendSlopeOk || side == trendSide
 
         // Guard against sudden BB expansion (upcoming squeeze breakout rather than flat range)
         val widths = signalFrame.takeLast(5).mapNotNull { ac ->
@@ -58,6 +81,8 @@ internal object MicroGridRangeHelper {
         val atrPctRank = AdaptiveRegimeDetector.percentileRank(atrHistory, atrPct)
         val expectedMakerCost = SizingUtils.expectedWorthCost(cfg, owner.id).toDouble().coerceAtLeast(0.0004)
         val rsi = cur.rsi ?: 50.0
+        val rsiLongMax = if (cfg.strictEntryFiltersEnabled) 42.0 else 48.0
+        val rsiShortMin = if (cfg.strictEntryFiltersEnabled) 58.0 else 52.0
 
         // Direct Bollinger Band rejection mode for calm night/range mean reversion
         val bbLo = cur.bbLower
@@ -70,11 +95,11 @@ internal object MicroGridRangeHelper {
                 val candleRange = cur.candle.high - cur.candle.low
                 val closeLocation = if (candleRange > 1e-12) ((close - cur.candle.low) / candleRange).coerceIn(0.0, 1.0) else 0.5
                 val bbSide = when {
-                    close <= bbLo + bbWidth * 0.20 && closeLocation >= 0.55 && rsi <= 48.0 -> PositionSide.LONG
-                    close >= bbHi - bbWidth * 0.20 && closeLocation <= 0.45 && rsi >= 52.0 -> PositionSide.SHORT
+                    close <= bbLo + bbWidth * 0.20 && closeLocation >= 0.55 && rsi <= rsiLongMax -> PositionSide.LONG
+                    close >= bbHi - bbWidth * 0.20 && closeLocation <= 0.45 && rsi >= rsiShortMin -> PositionSide.SHORT
                     else -> null
                 }
-                if (bbSide != null) {
+                if (bbSide != null && allowsMacro(bbSide)) {
                     val targetPx = if (bbSide == PositionSide.LONG) {
                         maxOf(bbMid, bbLo + bbWidth * 0.75)
                     } else {
@@ -83,9 +108,47 @@ internal object MicroGridRangeHelper {
                     val slPct = max(atrPct * 1.6, cfg.minSlPct).coerceIn(cfg.minSlPct, SizingUtils.effectiveMaxSlPct(cfg))
                     val rawTp = kotlin.math.abs(targetPx - close) / close
                     val tpPct = maxOf(rawTp, atrPct * 1.5, slPct * 1.15)
-                    val exitPlan = ProfitGuards.applyRunnerPlan(ExitPlan(slPct = slPct, tpPct = tpPct), cur.adx, cfg)
+                    val exitPlan = ProfitGuards.applyRunnerPlan(ExitPlan(slPct = slPct, tpPct = tpPct), cur.adx, cfg, owner.id)
                     val detail = "MicroGrid-BB ${bbSide.id} [${owner.id.shortCode}] bb=${"%.2f".format(bbLo)}..${"%.2f".format(bbHi)} span=${"%.2f".format(bbSpanPct * 100.0)}%"
                     return MicroGridSignal(side = bbSide, owner = owner, plan = exitPlan, detail = detail)
+                }
+            }
+        }
+
+        // Keltner Channel (EMA20 ± 1.5×ATR) rejection fallback for smooth calm ranges
+        val atrVal = cur.atr
+        val emaCloses = signalFrame.takeLast(20).map { it.candle.close }
+        if (atrVal != null && atrVal > 0.0 && emaCloses.size >= 20) {
+            val alpha = 2.0 / 21.0
+            var kcMid = emaCloses.first()
+            for (i in 1 until emaCloses.size) {
+                kcMid = alpha * emaCloses[i] + (1.0 - alpha) * kcMid
+            }
+            val kcHalf = atrVal * 1.5
+            val kcLo = kcMid - kcHalf
+            val kcHi = kcMid + kcHalf
+            val kcWidth = kcHi - kcLo
+            val kcSpanPct = if (kcMid > 0.0) kcWidth / kcMid else 0.0
+            if (kcWidth > 0.0 && kcSpanPct >= 4.0 * expectedMakerCost) {
+                val candleRange = cur.candle.high - cur.candle.low
+                val closeLocation = if (candleRange > 1e-12) ((close - cur.candle.low) / candleRange).coerceIn(0.0, 1.0) else 0.5
+                val kcSide = when {
+                    close <= kcLo + kcWidth * 0.20 && closeLocation >= 0.55 && rsi <= rsiLongMax -> PositionSide.LONG
+                    close >= kcHi - kcWidth * 0.20 && closeLocation <= 0.45 && rsi >= rsiShortMin -> PositionSide.SHORT
+                    else -> null
+                }
+                if (kcSide != null && allowsMacro(kcSide)) {
+                    val targetPx = if (kcSide == PositionSide.LONG) {
+                        maxOf(kcMid, kcLo + kcWidth * 0.75)
+                    } else {
+                        minOf(kcMid, kcHi - kcWidth * 0.75)
+                    }
+                    val slPct = max(atrPct * 1.6, cfg.minSlPct).coerceIn(cfg.minSlPct, SizingUtils.effectiveMaxSlPct(cfg))
+                    val rawTp = kotlin.math.abs(targetPx - close) / close
+                    val tpPct = maxOf(rawTp, atrPct * 1.5, slPct * 1.15)
+                    val exitPlan = ProfitGuards.applyRunnerPlan(ExitPlan(slPct = slPct, tpPct = tpPct), cur.adx, cfg, owner.id)
+                    val detail = "MicroGrid-KC ${kcSide.id} [${owner.id.shortCode}] kc=${"%.2f".format(kcLo)}..${"%.2f".format(kcHi)} span=${"%.2f".format(kcSpanPct * 100.0)}%"
+                    return MicroGridSignal(side = kcSide, owner = owner, plan = exitPlan, detail = detail)
                 }
             }
         }
@@ -118,15 +181,16 @@ internal object MicroGridRangeHelper {
 
         val step = (hi - lo) / gridPlan.gridCount.toDouble()
         val side = when {
-            close <= lo + step * 1.6 && rsi <= 46.0 -> PositionSide.LONG
-            close >= hi - step * 1.6 && rsi >= 54.0 -> PositionSide.SHORT
+            close <= lo + step * 1.6 && rsi <= minOf(46.0, rsiLongMax) -> PositionSide.LONG
+            close >= hi - step * 1.6 && rsi >= maxOf(54.0, rsiShortMin) -> PositionSide.SHORT
             else -> return null
         }
+        if (!allowsMacro(side)) return null
 
         val stepPct = (gridPlan.stepPct / 100.0).coerceAtLeast(atrPct)
         val slPct = max(stepPct * 1.25, cfg.minSlPct).coerceIn(cfg.minSlPct, SizingUtils.effectiveMaxSlPct(cfg))
         val tpPct = max(stepPct * 1.50, slPct * 1.15)
-        val exitPlan = ProfitGuards.applyRunnerPlan(ExitPlan(slPct = slPct, tpPct = tpPct), cur.adx, cfg)
+        val exitPlan = ProfitGuards.applyRunnerPlan(ExitPlan(slPct = slPct, tpPct = tpPct), cur.adx, cfg, owner.id)
 
         val detail = "MicroGrid ${side.id} [${owner.id.shortCode}] box=${"%.2f".format(lo)}..${"%.2f".format(hi)} step=${"%.2f".format(gridPlan.stepPct)}% net=${"%.2f".format(gridPlan.profitPerGridPct)}%"
         return MicroGridSignal(side = side, owner = owner, plan = exitPlan, detail = detail)

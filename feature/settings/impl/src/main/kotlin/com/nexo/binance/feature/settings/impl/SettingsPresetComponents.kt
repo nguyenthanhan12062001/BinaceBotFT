@@ -152,6 +152,21 @@ internal fun settingsPresetMetaList(s: BotStrings): List<SettingsPresetMeta> {
             riskScore = 3,
             sidewayFitScore = 5
         ),
+        SettingsPresetMeta(
+            preset = BotScenarioPreset.QUANT_ALPHA,
+            group = PresetGroup.CORE_PROFILE,
+            title = if (vi) "Alpha Thích Ứng" else "Quant Alpha",
+            description = if (vi) "3 tầng: Phiên UTC, Bẫy OI & Nhồi Free-Roll."
+            else "3-layer: Sessions, OI traps & Free-Roll.",
+            timeframeChip = "15m→1h",
+            icon = Icons.Filled.AutoAwesome,
+            accent = BotColors.Cyan,
+            badge = "ALPHA",
+            testTagSuffix = "quant_alpha",
+            frequencyScore = 4,
+            riskScore = 2,
+            sidewayFitScore = 4
+        ),
         // Legacy mappings retained for backward compatibility with saved prefs/banners
         SettingsPresetMeta(
             preset = BotScenarioPreset.SMALL_CAPITAL,
@@ -246,7 +261,8 @@ internal fun basicModePresetOrder(): Set<BotScenarioPreset> = setOf(
     BotScenarioPreset.CONSERVATIVE,
     BotScenarioPreset.ACTIVE_OVERNIGHT,
     BotScenarioPreset.GROWTH_RUNNER,
-    BotScenarioPreset.HYPER_SCALP
+    BotScenarioPreset.HYPER_SCALP,
+    BotScenarioPreset.QUANT_ALPHA
 )
 
 @Composable
@@ -392,7 +408,7 @@ internal fun SettingsPresetListCard(
             // 2. Clean 2x2 Core Profile Grid
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = if (vi) "HOẶC CHỌN 1 TRONG 4 HỒ SƠ" else "OR PICK A CORE PROFILE",
+                    text = if (vi) "HOẶC CHỌN 1 TRONG 5 HỒ SƠ" else "OR PICK A CORE PROFILE",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.9.sp,

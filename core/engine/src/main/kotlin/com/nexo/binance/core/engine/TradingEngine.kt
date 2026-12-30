@@ -43,7 +43,8 @@ class TradingEngine(
     private val nextFundingTimeProvider: (String) -> Long? = { null },
     private val betaMapProvider: () -> Map<String, Double> = { emptyMap() },
     private val regimeMemoryWeightProvider: ((String, StrategyId, String) -> Double)? = null,
-    private val onSlotOpened: (suspend (PositionSlot) -> Unit)? = null
+    private val onSlotOpened: (suspend (PositionSlot) -> Unit)? = null,
+    private val lastCandleProvider: (String) -> AnalyzedCandle? = { null }
 ) {
     private fun memoryWeightFor(symbol: String, strategy: StrategyId, regime: String): Double =
         regimeMemoryWeightProvider?.invoke(symbol, strategy, regime) ?: strategyWeightProvider(symbol, strategy)
@@ -308,13 +309,13 @@ class TradingEngine(
         if (cfg.breakevenEnabled && !slot.plan.breakevenMoved &&
             SizingUtils.reachedBreakeven(side, slot.entryPrice, currentMark, slot.plan, SizingUtils.effectiveBreakevenR(cfg, slot.strategy))
         ) {
-            slot = slot.copy(plan = slot.plan.copy(breakevenMoved = true))
+            slot = slot.copy(plan = slot.plan.copy(breakevenMoved = true, breakevenConfirmed = false))
             filtersProvider()[symbol]?.let { filter ->
-                val (newStop, newTarget) = SizingUtils.protectionLevels(side, slot.entryPrice, filter.tickSize, slot.plan, cfg)
+                val (newStop, newTarget) = SizingUtils.protectionLevels(side, slot.entryPrice, filter.tickSize, slot.plan, cfg, slot.strategy)
                 val safeStop = tightenStopPrice(side, slot.stopPrice, newStop)
                 slot = slot.copy(stopPrice = safeStop, targetPrice = newTarget)
             }
-            onLog(LogLevel.INFO, "ENGINE", "Breakeven activated for $key", false)
+            onLog(LogLevel.INFO, "ENGINE", "Breakeven activated for $key (awaiting exchange confirmation)", false)
             commit(state.copy(slots = state.slots + (key to slot)))
         }
 
@@ -339,6 +340,13 @@ class TradingEngine(
             }
         }
 
+        // Layer 3 Early Thesis Decay: cut stale breakout/sweep trades pinned near 0R after 4 bars.
+        if (QuantAlphaEngine.shouldDecayEarly(slot, currentMark, lastCandleProvider(symbol), cfg, nowMs())) {
+            onLog(LogLevel.INFO, "RISK", "Early thesis decay closing stale slot $key after >=4 bars", false)
+            closeSlot(key, "thesis_decay")
+            return
+        }
+
         // Time-Stop: close stale positions stuck below +0.5R after configured bars.
         if (shouldTimeStopSlot(slot, currentMark, cfg, nowMs())) {
             onLog(LogLevel.INFO, "RISK", "Time-stop closing stale slot $key after ${cfg.timeStopBars} bars", false)
@@ -347,7 +355,41 @@ class TradingEngine(
         }
 
         val filter = filtersProvider()[slot.symbol] ?: return
-        verifyAndProtectSlot(key, slot, exchange, cfg, filter, onLog, ::halt, ::closeSlot)
+        val verified = verifyAndProtectSlot(key, slot, exchange, cfg, filter, onLog, ::halt, ::closeSlot)
+        if (verified && slot.plan.breakevenMoved && !slot.plan.breakevenConfirmed) {
+            slot = slot.copy(plan = slot.plan.copy(breakevenConfirmed = true))
+            commit(state.copy(slots = state.slots + (key to slot)))
+            onLog(LogLevel.INFO, "RISK", "Breakeven confirmed on exchange for $key (free-roll active)", false)
+        }
+
+        // Layer 3 Free-Roll Pyramiding: add +0.5x once per slot only after exchange confirms BE & orderflow supports.
+        if (verified && QuantAlphaEngine.canPyramidAddOn(slot, currentMark, orderflowProvider(symbol), cfg)) {
+            val addQty = QuantAlphaEngine.computeAddOnQty(slot, currentMark, filter)
+            if (addQty != null) {
+                val addCid = newEngineOrderId("PY")
+                val added = runCatching {
+                    exchange.market(symbol, side, addQty, addCid, close = false)
+                    true
+                }.onFailure { err ->
+                    onLog(LogLevel.WARN, "RISK", "Pyramid add-on skipped for $key: ${err.message}", false)
+                }.getOrDefault(false)
+                if (added) {
+                    val refreshedPos = runCatching { exchange.positions()[symbol to side] }.getOrNull()
+                    val nextQty = refreshedPos?.first ?: (slot.qty + addQty)
+                    val nextEntry = refreshedPos?.second ?: slot.entryPrice
+                    slot = syncSlotPosition(
+                        slot.copy(plan = slot.plan.copy(pyramidCount = slot.plan.pyramidCount + 1)),
+                        nextQty to nextEntry,
+                        currentMark,
+                        cfg,
+                        filter
+                    )
+                    commit(state.copy(slots = state.slots + (key to slot)))
+                    onLog(LogLevel.INFO, "TRADE", "Pyramid +0.5x filled for $key (add=${DecimalMath.formatQty(addQty)}, total=${DecimalMath.formatQty(slot.qty)})", false)
+                    verifyAndProtectSlot(key, slot, exchange, cfg, filter, onLog, ::halt, ::closeSlot)
+                }
+            }
+        }
     }
 
     suspend fun applyAiWatchAdvice(advice: AiPositionWatchAdvice): Boolean {
@@ -504,6 +546,10 @@ class TradingEngine(
                 cfg = cfg,
                 onLog = onLog
             ).copy(closedTradeEquities = updatedEquities)
+            if (cfg.banditWeightingEnabled || cfg.activeScenarioPreset == BotScenarioPreset.QUANT_ALPHA) {
+                val rMult = if (slot.riskUsdt > BigDecimal.ZERO) net.toDouble() / slot.riskUsdt.toDouble() else 0.0
+                QuantAlphaEngine.globalBandit.recordOutcome(slot.regime, slot.strategy, rMult)
+            }
             onTradeClosed(buildClosedTradeRecord(slot, res, cfg, nowMs()))
             val netD = net.toDouble()
             val entryD = slot.entryPrice.toDouble()
@@ -546,8 +592,11 @@ class TradingEngine(
         val preAdaptive = if (signalFrame.size >= 30) {
             AdaptiveRegimeDetector.detect(signalFrame, trendFrame?.lastOrNull(), cfg).name
         } else currentRegimeLabel(symbol, signalFrame, trendFrame, cfg)
+        val (preFunding, _) = telemetryProvider(symbol)
+        val preFlow = orderflowProvider(symbol)
         val resolved = TradingEnginePipelineHelper.resolveVoteWithGrid(
-            symbol, strategies, found, signalFrame, trendFrame, cfg, preAdaptive
+            symbol, strategies, found, signalFrame, trendFrame, cfg, preAdaptive,
+            nowMs = nowMs(), flow = preFlow, fundingRate = preFunding
         ) { stratId -> memoryWeightFor(symbol, stratId, preAdaptive) }
         val detectedRegime = resolved.regime
         val detectedAdaptive = resolved.adaptiveRegime
@@ -585,9 +634,9 @@ class TradingEngine(
         if (key in state.slots) return
 
         val basePlan = (resolved.gridBasePlan ?: owner.exitPlan(signalFrame.last(), profile, cfg))?.let {
-            ProfitGuards.applyRunnerPlan(it, signalFrame.last().adx, cfg)
+            ProfitGuards.applyRunnerPlan(it, signalFrame.last().adx, cfg, owner.id)
         }?.let {
-            SizingUtils.applyAntiCrowdStopOffset(side, signalFrame.last().candle.close, it, signalFrame, cfg)
+            SizingUtils.applyAntiCrowdStopOffset(side, signalFrame.last().candle.close, it, signalFrame, cfg, owner.id)
         }
         if (basePlan == null || !SizingUtils.worthTrading(basePlan, cfg, owner.id, signalFrame)) {
             logWorthTradingSkip(symbol, side, owner.id, basePlan, cfg, signalFrame, trendFrame)
@@ -655,7 +704,7 @@ class TradingEngine(
         val currentRisk = ProfitGuards.computeEffectiveOpenRisk(state.slots.values, cfg)
         val currentMargin = state.slots.values.fold(BigDecimal.ZERO) { acc, s -> acc + s.marginUsdt }
         val price = exchange.price(symbol)
-        val baseQty = SizingUtils.calcBaseQty(price, filter, equity, plan.slPct, cfg, currentMargin).getOrElse {
+        val baseQty = SizingUtils.calcBaseQty(price, filter, equity, plan.slPct, cfg, currentMargin, owner.id).getOrElse {
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: ${it.message}", false)
             return
         }
@@ -676,17 +725,18 @@ class TradingEngine(
         val betaMult = InstitutionalRisk.betaSizeMultiplier(symBeta, cfg)
         val adaptiveSizeScale = detectedAdaptive?.let { AdaptiveRegimeDetector.sizeScaleFor(it, cfg) } ?: 1.0
         val lossStreakScale = if (state.lossStreakRiskHalf) 0.5 else 1.0
+        val probeScale = QuantAlphaEngine.probeEntryScale(cfg)
         var mult = ProfitGuards.applyEvBoost(
             riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
                 .multiply(liqMult)
                 .multiply(ddTierMult)
                 .multiply(betaMult)
-                .multiply(BigDecimal.valueOf(corrScale * eqCurveMult * conviction.riskScale * adaptiveSizeScale * lossStreakScale)),
+                .multiply(BigDecimal.valueOf(corrScale * eqCurveMult * conviction.riskScale * adaptiveSizeScale * lossStreakScale * probeScale)),
             memoryWeightFor(symbol, owner.id, regimeLabel), cfg
         )
         var qty = DecimalMath.roundStep(baseQty.multiply(mult), filter.stepSize, RoundingMode.DOWN)
         val floorQty = filter.minQty.max(DecimalMath.roundStep(filter.minNotional.divide(price, 10, RoundingMode.UP), filter.stepSize, RoundingMode.UP))
-        qty = SizingUtils.clampQtyToHeadroom(qty, floorQty, price, plan.slPct, equity, currentRisk, currentMargin, filter, cfg) ?: run {
+        qty = SizingUtils.clampQtyToHeadroom(qty, floorQty, price, plan.slPct, equity, currentRisk, currentMargin, filter, cfg, owner.id) ?: run {
             onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: qty sau kẹp trần/riskMult=${DecimalMath.formatPlain(mult)} < floorQty=${DecimalMath.formatQty(floorQty)}", false)
             return
         }
@@ -745,7 +795,7 @@ class TradingEngine(
         }
 
         val cid = newEngineOrderId("EN")
-        val levels = SizingUtils.protectionLevels(side, price, filter.tickSize, plan, cfg)
+        val levels = SizingUtils.protectionLevels(side, price, filter.tickSize, plan, cfg, owner.id)
         val openingSlot = PositionSlot(
             key = key, symbol = symbol, side = side, status = SlotStatus.OPENING,
             strategy = owner.id, consensusCount = consensus, totalStrategies = strategies.size,
@@ -795,8 +845,11 @@ class TradingEngine(
         val preAdaptive = if (signalFrame.size >= 30) {
             AdaptiveRegimeDetector.detect(signalFrame, trendFrame?.lastOrNull(), cfg).name
         } else currentRegimeLabel(symbol, signalFrame, trendFrame, cfg)
+        val (preFunding, _) = telemetryProvider(symbol)
+        val preFlow = orderflowProvider(symbol)
         val resolved = TradingEnginePipelineHelper.resolveVoteWithGrid(
-            symbol, strategies, found, signalFrame, trendFrame, cfg, preAdaptive
+            symbol, strategies, found, signalFrame, trendFrame, cfg, preAdaptive,
+            nowMs = nowMs(), flow = preFlow, fundingRate = preFunding
         ) { stratId -> memoryWeightFor(symbol, stratId, preAdaptive) }
         val detectedRegime = resolved.regime
         val detectedAdaptive = resolved.adaptiveRegime
@@ -832,9 +885,9 @@ class TradingEngine(
         }
 
         val basePlan = (resolved.gridBasePlan ?: owner.exitPlan(signalFrame.last(), profile, cfg))?.let {
-            ProfitGuards.applyRunnerPlan(it, signalFrame.last().adx, cfg)
+            ProfitGuards.applyRunnerPlan(it, signalFrame.last().adx, cfg, owner.id)
         }?.let {
-            SizingUtils.applyAntiCrowdStopOffset(side, signalFrame.last().candle.close, it, signalFrame, cfg)
+            SizingUtils.applyAntiCrowdStopOffset(side, signalFrame.last().candle.close, it, signalFrame, cfg, owner.id)
         }
         if (basePlan == null || !SizingUtils.worthTrading(basePlan, cfg, owner.id, signalFrame)) {
             logWorthTradingSkip(symbol, side, owner.id, basePlan, cfg, signalFrame, trendFrame)
@@ -919,7 +972,7 @@ class TradingEngine(
             val currentRisk = ProfitGuards.computeEffectiveOpenRisk(state.slots.values, cfg)
             val currentMargin = state.slots.values.fold(BigDecimal.ZERO) { acc, s -> acc + s.marginUsdt }
             val freshPrice = exchange.price(symbol)
-            val baseQtyRes = SizingUtils.calcBaseQty(freshPrice, filter, equity, plan.slPct, cfg, currentMargin)
+            val baseQtyRes = SizingUtils.calcBaseQty(freshPrice, filter, equity, plan.slPct, cfg, currentMargin, owner.id)
             val baseQty = baseQtyRes.getOrElse { err ->
                 onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, "qty_floor_or_margin"))
                 onLog(LogLevel.INFO, "RISK", "Bỏ qua $symbol ${side.id}: ${err.message ?: "không tính được qty"}", false)
@@ -940,17 +993,18 @@ class TradingEngine(
             val betaMult = InstitutionalRisk.betaSizeMultiplier(symBeta, cfg)
             val adaptiveSizeScale = detectedAdaptive?.let { AdaptiveRegimeDetector.sizeScaleFor(it, cfg) } ?: 1.0
             val lossStreakScale = if (state.lossStreakRiskHalf) 0.5 else 1.0
+            val probeScale = QuantAlphaEngine.probeEntryScale(cfg)
             val mult = ProfitGuards.applyEvBoost(
                 riskMgr.riskMultiplier(sameSideCount, signalFrame.last().adx)
                     .multiply(liqMult)
                     .multiply(ddTierMult)
                     .multiply(betaMult)
-                    .multiply(BigDecimal.valueOf(corrScale * eqCurveMult * conviction.riskScale * adaptiveSizeScale * lossStreakScale)),
+                    .multiply(BigDecimal.valueOf(corrScale * eqCurveMult * conviction.riskScale * adaptiveSizeScale * lossStreakScale * probeScale)),
                 memoryWeightFor(symbol, owner.id, regimeLabel), cfg
             )
             var qty = DecimalMath.roundStep(baseQty.multiply(mult), filter.stepSize, RoundingMode.DOWN)
             val floorQty = filter.minQty.max(DecimalMath.roundStep(filter.minNotional.divide(freshPrice, 10, RoundingMode.UP), filter.stepSize, RoundingMode.UP))
-            qty = SizingUtils.clampQtyToHeadroom(qty, floorQty, freshPrice, plan.slPct, equity, currentRisk, currentMargin, filter, cfg) ?: run {
+            qty = SizingUtils.clampQtyToHeadroom(qty, floorQty, freshPrice, plan.slPct, equity, currentRisk, currentMargin, filter, cfg, owner.id) ?: run {
                 onSignalAudit(SignalAuditRecord(now, symbol, side, owner.id, regimeLabel, false, "headroom_clamp"))
                 onLog(
                     LogLevel.INFO,
@@ -988,7 +1042,7 @@ class TradingEngine(
                 return@withLock null
             }
             val cid = newEngineOrderId("EN")
-            val levels = SizingUtils.protectionLevels(side, freshPrice, filter.tickSize, plan, cfg)
+            val levels = SizingUtils.protectionLevels(side, freshPrice, filter.tickSize, plan, cfg, owner.id)
             val openingSlot = PositionSlot(
                 key = key, symbol = symbol, side = side, status = SlotStatus.OPENING,
                 strategy = owner.id, consensusCount = consensus, totalStrategies = strategies.size,

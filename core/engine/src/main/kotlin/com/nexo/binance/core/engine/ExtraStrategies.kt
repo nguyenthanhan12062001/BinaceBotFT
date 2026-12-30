@@ -85,7 +85,8 @@ class SqueezeBreakoutStrategy : TradingStrategy {
         last.atrPct,
         config.slAtrOverride ?: 2.2,
         config.rrOverride ?: 2.2,
-        config
+        config,
+        strategy = id
     )
 }
 
@@ -185,7 +186,8 @@ class LiquiditySweepStrategy : TradingStrategy {
         last.atrPct,
         config.slAtrOverride ?: 1.8,
         config.rrOverride ?: 2.0,
-        config
+        config,
+        strategy = id
     )
 }
 
@@ -245,7 +247,8 @@ class VwapReversionStrategy : TradingStrategy {
         last.atrPct,
         config.slAtrOverride ?: 1.9,
         config.rrOverride ?: 1.6,
-        config
+        config,
+        strategy = id
     )
 }
 
@@ -322,7 +325,8 @@ class VolatilitySpikeStrategy : TradingStrategy {
         last.atrPct,
         config.slAtrOverride ?: 2.8,
         config.rrOverride ?: 1.6,
-        config
+        config,
+        strategy = id
     )
 }
 

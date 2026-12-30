@@ -78,7 +78,9 @@ data class DashboardUiState(
     val topConvictionScore: Int? = null,
     val topSkipSummary: String = "",
     val lossStreakRiskHalf: Boolean = false,
-    val diagnosticAlertVi: String? = null
+    val diagnosticAlertVi: String? = null,
+    val diagnosticFixLabelVi: String? = null,
+    val diagnosticFixToken: String? = null
 )
 
 sealed interface DashboardUiEvent {
@@ -95,6 +97,8 @@ sealed interface DashboardUiEvent {
     data object RequestClearHalt : DashboardUiEvent
     data object DismissClearHalt : DashboardUiEvent
     data object ConfirmClearHalt : DashboardUiEvent
+    data class ApplyDiagnosticFix(val token: String) : DashboardUiEvent
+    data object DismissDiagnosticAlert : DashboardUiEvent
 }
 
 sealed interface DashboardEffect {

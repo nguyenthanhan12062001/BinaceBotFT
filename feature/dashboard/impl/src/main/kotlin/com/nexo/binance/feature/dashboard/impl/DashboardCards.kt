@@ -349,6 +349,88 @@ internal fun DashboardRegimeMindStrip(
 }
 
 @Composable
+internal fun DashboardDiagnosticBannerCard(
+    st: DashboardUiState,
+    s: BotStrings,
+    onEvent: (DashboardUiEvent) -> Unit
+) {
+    val alert = st.diagnosticAlertVi?.takeIf { it.isNotBlank() } ?: return
+    val fixToken = st.diagnosticFixToken?.takeIf { it.isNotBlank() }
+    val fixLabel = st.diagnosticFixLabelVi?.takeIf { it.isNotBlank() }
+        ?: if (s.isVi) "Áp dụng đề xuất" else "Apply Fix"
+
+    ElevatedQuantCard(glowColor = BotColors.Warning, cornerRadius = 16.dp, contentPadding = 14.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Warning,
+                contentDescription = if (s.isVi) "Cảnh báo Bác sĩ Kèo" else "Trade Doctor alert",
+                tint = BotColors.Warning,
+                modifier = Modifier.padding(top = 2.dp).size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = if (s.isVi) "Bác sĩ Kèo (>4h chưa có lệnh)" else "Trade Doctor (>4h idle)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = BotColors.Warning,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = alert,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BotColors.TextPrimary,
+                    fontSize = 12.sp
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (fixToken != null) {
+                Button(
+                    onClick = { onEvent(DashboardUiEvent.ApplyDiagnosticFix(fixToken)) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("dashboard_diagnostic_fix_btn"),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = BotColors.Warning)
+                ) {
+                    Text(
+                        text = fixLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = BotColors.Background,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = { onEvent(DashboardUiEvent.DismissDiagnosticAlert) },
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("dashboard_diagnostic_dismiss_btn"),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, BotColors.BorderStrong)
+            ) {
+                Text(
+                    text = if (s.isVi) "Bỏ qua" else "Dismiss",
+                    fontSize = 12.sp,
+                    color = BotColors.TextSecondary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun DashboardRiskExposureCard(
     st: DashboardUiState,
     s: BotStrings,

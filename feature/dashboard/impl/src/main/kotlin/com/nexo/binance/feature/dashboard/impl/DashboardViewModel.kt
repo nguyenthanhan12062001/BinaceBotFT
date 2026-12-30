@@ -105,7 +105,9 @@ class DashboardViewModel(
                     topConvictionScore = snap.marketSnapshots.maxOfOrNull { it.convictionScore ?: 0 }?.takeIf { it > 0 },
                     topSkipSummary = snap.topSkipSummary,
                     lossStreakRiskHalf = snap.lossStreakRiskHalf,
-                    diagnosticAlertVi = snap.diagnosticAlertVi
+                    diagnosticAlertVi = snap.diagnosticAlertVi,
+                    diagnosticFixLabelVi = snap.diagnosticFixLabelVi,
+                    diagnosticFixToken = snap.diagnosticFixToken
                 )
             }.collect { _state.value = it }
         }
@@ -137,6 +139,12 @@ class DashboardViewModel(
             DashboardUiEvent.ConfirmClearHalt -> viewModelScope.launch {
                 _state.update { it.copy(showClearHaltDialog = false) }
                 runCatching { runtime.clearSafetyHalt() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            }
+            is DashboardUiEvent.ApplyDiagnosticFix -> viewModelScope.launch {
+                runCatching { runtime.applyDiagnosticFix(event.token) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            }
+            DashboardUiEvent.DismissDiagnosticAlert -> viewModelScope.launch {
+                runCatching { runtime.applyDiagnosticFix("df:ignore") }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             }
         }
     }

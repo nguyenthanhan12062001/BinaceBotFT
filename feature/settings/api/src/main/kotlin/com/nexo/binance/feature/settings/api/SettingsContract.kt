@@ -57,7 +57,12 @@ enum class BotToggle {
     SKIP_IF_SL_EXCEEDS_CAP,
     ANTI_CROWD_MODE,
     SMART_MONEY_MODE,
-    BTC_BETA_MODE
+    BTC_BETA_MODE,
+    SESSION_PLAYBOOK,
+    CROWD_PAIN_SIGNALS,
+    EARLY_THESIS_DECAY,
+    PYRAMIDING,
+    BANDIT_WEIGHTING
 }
 
 data class SettingsUiState(
@@ -84,6 +89,7 @@ data class SettingsUiState(
     val showResetBaselineDialog: Boolean = false,
     val showResetLossStreakDialog: Boolean = false,
     val showResetPaperDialog: Boolean = false,
+    val showClearAiMemoryDialog: Boolean = false,
     val pendingPresetPreview: BotScenarioPreset? = null,
     val hasPreviousPresetConfig: Boolean = false,
     val haltReason: String? = null,
@@ -149,6 +155,9 @@ sealed interface SettingsUiEvent {
     data object RequestResetPaper : SettingsUiEvent
     data object DismissResetPaper : SettingsUiEvent
     data object ConfirmResetPaper : SettingsUiEvent
+    data object RequestClearAiMemory : SettingsUiEvent
+    data object DismissClearAiMemory : SettingsUiEvent
+    data object ConfirmClearAiMemory : SettingsUiEvent
     data object ClearHalt : SettingsUiEvent
     data object DismissStatus : SettingsUiEvent
 }

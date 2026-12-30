@@ -39,8 +39,7 @@ class TelegramNotifier(
         val prev = lastSent[key] ?: 0L
         if (!isTradeEvent && now - prev < 300_000L) return
         lastSent[key] = now
-        val stamped = if ("🕒" in message) message else "$message\n🕒 ${formatLocalNow(now)}"
-        sendRaw(stamped)
+        sendHtml(TelegramCardFormatter.formatEventHtml(message, now))
     }
 
     suspend fun sendTestMessage(): Result<String> = withContext(Dispatchers.IO) {
@@ -49,12 +48,48 @@ class TelegramNotifier(
         if (token.isBlank() || chat.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Missing Telegram token or chat ID"))
         }
-        sendRaw("BotFT connection test OK ✅\n🕒 ${formatLocalNow(System.currentTimeMillis())}")
+        registerBotCommands()
+        val html = buildString {
+            appendLine("✅ <b>Kết nối Telegram BotFT thành công!</b>")
+            appendLine("━━━━━━━━━━━━━━━━━━")
+            appendLine("Gõ <code>/help</code> để xem danh sách lệnh điều khiển &amp; báo cáo.")
+            append("🕒 ${formatLocalNow(System.currentTimeMillis())}")
+        }
+        sendHtml(html)
     }
 
     suspend fun sendStatusReport(text: String) {
         if (!isConfigured()) return
-        sendRaw(text)
+        if ("<b>" in text || "<code>" in text) sendHtml(text)
+        else sendHtml(TelegramCardFormatter.formatEventHtml(text, System.currentTimeMillis()))
+    }
+
+    suspend fun registerBotCommands() = withContext(Dispatchers.IO) {
+        if (!isConfigured()) return@withContext
+        runCatching {
+            val token = tokenProvider().trim()
+            val url = "https://api.telegram.org/bot$token/setMyCommands"
+            val commands = org.json.JSONArray().apply {
+                listOf(
+                    "status" to "Trạng thái bot, Equity & vị thế",
+                    "positions" to "Vị thế đang mở (kèm nút BE/50%/Đóng)",
+                    "pnl" to "Thống kê PnL hôm nay & 7 ngày",
+                    "skip" to "Top lý do bỏ qua kèo gần đây",
+                    "preset" to "Đổi nhanh preset cấu hình",
+                    "pause" to "Tạm dừng mở lệnh mới",
+                    "resume" to "Mở lại tín hiệu vào lệnh",
+                    "closeall" to "Đóng khẩn cấp toàn bộ vị thế",
+                    "help" to "Hướng dẫn sử dụng các lệnh"
+                ).forEach { (cmd, desc) ->
+                    put(org.json.JSONObject().apply {
+                        put("command", cmd)
+                        put("description", desc)
+                    })
+                }
+            }.toString()
+            val form = FormBody.Builder().add("commands", commands).build()
+            client.newCall(Request.Builder().url(url).post(form).build()).execute().close()
+        }
     }
 
     suspend fun sendHtml(
@@ -162,14 +197,20 @@ class TelegramNotifier(
                     val cmdLower = rawText.lowercase()
                     if (cmdLower.startsWith("/")) {
                         val cleanHead = cmdLower.substringBefore(" ").substringBefore("@")
-                        val supported = setOf("/status", "/pause", "/resume", "/closeall", "/positions", "/pnl", "/skip", "/preset")
+                        val supported = setOf(
+                            "/status", "/pause", "/resume", "/closeall",
+                            "/positions", "/pnl", "/skip", "/preset", "/help", "/start"
+                        )
                         if (cleanHead in supported) {
                             val fullArgCmd = if (cleanHead == "/preset") {
                                 val arg = rawText.substringAfter(" ", "").trim()
                                 if (arg.isNotEmpty()) "/preset $arg" else "/preset"
                             } else cleanHead
                             val reply = onCommand(fullArgCmd)
-                            if ("<b>" in reply || "<code>" in reply) sendHtml(reply) else sendRaw(reply)
+                            if (reply.isNotBlank()) {
+                                if ("<b>" in reply || "<code>" in reply) sendHtml(reply)
+                                else sendHtml(TelegramCardFormatter.formatEventHtml(reply, System.currentTimeMillis()))
+                            }
                             handled++
                         }
                     }
@@ -179,22 +220,5 @@ class TelegramNotifier(
         handled
     }
 
-    private suspend fun sendRaw(text: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val token = tokenProvider().trim()
-            val chat = chatIdProvider().trim()
-            val url = "https://api.telegram.org/bot$token/sendMessage"
-            val body = FormBody.Builder()
-                .add("chat_id", chat)
-                .add("text", text.take(3500))
-                .build()
-            val req = Request.Builder().url(url).post(body).build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    error("Telegram HTTP ${resp.code}")
-                }
-                "Telegram sent OK"
-            }
-        }
-    }
+    private suspend fun sendRaw(text: String): Result<String> = sendHtml(TelegramCardFormatter.escapeHtml(text))
 }

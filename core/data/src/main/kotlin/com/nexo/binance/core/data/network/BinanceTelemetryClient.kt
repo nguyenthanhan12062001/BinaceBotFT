@@ -61,7 +61,16 @@ class BinanceTelemetryClient(
                 mapOf("symbol" to symbol, "period" to safePeriod, "limit" to "1")
             )
             val arr = JSONArray(raw)
-            if (arr.length() > 0) arr.getJSONObject(arr.length() - 1).optString("longShortRatio").toDoubleOrNull() else null
+            if (arr.length() > 0) {
+                val obj = arr.getJSONObject(arr.length() - 1)
+                val longAcc = obj.optString("longAccount").toDoubleOrNull()?.takeIf { it in 0.0..1.0 }
+                if (longAcc != null) {
+                    longAcc
+                } else {
+                    val lsr = obj.optString("longShortRatio").toDoubleOrNull()
+                    if (lsr != null && lsr > 0.0) lsr / (1.0 + lsr) else null
+                }
+            } else null
         }.onFailure { if (it is CancellationException) throw it }.getOrNull()
 
         val fundingAvg7d = runCatching {

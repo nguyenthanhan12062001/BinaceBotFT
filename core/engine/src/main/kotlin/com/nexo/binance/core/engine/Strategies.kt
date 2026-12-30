@@ -163,7 +163,8 @@ class TrendStrategy : TradingStrategy {
         last.atrPct,
         config.slAtrOverride ?: profile.slAtr,
         config.rrOverride ?: profile.rr,
-        config
+        config,
+        strategy = id
     )
 }
 
@@ -254,7 +255,8 @@ class MeanReversionStrategy : TradingStrategy {
         last.atrPct,
         config.slAtrOverride ?: maxOf(1.4, profile.slAtr * 0.78),
         config.rrOverride ?: maxOf(1.2, profile.rr * 0.85),
-        config
+        config,
+        strategy = id
     )
 }
 
@@ -324,7 +326,8 @@ class MomentumStrategy : TradingStrategy {
         last.atrPct,
         config.slAtrOverride ?: maxOf(1.5, profile.slAtr * 0.90),
         config.rrOverride ?: maxOf(1.2, profile.rr * 1.10),
-        config
+        config,
+        strategy = id
     )
 }
 

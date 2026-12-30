@@ -105,17 +105,57 @@ class AiContextBiasCache(private val ttlMs: Long = 30 * 60_000L) {
         val aligned = (side == PositionSide.LONG && entry.bias == AiMarketBias.BULLISH) ||
             (side == PositionSide.SHORT && entry.bias == AiMarketBias.BEARISH)
         val clampedBase = entry.riskScale.coerceIn(0.40, 1.35)
-        val rawScale = if (entry.bias == AiMarketBias.NEUTRAL) clampedBase
+        var rawScale = if (entry.bias == AiMarketBias.NEUTRAL) clampedBase
         else if (aligned) (clampedBase * briefMult)
         else (clampedBase * 0.75 * briefMult)
+        var conf = if (aligned) 76 else 58
+        val briefingNotes = mutableListOf<String>()
+
+        if (briefing != null) {
+            when (briefing.expectedVolatility.uppercase()) {
+                "HIGH" -> {
+                    rawScale *= 0.85
+                    conf -= 6
+                    briefingNotes += "Vol:HIGH"
+                }
+                "LOW" -> {
+                    if (entry.bias != AiMarketBias.NEUTRAL) rawScale *= 0.95
+                    briefingNotes += "Vol:LOW"
+                }
+            }
+            when (briefing.preferredRegime.uppercase()) {
+                "DEFENSIVE", "CHOPPY_WHIPSAW" -> {
+                    rawScale = minOf(rawScale, 0.70)
+                    conf -= 10
+                    briefingNotes += briefing.preferredRegime.uppercase()
+                }
+            }
+            val btcBias = briefing.btcBias
+            if (btcBias != AiMarketBias.NEUTRAL) {
+                val btcAligned = (side == PositionSide.LONG && btcBias == AiMarketBias.BULLISH) ||
+                    (side == PositionSide.SHORT && btcBias == AiMarketBias.BEARISH)
+                if (!btcAligned) {
+                    rawScale *= 0.85
+                    conf -= 8
+                    briefingNotes += "BTC:${btcBias.name}"
+                }
+            }
+        }
+
         val scale = rawScale.coerceIn(0.40, 1.35)
+        val noteSuffix = if (briefingNotes.isNotEmpty()) " [${briefingNotes.joinToString(",")}]" else ""
         return AiEntryDecision(
             allow = true,
             riskScale = scale,
-            confidence = if (aligned) 76 else 58,
-            reasonVi = "Bias Cache (${entry.bias.name}, ${"%.2f".format(scale)}x): ${entry.reasonVi}"
+            confidence = conf.coerceIn(20, 95),
+            reasonVi = "Bias Cache (${entry.bias.name}, ${"%.2f".format(scale)}x)$noteSuffix: ${entry.reasonVi}"
         )
     }
 
     fun snapshot(): Map<String, AiContextBias> = bySymbol.toMap()
+
+    fun clear() {
+        bySymbol.clear()
+        latestBriefing = null
+    }
 }

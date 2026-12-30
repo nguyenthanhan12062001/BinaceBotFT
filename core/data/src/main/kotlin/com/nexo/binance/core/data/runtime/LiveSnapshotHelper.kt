@@ -64,7 +64,9 @@ data class LiveRuntimeSnapshot(
     val missingSlSymbols: List<String> = emptyList(),
     val topSkipSummary: String = "",
     val lossStreakRiskHalf: Boolean = false,
-    val diagnosticAlertVi: String? = null
+    val diagnosticAlertVi: String? = null,
+    val diagnosticFixLabelVi: String? = null,
+    val diagnosticFixToken: String? = null
 )
 
 internal fun buildLiveLoopSnapshot(

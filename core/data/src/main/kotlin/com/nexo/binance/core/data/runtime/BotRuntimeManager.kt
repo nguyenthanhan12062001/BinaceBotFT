@@ -262,7 +262,7 @@ class BotRuntimeManager(
                     onStateChanged = { s -> stateStore.save(s) },
                     onTradeClosed = { rec ->
                         lastTradeActivityMs = System.currentTimeMillis()
-                        _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null)
+                        _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null, diagnosticFixLabelVi = null, diagnosticFixToken = null)
                         localStore.saveTrade(rec)
                         ai.onTradeClosed(rec)
                         control.recordClosedTradeForArena(rec)
@@ -315,14 +315,15 @@ class BotRuntimeManager(
                     regimeMemoryWeightProvider = { sym, strat, reg -> ai.strategyWeightFor(sym, strat, reg) },
                     onSlotOpened = { slot ->
                         lastTradeActivityMs = System.currentTimeMillis()
-                        _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null)
+                        _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null, diagnosticFixLabelVi = null, diagnosticFixToken = null)
                         if (telegram.isConfigured()) {
                             telegram.sendHtml(
                                 htmlText = TelegramCardFormatter.formatEntryCard(slot, _configState.value, System.currentTimeMillis()),
                                 inlineButtons = TelegramCardFormatter.positionActionButtons(slot.key)
                             )
                         }
-                    }
+                    },
+                    lastCandleProvider = { sym -> _snapshot.value.analyzedBySymbol[sym]?.lastOrNull() }
                 )
                 engine = eng
                 activeClient = restClient
@@ -375,6 +376,7 @@ class BotRuntimeManager(
     private fun startTelegramCommandLoop() {
         tgPollJob?.cancel()
         tgPollJob = scope.launch {
+            if (telegram.isConfigured()) telegram.registerBotCommands()
             while (isActive) {
                 if (telegram.isConfigured()) {
                     telegram.pollCommands(
@@ -444,10 +446,15 @@ class BotRuntimeManager(
             }
             cmd == "/positions" -> {
                 val open = snap.engineState.slots.values.toList()
-                if (open.size == 1 && telegram.isConfigured()) {
+                if (open.isNotEmpty() && telegram.isConfigured()) {
+                    val buttons = if (open.size == 1) {
+                        TelegramCardFormatter.positionActionButtons(open.first().key)
+                    } else {
+                        TelegramCardFormatter.multiPositionActionButtons(open)
+                    }
                     telegram.sendHtml(
                         TelegramCardFormatter.formatPositionsHtml(open),
-                        inlineButtons = TelegramCardFormatter.positionActionButtons(open.first().key)
+                        inlineButtons = buttons
                     )
                     ""
                 } else {
@@ -459,26 +466,27 @@ class BotRuntimeManager(
                 TelegramCardFormatter.formatPnlHtml(trades, cfg.paperBalance.toDouble())
             }
             cmd == "/skip" -> TelegramCardFormatter.formatSkipHtml(maintenance.currentSkipSummary())
+            cmd == "/help" || cmd == "/start" -> TelegramCardFormatter.formatHelpHtml()
             cmd.startsWith("/preset") -> {
                 val rawArg = cmd.removePrefix("/preset").trim().lowercase()
                 val preset = resolvePresetAlias(rawArg)
                 if (preset == null) {
-                    "⚙️ Preset hỗ trợ: <code>smart_scalp_5m</code>, <code>smart_overnight</code>, <code>growth_runner</code>, <code>conservative</code>, <code>small_capital</code>, <code>anti_crowd</code>"
+                    "⚙️ Preset hỗ trợ: <code>smart_scalp_5m</code>, <code>smart_overnight</code>, <code>growth_runner</code>, <code>conservative</code>, <code>small_capital</code>, <code>anti_crowd</code>, <code>smart_money</code>, <code>btc_beta</code>"
                 } else {
                     applyScenarioPreset(preset)
-                    "✅ Đã chuyển sang preset <code>${preset.name}</code> (${preset.name})"
+                    "✅ Đã chuyển sang preset <code>${preset.name}</code> (<code>${preset.id}</code>)"
                 }
             }
             cmd == "/pause" -> {
                 if (!snap.pauseNewEntries && snap.isServiceRunning) togglePauseNewEntries()
-                "Đã tạm dừng mở lệnh mới (vẫn giữ SL/TP)."
+                "⏸ Đã tạm dừng mở lệnh mới (vẫn giữ SL/TP)."
             }
             cmd == "/resume" -> {
                 if (snap.pauseNewEntries && snap.isServiceRunning) togglePauseNewEntries()
-                "Đã mở lại tín hiệu vào lệnh."
+                "▶️ Đã mở lại tín hiệu vào lệnh."
             }
             cmd == "/closeall" -> emergencyCloseAll()
-            else -> "Lệnh hỗ trợ: /status /positions /pnl /skip /preset /pause /resume /closeall"
+            else -> TelegramCardFormatter.formatHelpHtml()
         }
     }
 
@@ -491,6 +499,7 @@ class BotRuntimeManager(
         "anti_crowd" -> BotScenarioPreset.ANTI_CROWD
         "smart_money" -> BotScenarioPreset.SMART_MONEY
         "btc_beta" -> BotScenarioPreset.BTC_BETA
+        "quant_alpha", "alpha" -> BotScenarioPreset.QUANT_ALPHA
         else -> BotScenarioPreset.entries.firstOrNull {
             it.id.equals(rawArg, true) || it.name.equals(rawArg, true)
         }
@@ -506,22 +515,22 @@ class BotRuntimeManager(
                 StrategyId.SQUEEZE
             )
             prefs.saveConfig(cur.copy(activeStrategies = fullStrats, entryOrderType = EntryOrderType.LIMIT_MAKER, postOnlyMakerEnabled = true))
-            _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null)
+            _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null, diagnosticFixLabelVi = null, diagnosticFixToken = null)
             networkWakeChannel.trySend(Unit)
             "✅ Đã bật đầy đủ chiến lược Sideway + Maker Limit."
         }
         "df:overnight" -> {
             applyScenarioPreset(BotScenarioPreset.ACTIVE_OVERNIGHT)
-            _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null)
+            _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null, diagnosticFixLabelVi = null, diagnosticFixToken = null)
             "✅ Đã chuyển sang chế độ Đêm / Sideway (Maker)."
         }
         "df:scalp5m" -> {
             applyScenarioPreset(BotScenarioPreset.HYPER_SCALP)
-            _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null)
+            _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null, diagnosticFixLabelVi = null, diagnosticFixToken = null)
             "✅ Đã chuyển sang Smart Scalp 5m (Maker)."
         }
         "df:ignore" -> {
-            _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null)
+            _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = null, diagnosticFixLabelVi = null, diagnosticFixToken = null)
             "Đã bỏ qua gợi ý."
         }
         else -> "Thao tác không hợp lệ."
@@ -618,7 +627,11 @@ class BotRuntimeManager(
                     openSlotsCount = st.slots.size,
                     skipSummary = maintenance.currentSkipSummary()
                 )?.let { finding ->
-                    _snapshot.value = _snapshot.value.copy(diagnosticAlertVi = "${finding.diagnosisVi} (${finding.fixLabelVi})")
+                    _snapshot.value = _snapshot.value.copy(
+                        diagnosticAlertVi = finding.diagnosisVi,
+                        diagnosticFixLabelVi = finding.fixLabelVi,
+                        diagnosticFixToken = finding.fixToken
+                    )
                     if (telegram.isConfigured()) {
                         telegram.sendHtml(
                             TelegramCardFormatter.formatDiagnosticCard(finding.diagnosisVi, finding.skipBreakdown),
@@ -1038,7 +1051,13 @@ class BotRuntimeManager(
     }
     suspend fun pinAiMemory(id: Long, pinned: Boolean) = ai.pinMemory(id, pinned)
     suspend fun deleteAiMemory(id: Long) = ai.deleteMemory(id)
-    suspend fun clearAiMemories() = ai.clearMemories()
+    suspend fun clearAiMemories() {
+        ai.clearMemories()
+        control.biasCache.clear()
+        control.scorecard.reset()
+        prefs.saveScorecardJson("")
+        logEvent(LogLevel.INFO, "AI", "Đã xóa toàn bộ dữ liệu học của AI")
+    }
     suspend fun getCachedCandleSummary(symbols: List<String>): Int = symbols.sumOf { localStore.cachedCandleCount(it, "1m") }
     fun estimatedRoundTripCost(cfg: BotConfig, strategy: StrategyId): Double =
         SizingUtils.effectiveRoundTripCost(cfg, strategy).toDouble()

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -27,6 +28,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,6 +60,11 @@ internal fun SettingsApiSafetyTab(
     var tgTokenDraft by remember(st.telegramToken) { mutableStateOf(st.telegramToken) }
     var tgChatDraft by remember(st.telegramChatId) { mutableStateOf(st.telegramChatId) }
     var geminiKeyDraft by remember(st.geminiApiKey) { mutableStateOf(st.geminiApiKey) }
+    var showTelegramGuide by remember { mutableStateOf(false) }
+
+    if (showTelegramGuide) {
+        TelegramGuideDialog(s = s, onDismiss = { showTelegramGuide = false })
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         QuantCard {
@@ -88,8 +96,28 @@ internal fun SettingsApiSafetyTab(
 
             HorizontalDivider(color = BotColors.Border, modifier = Modifier.padding(vertical = 8.dp))
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Telegram", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BotColors.TextSecondary)
-                StatusPill(s.optionalLabel, BotColors.TextSecondary)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Telegram", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BotColors.TextSecondary)
+                    StatusPill(s.optionalLabel, BotColors.TextSecondary)
+                }
+                TextButton(
+                    onClick = { showTelegramGuide = true },
+                    modifier = Modifier.testTag("settings_telegram_guide_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                        contentDescription = if (s.isVi) "Hướng dẫn kết nối và lệnh Telegram" else "Telegram setup and command guide",
+                        tint = BotColors.Cyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (s.isVi) "Hướng dẫn & Lệnh" else "Guide & Commands",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = BotColors.Cyan
+                    )
+                }
             }
             Text(s.telegramOptionalHint, fontSize = 10.sp, color = BotColors.TextMuted)
             Spacer(Modifier.height(4.dp))

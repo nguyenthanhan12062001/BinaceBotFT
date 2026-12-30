@@ -69,7 +69,7 @@ internal object AiWatchActionExecutor {
                         }.getOrDefault(false)
                         if (!executed) null else {
                             val updatedPlan = slot.plan.copy(partialTpTaken = true, breakevenMoved = true)
-                            val (newStop, newTarget) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, updatedPlan, cfg)
+                            val (newStop, newTarget) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, updatedPlan, cfg, slot.strategy)
                             val safeStop = tightenStopPrice(slot.side, slot.stopPrice, newStop)
                             slot.copy(qty = remaining, plan = updatedPlan, stopPrice = safeStop, targetPrice = newTarget)
                         }
@@ -84,7 +84,7 @@ internal object AiWatchActionExecutor {
                     val targetTp = (slot.plan.tpPct * 1.35).coerceAtMost(hardCap)
                     if (targetTp <= slot.plan.tpPct * 1.05) null else {
                         val updatedPlan = slot.plan.copy(tpPct = targetTp)
-                        val (_, newTarget) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, updatedPlan, cfg)
+                        val (_, newTarget) = SizingUtils.protectionLevels(slot.side, slot.entryPrice, filter.tickSize, updatedPlan, cfg, slot.strategy)
                         slot.copy(plan = updatedPlan, targetPrice = newTarget)
                     }
                 }

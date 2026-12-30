@@ -261,6 +261,8 @@ private fun resetPresetBaseline(cur: BotConfig, preset: BotScenarioPreset): BotC
     maxPortfolioMarginPct = java.math.BigDecimal("0.25"),
     maxMarginFraction = java.math.BigDecimal("0.25"),
     maxDailyLossPct = java.math.BigDecimal("0.01"),
+    maxWeeklyLossPct = java.math.BigDecimal("0.03"),
+    maxPortfolioBetaRiskPct = java.math.BigDecimal("0.03"),
     maxDrawdownPct = java.math.BigDecimal("0.06"),
     maxDailyTradesOverride = null,
     cooldownMinutesOverride = null,
@@ -299,7 +301,12 @@ private fun resetPresetBaseline(cur: BotConfig, preset: BotScenarioPreset): BotC
     maxAtrPctBase = 0.007,
     maxSlPct = 0.018,
     maxSpreadPct = 0.0010,
-    maxFundingRateAbs = 0.0008
+    maxFundingRateAbs = 0.0008,
+    sessionPlaybookEnabled = false,
+    crowdPainSignalsEnabled = false,
+    earlyThesisDecayEnabled = false,
+    pyramidingEnabled = false,
+    banditWeightingEnabled = false
 )
 
 fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
@@ -615,6 +622,44 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             maxSpreadPct = 0.0009,
             maxFundingRateAbs = 0.0006,
             dangerMarketMode = false
+        )
+        BotScenarioPreset.QUANT_ALPHA -> base.copy(
+            signalInterval = "15m",
+            leverage = 3,
+            riskPerTrade = java.math.BigDecimal("0.0040"),
+            maxOpenRiskPct = java.math.BigDecimal("0.018"),
+            maxPortfolioMarginPct = java.math.BigDecimal("0.25"),
+            maxMarginFraction = java.math.BigDecimal("0.20"),
+            maxSameSidePositions = 2,
+            maxDailyLossPct = java.math.BigDecimal("0.015"),
+            maxWeeklyLossPct = java.math.BigDecimal("0.04"),
+            maxDrawdownPct = java.math.BigDecimal("0.08"),
+            activeStrategies = setOf(
+                StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.MEAN_REVERSION,
+                StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP, StrategyId.SQUEEZE
+            ),
+            entryOrderType = EntryOrderType.LIMIT_MAKER,
+            postOnlyMakerEnabled = true,
+            makerTpEnabled = true,
+            marketFallbackOnTimeoutEnabled = false,
+            orderflowFilterEnabled = true,
+            rsFundingGuardEnabled = true,
+            regimeRoutingEnabled = true,
+            strictEntryFiltersEnabled = true,
+            trendPullbackEnabled = true,
+            runnerModeEnabled = true,
+            freeRollRiskEnabled = true,
+            breakevenEnabled = true,
+            breakevenR = 1.0,
+            partialTpEnabled = true,
+            partialTpR = 1.25,
+            maxCostROverride = 0.20,
+            timeStopBars = 12,
+            sessionPlaybookEnabled = true,
+            crowdPainSignalsEnabled = true,
+            earlyThesisDecayEnabled = true,
+            pyramidingEnabled = true,
+            banditWeightingEnabled = true
         )
     }
 }

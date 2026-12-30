@@ -457,11 +457,16 @@ object ProfitGuards {
         } else plan
     }
 
-    fun applyRunnerPlan(plan: ExitPlan, adx: Double?, cfg: BotConfig): ExitPlan {
+    fun applyRunnerPlan(
+        plan: ExitPlan,
+        adx: Double?,
+        cfg: BotConfig,
+        strategy: StrategyId? = null
+    ): ExitPlan {
         if (!cfg.runnerModeEnabled || adx == null || adx.isNaN() || adx < RUNNER_ADX_THRESHOLD || plan.slPct <= 0.0) {
             return plan
         }
-        val rtCost = SizingUtils.effectiveRoundTripCost(cfg).toDouble()
+        val rtCost = SizingUtils.effectiveRoundTripCost(cfg, strategy).toDouble()
         val runnerTp = plan.slPct * RUNNER_MIN_RR + (RUNNER_MIN_RR + 1.0) * rtCost
         return if (runnerTp > plan.tpPct) plan.copy(tpPct = runnerTp) else plan
     }
@@ -473,9 +478,17 @@ object ProfitGuards {
 
     fun partialTpPctLabel(cfg: BotConfig): String = if (cfg.runnerModeEnabled) "35%" else "50%"
 
+    fun isStopProtectingEntry(slot: PositionSlot): Boolean {
+        val sp = slot.stopPrice ?: return false
+        if (sp <= BigDecimal.ZERO || slot.entryPrice <= BigDecimal.ZERO) return false
+        return if (slot.side == PositionSide.LONG) sp >= slot.entryPrice else sp <= slot.entryPrice
+    }
+
     fun computeEffectiveOpenRisk(slots: Collection<PositionSlot>, cfg: BotConfig): BigDecimal =
         slots.fold(BigDecimal.ZERO) { acc, slot ->
-            if (cfg.freeRollRiskEnabled && slot.plan.breakevenMoved) acc else acc + slot.riskUsdt
+            val confirmedFreeRoll = (slot.plan.breakevenConfirmed && isStopProtectingEntry(slot)) ||
+                (slot.stopPrice == null && slot.plan.breakevenMoved)
+            if (cfg.freeRollRiskEnabled && confirmedFreeRoll) acc else acc + slot.riskUsdt
         }
 
     fun applyEvBoost(mult: BigDecimal, stratWeight: Double, cfg: BotConfig): BigDecimal {

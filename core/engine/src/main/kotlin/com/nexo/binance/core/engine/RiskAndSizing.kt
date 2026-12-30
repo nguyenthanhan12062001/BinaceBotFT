@@ -156,7 +156,8 @@ object SizingUtils {
         slAtr: Double,
         rr: Double,
         config: BotConfig,
-        adx: Double? = null
+        adx: Double? = null,
+        strategy: com.nexo.binance.core.model.StrategyId? = null
     ): ExitPlan? {
         if (atrPct == null || atrPct.isNaN() || atrPct <= 0.0) return null
         val slCap = effectiveMaxSlPct(config)
@@ -166,7 +167,7 @@ object SizingUtils {
         val effectiveRr = if (config.runnerModeEnabled && adx != null && !adx.isNaN() && adx >= 28.0) {
             maxOf(rr, 3.2)
         } else rr
-        val roundTripCost = effectiveRoundTripCost(config).toDouble()
+        val roundTripCost = effectiveRoundTripCost(config, strategy).toDouble()
         val tp = sl * effectiveRr + (effectiveRr + 1.0) * roundTripCost
         return ExitPlan(slPct = sl, tpPct = tp, breakevenMoved = false)
     }
@@ -180,7 +181,8 @@ object SizingUtils {
         entryPrice: Double,
         plan: ExitPlan,
         recentCandles: List<com.nexo.binance.core.model.AnalyzedCandle>,
-        config: BotConfig
+        config: BotConfig,
+        strategy: com.nexo.binance.core.model.StrategyId? = null
     ): ExitPlan {
         if (!config.antiCrowdMode || entryPrice <= 0.0 || plan.slPct <= 0.0) return plan
         val maxSl = effectiveMaxSlPct(config)
@@ -208,8 +210,9 @@ object SizingUtils {
         }
         if (rawSlPct <= plan.slPct + 1e-9) return plan
         val rr = if (plan.slPct > 0.0) plan.tpPct / plan.slPct else config.effectiveRr
-        val rtCost = effectiveRoundTripCost(config).toDouble()
-        val nextTp = maxOf(plan.tpPct, rawSlPct * minOf(rr, 2.2) + rtCost)
+        val effRr = minOf(rr, 2.2)
+        val rtCost = effectiveRoundTripCost(config, strategy).toDouble()
+        val nextTp = maxOf(plan.tpPct, rawSlPct * effRr + (effRr + 1.0) * rtCost)
         return plan.copy(slPct = rawSlPct, tpPct = nextTp)
     }
 
@@ -365,10 +368,11 @@ object SizingUtils {
         entry: BigDecimal,
         tickSize: BigDecimal,
         plan: ExitPlan,
-        config: BotConfig
+        config: BotConfig,
+        strategy: com.nexo.binance.core.model.StrategyId? = null
     ): Pair<BigDecimal, BigDecimal> {
         val sl = if (plan.breakevenMoved) {
-            lossRoundTripCost(config).negate()
+            lossRoundTripCost(config, strategy).negate()
         } else {
             BigDecimal.valueOf(plan.slPct)
         }
@@ -395,7 +399,8 @@ object SizingUtils {
         equity: BigDecimal,
         slPct: Double,
         config: BotConfig,
-        currentMargin: BigDecimal = BigDecimal.ZERO
+        currentMargin: BigDecimal = BigDecimal.ZERO,
+        strategy: com.nexo.binance.core.model.StrategyId? = null
     ): Result<BigDecimal> {
         val portfolioLimit = config.maxPortfolioMarginPct?.let { equity.multiply(it) }
             ?: return Result.failure(IllegalArgumentException("MAX_PORTFOLIO_MARGIN_PCT chưa cấu hình"))
@@ -414,7 +419,7 @@ object SizingUtils {
         }
         var notional = marginCap.multiply(BigDecimal.valueOf(config.leverage.toLong()))
         if (slPct > 0.0) {
-            val cost = effectiveRoundTripCost(config)
+            val cost = effectiveRoundTripCost(config, strategy)
             val riskBudget = equity.multiply(config.riskPerTrade)
             val riskNotional = riskBudget.divide(BigDecimal.valueOf(slPct) + cost, 10, RoundingMode.DOWN)
             notional = notional.min(riskNotional)
@@ -449,12 +454,13 @@ object SizingUtils {
         currentRisk: BigDecimal,
         currentMargin: BigDecimal,
         filter: ExchangeFilter,
-        config: BotConfig
+        config: BotConfig,
+        strategy: com.nexo.binance.core.model.StrategyId? = null
     ): BigDecimal? {
         if (price <= BigDecimal.ZERO) return null
         val maxMarginPct = config.maxPortfolioMarginPct ?: return null
         val maxOpenRiskPct = config.maxOpenRiskPct ?: return null
-        val cost = effectiveRoundTripCost(config)
+        val cost = effectiveRoundTripCost(config, strategy)
         val unitRisk = BigDecimal.valueOf(slPct) + cost
 
         val availMargin = (equity * maxMarginPct - currentMargin).max(BigDecimal.ZERO)

@@ -331,6 +331,11 @@ fun DashboardScreen(
         item {
             DashboardRegimeMindStrip(st, s)
         }
+        if (!st.diagnosticAlertVi.isNullOrBlank()) {
+            item {
+                DashboardDiagnosticBannerCard(st, s, viewModel::onEvent)
+            }
+        }
 
         item { DashboardPositionsPeekCard(st, s, onOpenPositions) }
 

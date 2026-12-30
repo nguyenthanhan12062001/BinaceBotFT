@@ -44,12 +44,12 @@ object BacktestEngine {
     private data class SimTrade(
         val side: PositionSide,
         val strategyId: StrategyId,
-        val entry: Double,
+        var entry: Double,
         var stop: Double,
         val target: Double,
         val slPct: Double,
         val riskFraction: Double,
-        val notionalUsdt: Double,
+        var notionalUsdt: Double,
         var breakevenMoved: Boolean,
         var partialTaken: Boolean,
         var sizeFraction: Double,
@@ -57,7 +57,9 @@ object BacktestEngine {
         val openTimeMs: Long,
         val openBarMs: Long,
         var barsHeld: Int = 0,
-        var partialRealizedPnl: Double = 0.0
+        var partialRealizedPnl: Double = 0.0,
+        val regime: String = "",
+        var pyramidCount: Int = 0
     )
 
     private data class PendingLimitOrder(
@@ -69,7 +71,8 @@ object BacktestEngine {
         val riskFraction: Double,
         val notionalUsdt: Double,
         val placedAtIdx: Int,
-        val expiresAtIdx: Int
+        val expiresAtIdx: Int,
+        val regime: String = ""
     )
 
     suspend fun run(
@@ -249,7 +252,8 @@ object BacktestEngine {
             BotScenarioPreset.HYPER_SCALP to "Siêu lướt 5m",
             BotScenarioPreset.DANGER_HUNTER to "Săn biến động",
             BotScenarioPreset.ANTI_CROWD to "Anti-Crowd",
-            BotScenarioPreset.SMART_MONEY to "Smart Money"
+            BotScenarioPreset.SMART_MONEY to "Smart Money",
+            BotScenarioPreset.QUANT_ALPHA to "Alpha Thích Ứng"
         ).map { (preset, label) ->
             val merged = presetMerger(base.botConfig, preset)
             val isMaker = merged.entryOrderType == EntryOrderType.LIMIT_MAKER
@@ -423,6 +427,7 @@ object BacktestEngine {
         var peak = equity
         var dayStartEquity = equity
         val regimeState = RegimeRouter.State()
+        val banditTracker = BanditStrategyTracker()
         val openPositions = mutableMapOf<String, SimTrade>()
         val pendingLimits = mutableMapOf<String, PendingLimitOrder>()
         val allPnls = mutableListOf<Pair<Int, Double>>()
@@ -483,7 +488,8 @@ object BacktestEngine {
                         side = pending.side, strategyId = pending.strategyId, entry = pending.limitPrice, stop = stop, target = target,
                         slPct = pending.slPct, riskFraction = pending.riskFraction, notionalUsdt = pending.notionalUsdt,
                         breakevenMoved = false, partialTaken = false, sizeFraction = 1.0,
-                        anchorPrice = pending.limitPrice, openTimeMs = fillSub?.closeTimeMs ?: bar.closeTimeMs, openBarMs = barTime
+                        anchorPrice = pending.limitPrice, openTimeMs = fillSub?.closeTimeMs ?: bar.closeTimeMs, openBarMs = barTime,
+                        regime = pending.regime
                     )
                     justFilledCutoffs[sym] = fillSub?.openTimeMs
                     tradesToday++
@@ -524,16 +530,26 @@ object BacktestEngine {
                 }
 
                 val favPct = ((bar.close / t.entry) - 1.0) * dir
-                val isMeanRevOrSideways = t.strategyId.exitGroup == com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION ||
-                    favPct >= -0.05 * t.slPct
-                val effTimeStopBars = if (isMeanRevOrSideways) {
+                val curRForDecay = if (t.slPct > 0.0) favPct / t.slPct else 0.0
+                val isDecayEligible = t.strategyId.exitGroup == com.nexo.binance.core.model.StrategyExitGroup.TREND_FOLLOWING ||
+                    t.strategyId == StrategyId.LIQUIDITY_SWEEP
+                val weakVol = ac.volumeAvg?.let { it > 0.0 && bar.volume < it * 0.85 } ?: false
+                val weakAdx = ac.adx?.let { it < 18.0 } ?: true
+                val earlyDecayHit = !justFilled && barHit == null && config.botConfig.earlyThesisDecayEnabled &&
+                    isDecayEligible && t.barsHeld >= 4 && abs(curRForDecay) < 0.20 && (weakVol || weakAdx)
+                val isMeanRev = t.strategyId.exitGroup == com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION
+                val effTimeStopBars = if (isMeanRev) {
                     kotlin.math.ceil(config.botConfig.timeStopBars * 1.5).toInt()
                 } else {
                     config.botConfig.timeStopBars
                 }
-                val timeStopHit = !justFilled && barHit == null && config.botConfig.timeStopBars > 0 &&
+                val timeStopHit = !justFilled && barHit == null && !earlyDecayHit && config.botConfig.timeStopBars > 0 &&
                     t.barsHeld >= effTimeStopBars && favPct < t.slPct * 0.5
-                val hit = barHit ?: if (timeStopHit) "time_stop" to bar.close else null
+                val hit = barHit ?: when {
+                    earlyDecayHit -> "thesis_decay" to bar.close
+                    timeStopHit -> "time_stop" to bar.close
+                    else -> null
+                }
 
                 if (hit != null) {
                     val exitReason = hit.first
@@ -552,6 +568,10 @@ object BacktestEngine {
                     peak = max(peak, equity)
                     val combinedPnl = t.partialRealizedPnl + pnl
                     allPnls += i to combinedPnl
+                    if (config.botConfig.banditWeightingEnabled && t.slPct > 0.0 && t.notionalUsdt > 0.0) {
+                        val rMult = combinedPnl / (t.notionalUsdt * t.slPct)
+                        banditTracker.recordOutcome(t.regime, t.strategyId, rMult)
+                    }
                     openPositions.remove(sym)
                     val scopedKey = "$sym:${t.strategyId.id}"
                     if (combinedPnl < 0.0) {
@@ -599,6 +619,21 @@ object BacktestEngine {
                     val beStop = t.entry * (1.0 + lossCost * dir)
                     t.stop = if (t.side == PositionSide.LONG) max(t.stop, beStop) else min(t.stop, beStop)
                 }
+                if (config.botConfig.pyramidingEnabled && t.breakevenMoved && t.pyramidCount == 0 &&
+                    t.sizeFraction > 0.0 && favPct + 1e-12 >= t.slPct * 0.80
+                ) {
+                    val prevNotional = t.notionalUsdt * t.sizeFraction
+                    val addNotional = prevNotional * 0.50
+                    val totalNotional = prevNotional + addNotional
+                    if (totalNotional > 0.0) {
+                        val feeDrag = addNotional * lossCost * 0.5
+                        t.entry = (t.entry * prevNotional + bar.close * addNotional) / totalNotional
+                        t.notionalUsdt = totalNotional / t.sizeFraction
+                        t.partialRealizedPnl -= feeDrag
+                        equity = max(1.0, equity - feeDrag)
+                        t.pyramidCount = 1
+                    }
+                }
                 if (allowTrailing && (t.breakevenMoved || t.partialTaken || config.exitMode == BacktestExitMode.TRAILING_ONLY)) {
                     t.anchorPrice = if (t.side == PositionSide.LONG) max(t.anchorPrice, bar.high) else min(t.anchorPrice, bar.low)
                     val atr = ac.atrPct
@@ -622,7 +657,7 @@ object BacktestEngine {
                     val sigList = signalSeriesBySym[sym] ?: continue
                     val symIdx = signalIndexBySymTime[sym]?.get(barTime) ?: continue
                     if (symIdx < 30) continue
-                    val slice = sigList.subList(max(0, symIdx - 35), symIdx + 1)
+                    val slice = sigList.subList(max(0, symIdx - 119), symIdx + 1)
                     val trList = trendSeriesBySym[sym]
                     val trendSlice = trList?.filter { it.candle.closeTimeMs <= sigList[symIdx].candle.closeTimeMs }?.takeLast(60)
 
@@ -632,12 +667,13 @@ object BacktestEngine {
                     val weighted = if (useRegime) {
                         RegimeRouter.resolveWeightedVote(
                             found, slice.last(), trendSlice?.lastOrNull(), config.botConfig,
-                            symbol = sym, state = regimeState, signalFrame = slice
+                            symbol = sym, state = regimeState, signalFrame = slice,
+                            nowMs = barTime, banditTracker = banditTracker
                         )
                     } else null
                     val rawVote = if (useRegime) weighted?.vote else resolveStrategyVote(found, config.botConfig.requireConsensus, activeStrats.size).first
                     val gridSig = if (rawVote == null && useRegime && config.mode == BacktestMode.PORTFOLIO) {
-                        MicroGridRangeHelper.trySignal(sym, slice, weighted?.adaptiveRegime, activeStrats, config.botConfig)
+                        MicroGridRangeHelper.trySignal(sym, slice, weighted?.adaptiveRegime, activeStrats, config.botConfig, trend = trendSlice)
                     } else null
                     val vote = rawVote ?: gridSig?.let {
                         StrategyVoteResult(it.side, listOf(it.owner), 1, false)
@@ -692,12 +728,12 @@ object BacktestEngine {
                     }
 
                     val basePlan = if (slAtrOverride != null && rrOverride != null) {
-                        SizingUtils.buildExitPlan(slice.last().atrPct, slAtrOverride, rrOverride, config.botConfig, slice.last().adx)
+                        SizingUtils.buildExitPlan(slice.last().atrPct, slAtrOverride, rrOverride, config.botConfig, slice.last().adx, strategy = owner.id)
                     } else {
                         gridSig?.plan ?: owner.exitPlan(slice.last(), profile, config.botConfig)
                     } ?: continue
-                    val prePlan = ProfitGuards.applyRunnerPlan(basePlan, slice.last().adx, config.botConfig).let {
-                        SizingUtils.applyAntiCrowdStopOffset(side, slice.last().candle.close, it, slice, config.botConfig)
+                    val prePlan = ProfitGuards.applyRunnerPlan(basePlan, slice.last().adx, config.botConfig, strategy = owner.id).let {
+                        SizingUtils.applyAntiCrowdStopOffset(side, slice.last().candle.close, it, slice, config.botConfig, strategy = owner.id)
                     }
                     if (useCostR && !SizingUtils.worthTrading(prePlan, config.botConfig, owner.id, slice)) {
                         skippedCount++
@@ -762,7 +798,8 @@ object BacktestEngine {
                     val unitRisk = plan.slPct + lossCost
                     val betaMult = InstitutionalRisk.betaSizeMultiplier(symBeta, config.botConfig).toDouble()
                     val adaptiveSizeScale = detectedAdaptive?.let { AdaptiveRegimeDetector.sizeScaleFor(it, config.botConfig) } ?: 1.0
-                    val riskNotional = ((equity * config.botConfig.riskPerTrade.toDouble()) / max(0.0005, unitRisk)) * betaMult * conviction.riskScale * adaptiveSizeScale
+                    val probeScale = QuantAlphaEngine.probeEntryScale(config.botConfig)
+                    val riskNotional = ((equity * config.botConfig.riskPerTrade.toDouble()) / max(0.0005, unitRisk)) * betaMult * conviction.riskScale * adaptiveSizeScale * probeScale
                     val notional = min(maxNotionalByMargin, riskNotional)
                     val currentOpenRisk = openPositions.values.sumOf { it.notionalUsdt * it.riskFraction * it.sizeFraction }
                     if (currentOpenRisk + notional * unitRisk > equity * maxOpenRiskPct) {
@@ -770,6 +807,7 @@ object BacktestEngine {
                         continue
                     }
 
+                    val tradeRegime = detectedAdaptive?.name ?: btRegime.name
                     val entryPx = slice.last().candle.close
                     val useMakerPending = config.useMakerFee && config.botConfig.entryOrderType == EntryOrderType.LIMIT_MAKER
                     if (useMakerPending) {
@@ -792,7 +830,8 @@ object BacktestEngine {
                             riskFraction = unitRisk,
                             notionalUsdt = notional,
                             placedAtIdx = i,
-                            expiresAtIdx = i + 2
+                            expiresAtIdx = i + 2,
+                            regime = tradeRegime
                         )
                     } else {
                         val dir = if (side == PositionSide.LONG) 1.0 else -1.0
@@ -807,7 +846,7 @@ object BacktestEngine {
                             side = side, strategyId = owner.id, entry = slipPx, stop = stop, target = target, slPct = plan.slPct,
                             riskFraction = unitRisk, notionalUsdt = notional, breakevenMoved = false, partialTaken = false,
                             sizeFraction = 1.0, anchorPrice = slipPx, openTimeMs = slice.last().candle.closeTimeMs,
-                            openBarMs = barTime
+                            openBarMs = barTime, regime = tradeRegime
                         )
                         tradesToday++
                     }

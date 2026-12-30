@@ -151,6 +151,13 @@ class AiScorecardTracker {
         }
     }
 
+    fun reset() {
+        outcomes.clear()
+        totalEvaluated = 0
+        publish()
+        persist()
+    }
+
     private fun persist() {
         onPersist?.let { cb -> runCatching { cb(exportJson()) } }
     }

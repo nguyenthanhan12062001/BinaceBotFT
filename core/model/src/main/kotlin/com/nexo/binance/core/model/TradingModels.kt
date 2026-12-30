@@ -75,7 +75,8 @@ enum class BotScenarioPreset(val id: String) {
     SMALL_CAPITAL("small_capital"),
     ANTI_CROWD("anti_crowd"),
     SMART_MONEY("smart_money"),
-    BTC_BETA("btc_beta")
+    BTC_BETA("btc_beta"),
+    QUANT_ALPHA("quant_alpha")
 }
 
 enum class AppLanguage(val code: String) {
@@ -314,6 +315,11 @@ data class BotConfig(
     val maxPortfolioBetaRiskPct: BigDecimal = BigDecimal("0.03"),
     val minLiquidationBufferRatio: Double = 2.0,
     val basicSettingsMode: Boolean = false,
+    val sessionPlaybookEnabled: Boolean = false,
+    val crowdPainSignalsEnabled: Boolean = false,
+    val earlyThesisDecayEnabled: Boolean = false,
+    val pyramidingEnabled: Boolean = false,
+    val banditWeightingEnabled: Boolean = false,
     val activeScenarioPreset: BotScenarioPreset? = null,
     val version: String = "7.7.0"
 ) {
@@ -384,8 +390,10 @@ data class ExitPlan(
     val slPct: Double,
     val tpPct: Double,
     val breakevenMoved: Boolean = false,
+    val breakevenConfirmed: Boolean = false,
     val partialTpTaken: Boolean = false,
     val scaledStep: Int = 0,
+    val pyramidCount: Int = 0,
     val trailingAnchorPrice: Double = 0.0,
     val mfePct: Double = 0.0,
     val maePct: Double = 0.0
@@ -608,7 +616,14 @@ data class BacktestConfig(
     val days: Int = 30,
     val symbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
     val signalInterval: String = "15m",
-    val strategies: Set<StrategyId> = setOf(StrategyId.TREND, StrategyId.MOMENTUM),
+    val strategies: Set<StrategyId> = setOf(
+        StrategyId.TREND,
+        StrategyId.MOMENTUM,
+        StrategyId.MEAN_REVERSION,
+        StrategyId.VWAP_REVERSION,
+        StrategyId.LIQUIDITY_SWEEP,
+        StrategyId.SQUEEZE
+    ),
     val startBalance: Double = 2000.0,
     val useMakerFee: Boolean = false,
     val exitMode: BacktestExitMode = BacktestExitMode.DEFAULT,

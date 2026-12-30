@@ -100,6 +100,17 @@ fun SettingsScreen(
             onConfirm = { viewModel.onEvent(SettingsUiEvent.ConfirmResetPaper) }
         )
     }
+    if (st.showClearAiMemoryDialog) {
+        ConfirmActionDialog(
+            title = if (s.isVi) "Xóa toàn bộ dữ liệu học của AI?" else "Clear all AI learned data?",
+            body = if (s.isVi) "Thao tác này sẽ xóa vĩnh viễn bài học AI (Room), trọng số 2D/3D, bias cache, scorecard ảo và dữ liệu Bandit. Lịch sử lệnh đóng vẫn được giữ nguyên."
+            else "This permanently clears AI memory lessons, 2D/3D weight caches, bias cache, virtual scorecard, and Bandit weights. Closed trade history is kept.",
+            confirmText = if (s.isVi) "Xóa ngay" else "Clear All",
+            confirmColor = BotColors.Loss,
+            onDismiss = { viewModel.onEvent(SettingsUiEvent.DismissClearAiMemory) },
+            onConfirm = { viewModel.onEvent(SettingsUiEvent.ConfirmClearAiMemory) }
+        )
+    }
     st.pendingPresetPreview?.let { preset ->
         val next = com.nexo.binance.core.data.runtime.mergeScenarioPreset(st.config, preset)
         val cur = st.config
@@ -388,6 +399,12 @@ private fun buildPresetDiffSummary(
     addIfDiff("BTC Beta mode", cur.btcBetaMode.toString(), next.btcBetaMode.toString())
     addIfDiff(if (isVi) "Trần rủi ro Beta" else "Beta risk cap", pct(cur.maxPortfolioBetaRiskPct), pct(next.maxPortfolioBetaRiskPct))
     addIfDiff(if (isVi) "Runner Mode" else "Runner Mode", cur.runnerModeEnabled.toString(), next.runnerModeEnabled.toString())
+    addIfDiff(if (isVi) "Free-Roll Risk" else "Free-Roll Risk", cur.freeRollRiskEnabled.toString(), next.freeRollRiskEnabled.toString())
+    addIfDiff(if (isVi) "Playbook phiên UTC" else "Session Playbook", cur.sessionPlaybookEnabled.toString(), next.sessionPlaybookEnabled.toString())
+    addIfDiff(if (isVi) "Tín hiệu Squeeze/Flush" else "Crowd-Pain Signals", cur.crowdPainSignalsEnabled.toString(), next.crowdPainSignalsEnabled.toString())
+    addIfDiff(if (isVi) "Early Thesis Decay" else "Early Thesis Decay", cur.earlyThesisDecayEnabled.toString(), next.earlyThesisDecayEnabled.toString())
+    addIfDiff(if (isVi) "Free-Roll Pyramiding" else "Free-Roll Pyramiding", cur.pyramidingEnabled.toString(), next.pyramidingEnabled.toString())
+    addIfDiff(if (isVi) "Bandit Weighting" else "Bandit Weighting", cur.banditWeightingEnabled.toString(), next.banditWeightingEnabled.toString())
     addIfDiff(if (isVi) "Trần SL" else "Max SL", optPct(cur.maxSlPct), optPct(next.maxSlPct))
     addIfDiff(if (isVi) "Chiến lược" else "Strategies", cur.activeStrategies.joinToString(",") { it.shortCode }, next.activeStrategies.joinToString(",") { it.shortCode })
     return if (lines.isEmpty()) {

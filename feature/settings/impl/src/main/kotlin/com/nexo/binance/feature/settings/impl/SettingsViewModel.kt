@@ -175,6 +175,13 @@ class SettingsViewModel(
                 val res = runtime.resetPaperAccount()
                 setStatus(res.fold({ "Paper account reset" }, { e -> e.message ?: "Reset failed" }), isError = res.isFailure)
             }
+            SettingsUiEvent.RequestClearAiMemory -> _state.update { it.copy(showClearAiMemoryDialog = true) }
+            SettingsUiEvent.DismissClearAiMemory -> _state.update { it.copy(showClearAiMemoryDialog = false) }
+            SettingsUiEvent.ConfirmClearAiMemory -> viewModelScope.launch {
+                _state.update { it.copy(showClearAiMemoryDialog = false) }
+                runtime.clearAiMemories()
+                setStatus("Đã xóa toàn bộ dữ liệu đã học của AI")
+            }
             SettingsUiEvent.ClearHalt -> viewModelScope.launch {
                 runtime.clearSafetyHalt()
                 setStatus("Safety Halt cleared")
@@ -209,6 +216,7 @@ class SettingsViewModel(
                 BotScenarioPreset.ANTI_CROWD -> "Chống bắt bài (Anti-Crowd)"
                 BotScenarioPreset.SMART_MONEY -> "Theo dòng tiền lớn (Smart Money)"
                 BotScenarioPreset.BTC_BETA -> "BTC Beta"
+                BotScenarioPreset.QUANT_ALPHA -> "Alpha Thích Ứng"
             }
             setStatus("Đã áp dụng: $label")
         }
@@ -275,6 +283,11 @@ class SettingsViewModel(
         BotToggle.RS_FUNDING_GUARD -> cur.copy(rsFundingGuardEnabled = on, activeScenarioPreset = null)
         BotToggle.RUNNER_MODE -> cur.copy(runnerModeEnabled = on, activeScenarioPreset = null)
         BotToggle.FREE_ROLL_RISK -> cur.copy(freeRollRiskEnabled = on, activeScenarioPreset = null)
+        BotToggle.SESSION_PLAYBOOK -> cur.copy(sessionPlaybookEnabled = on, activeScenarioPreset = null)
+        BotToggle.CROWD_PAIN_SIGNALS -> cur.copy(crowdPainSignalsEnabled = on, activeScenarioPreset = null)
+        BotToggle.EARLY_THESIS_DECAY -> cur.copy(earlyThesisDecayEnabled = on, activeScenarioPreset = null)
+        BotToggle.PYRAMIDING -> cur.copy(pyramidingEnabled = on, activeScenarioPreset = null)
+        BotToggle.BANDIT_WEIGHTING -> cur.copy(banditWeightingEnabled = on, activeScenarioPreset = null)
     }
 
     private fun saveRiskFields(e: SettingsUiEvent.UpdateRiskFields) {

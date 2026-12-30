@@ -146,6 +146,9 @@ internal object TradingEnginePipelineHelper {
         trendFrame: List<TrendCandle>?,
         cfg: BotConfig,
         preAdaptiveLabel: String,
+        nowMs: Long = 0L,
+        flow: OrderflowSnapshot? = null,
+        fundingRate: Double? = null,
         memoryWeightProvider: (StrategyId) -> Double
     ): ResolvedVoteWithGrid {
         if (!cfg.regimeRoutingEnabled) {
@@ -155,12 +158,26 @@ internal object TradingEnginePipelineHelper {
         }
         val weighted = RegimeRouter.resolveWeightedVote(
             found, signalFrame.last(), trendFrame?.lastOrNull(), cfg, symbol = symbol, signalFrame = signalFrame,
-            memoryWeightProvider = memoryWeightProvider
+            memoryWeightProvider = memoryWeightProvider, nowMs = nowMs, fundingRate = fundingRate
         )
         if (weighted.vote != null) {
             return ResolvedVoteWithGrid(weighted.vote, weighted.regime, weighted.adaptiveRegime, weighted.skipReason, weighted.detail, null)
         }
-        val gridSig = MicroGridRangeHelper.trySignal(symbol, signalFrame, weighted.adaptiveRegime, strategies, cfg)
+        if (cfg.crowdPainSignalsEnabled) {
+            val pain = QuantAlphaEngine.detectSqueezeTrap(signalFrame, flow, cfg)
+                ?: QuantAlphaEngine.detectPostFlushSnapback(signalFrame, flow, cfg)
+            if (pain != null) {
+                val owner = strategies.firstOrNull { it.id == pain.owner } ?: strategies.first()
+                val painVote = StrategyVoteResult(
+                    side = pain.side,
+                    agreeing = listOf(owner),
+                    consensusCount = 1,
+                    hadConflict = false
+                )
+                return ResolvedVoteWithGrid(painVote, weighted.regime, weighted.adaptiveRegime, null, pain.reason, null)
+            }
+        }
+        val gridSig = MicroGridRangeHelper.trySignal(symbol, signalFrame, weighted.adaptiveRegime, strategies, cfg, trend = trendFrame)
         if (gridSig != null) {
             val gridVote = StrategyVoteResult(
                 side = gridSig.side,

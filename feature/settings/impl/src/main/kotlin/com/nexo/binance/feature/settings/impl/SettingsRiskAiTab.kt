@@ -1,10 +1,12 @@
 package com.nexo.binance.feature.settings.impl
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -16,6 +18,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Balance
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.School
@@ -29,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -113,6 +118,34 @@ internal fun SettingsRiskAiTab(
             SettingsToggleRow(Icons.Filled.VerifiedUser, BotColors.Warning, s.aiPositionWatcherToggle, cfg.aiPositionWatcherEnabled) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.AI_WATCHER, it)) }
             SettingsToggleRow(Icons.Filled.Science, BotColors.Accent, s.aiAutoTunerToggle, cfg.aiAutoTunerEnabled) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.AI_AUTO_TUNER, it)) }
             SettingsToggleRow(Icons.Filled.School, BotColors.Purple, s.aiPostTradeCoachToggle, cfg.aiPostTradeCoachEnabled) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.AI_COACH, it)) }
+            HorizontalDivider(color = BotColors.Border, modifier = Modifier.padding(vertical = 6.dp))
+            OutlinedButton(
+                onClick = { onEvent(SettingsUiEvent.RequestClearAiMemory) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_clear_ai_memory_btn"),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, BotColors.Loss.copy(alpha = 0.65f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = BotColors.LossSoft,
+                    contentColor = BotColors.Loss
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.DeleteOutline,
+                    contentDescription = if (s.isVi) "Xóa dữ liệu đã học của AI" else "Clear AI learned data",
+                    tint = BotColors.Loss,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (s.isVi) "Xóa dữ liệu đã học của AI" else "Clear AI Learned Data",
+                    color = BotColors.Loss,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp
+                )
+            }
         }
 
         QuantCard {
@@ -148,6 +181,12 @@ internal fun SettingsRiskAiTab(
             SettingsToggleRow(Icons.Filled.Shield, BotColors.Cyan, if (s.isVi) "Chế độ chống bắt bài (SL+18%, Room-to-TP, CHOP)" else "Anti-Crowd Mode (SL+18%, Room-to-TP, CHOP)", cfg.antiCrowdMode) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.ANTI_CROWD_MODE, it)) }
             SettingsToggleRow(Icons.Filled.Balance, BotColors.Profit, if (s.isVi) "Chế độ theo dòng tiền lớn (Top trader, OI, Taker)" else "Smart Money Mode (Top trader, OI, Taker)", cfg.smartMoneyMode) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.SMART_MONEY_MODE, it)) }
             SettingsToggleRow(Icons.Filled.Bolt, BotColors.Accent, if (s.isVi) "Chế độ BTC Beta (beta ≥1.15, tự giảm size)" else "BTC Beta Mode (beta ≥1.15, beta sizing)", cfg.btcBetaMode) { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.BTC_BETA_MODE, it)) }
+            HorizontalDivider(color = BotColors.Border, modifier = Modifier.padding(vertical = 4.dp))
+            SettingsToggleRow(Icons.Filled.CalendarToday, BotColors.Cyan, if (s.isVi) "Alpha Tầng 1: Playbook theo phiên UTC & Funding" else "Alpha L1: UTC Session Playbook & Funding", cfg.sessionPlaybookEnabled, testTag = "toggle_alpha_session") { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.SESSION_PLAYBOOK, it)) }
+            SettingsToggleRow(Icons.Filled.Warning, BotColors.Cyan, if (s.isVi) "Alpha Tầng 2: Tín hiệu Squeeze Trap & Post-Flush" else "Alpha L2: Squeeze Trap & Post-Flush Signals", cfg.crowdPainSignalsEnabled, testTag = "toggle_alpha_crowd_pain") { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.CROWD_PAIN_SIGNALS, it)) }
+            SettingsToggleRow(Icons.Filled.Science, BotColors.Cyan, if (s.isVi) "Alpha Tầng 2: Bandit tự xoay trọng số chiến lược" else "Alpha L2: Bandit Strategy Weighting", cfg.banditWeightingEnabled, testTag = "toggle_alpha_bandit") { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.BANDIT_WEIGHTING, it)) }
+            SettingsToggleRow(Icons.AutoMirrored.Filled.TrendingDown, BotColors.Warning, if (s.isVi) "Alpha Tầng 3: Early Thesis Decay (cắt kẹt 4 nến)" else "Alpha L3: Early Thesis Decay (4-bar cut)", cfg.earlyThesisDecayEnabled, testTag = "toggle_alpha_decay") { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.EARLY_THESIS_DECAY, it)) }
+            SettingsToggleRow(Icons.Filled.AutoAwesome, BotColors.Profit, if (s.isVi) "Alpha Tầng 3: Nhồi Free-Roll (+0.5x khi BE xác nhận)" else "Alpha L3: Free-Roll Pyramiding (+0.5x post-BE)", cfg.pyramidingEnabled, testTag = "toggle_alpha_pyramid") { onEvent(SettingsUiEvent.ToggleSetting(BotToggle.PYRAMIDING, it)) }
             HorizontalDivider(color = BotColors.Border, modifier = Modifier.padding(vertical = 4.dp))
             SettingsInlineInputRow(Icons.Filled.Bolt, BotColors.Accent, if (s.isVi) "ATR tối thiểu (%)" else "Min ATR (%)", minAtr, "0.025") { minAtr = it }
             SettingsInlineInputRow(Icons.Filled.Bolt, BotColors.Warning, if (s.isVi) "ATR tối đa (%)" else "Max ATR (%)", maxAtr, "1.00") { maxAtr = it }

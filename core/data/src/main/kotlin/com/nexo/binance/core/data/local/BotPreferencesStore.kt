@@ -122,7 +122,12 @@ class BotPreferencesStore(private val context: Context) {
             basicSettingsMode = prefs[KEY_BASIC_SETTINGS_MODE] ?: false,
             activeScenarioPreset = prefs[KEY_SCENARIO_PRESET]?.takeIf { it.isNotBlank() }?.let { id ->
                 BotScenarioPreset.entries.firstOrNull { it.id == id }
-            }
+            },
+            sessionPlaybookEnabled = prefs[KEY_SESSION_PLAYBOOK] ?: false,
+            crowdPainSignalsEnabled = prefs[KEY_CROWD_PAIN] ?: false,
+            earlyThesisDecayEnabled = prefs[KEY_EARLY_THESIS_DECAY] ?: false,
+            pyramidingEnabled = prefs[KEY_PYRAMIDING] ?: false,
+            banditWeightingEnabled = prefs[KEY_BANDIT_WEIGHTING] ?: false
         )
     }
 
@@ -287,6 +292,11 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_AI_FAIL_OPEN] = config.aiFailOpenOnError
             p[KEY_BASIC_SETTINGS_MODE] = config.basicSettingsMode
             p[KEY_SCENARIO_PRESET] = config.activeScenarioPreset?.id.orEmpty()
+            p[KEY_SESSION_PLAYBOOK] = config.sessionPlaybookEnabled
+            p[KEY_CROWD_PAIN] = config.crowdPainSignalsEnabled
+            p[KEY_EARLY_THESIS_DECAY] = config.earlyThesisDecayEnabled
+            p[KEY_PYRAMIDING] = config.pyramidingEnabled
+            p[KEY_BANDIT_WEIGHTING] = config.banditWeightingEnabled
             val dtOvr = config.maxDailyTradesOverride
             if (dtOvr != null && dtOvr > 0) p[KEY_MAX_DAILY_TRADES_OVERRIDE] = dtOvr else p.remove(KEY_MAX_DAILY_TRADES_OVERRIDE)
             val cdOvr = config.cooldownMinutesOverride
@@ -399,5 +409,10 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_COOLDOWN_MINUTES_OVERRIDE = intPreferencesKey("cooldown_minutes_override")
         private val KEY_AI_FAIL_OPEN = booleanPreferencesKey("ai_fail_open_on_error")
         private val KEY_AI_SCORECARD_JSON = stringPreferencesKey("ai_scorecard_json")
+        private val KEY_SESSION_PLAYBOOK = booleanPreferencesKey("alpha_session_playbook")
+        private val KEY_CROWD_PAIN = booleanPreferencesKey("alpha_crowd_pain")
+        private val KEY_EARLY_THESIS_DECAY = booleanPreferencesKey("alpha_early_thesis_decay")
+        private val KEY_PYRAMIDING = booleanPreferencesKey("alpha_pyramiding")
+        private val KEY_BANDIT_WEIGHTING = booleanPreferencesKey("alpha_bandit_weighting")
     }
 }
