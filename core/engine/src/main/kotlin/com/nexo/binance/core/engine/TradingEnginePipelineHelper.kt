@@ -149,6 +149,8 @@ internal object TradingEnginePipelineHelper {
         nowMs: Long = 0L,
         flow: OrderflowSnapshot? = null,
         fundingRate: Double? = null,
+        btcSignalFrame: List<AnalyzedCandle>? = null,
+        betaVsBtc: Double = 1.0,
         memoryWeightProvider: (StrategyId) -> Double
     ): ResolvedVoteWithGrid {
         if (!cfg.regimeRoutingEnabled) {
@@ -175,6 +177,26 @@ internal object TradingEnginePipelineHelper {
                     hadConflict = false
                 )
                 return ResolvedVoteWithGrid(painVote, weighted.regime, weighted.adaptiveRegime, null, pain.reason, null)
+            }
+        }
+        if (cfg.btcLeadLagEnabled) {
+            val lagSig = QuantAlphaEngine.detectBtcLeadLag(
+                symbol = symbol,
+                signalFrame = signalFrame,
+                btcSignalFrame = btcSignalFrame,
+                betaVsBtc = betaVsBtc,
+                flow = flow,
+                cfg = cfg
+            )
+            if (lagSig != null) {
+                val owner = strategies.firstOrNull { it.id == lagSig.owner } ?: strategies.first()
+                val lagVote = StrategyVoteResult(
+                    side = lagSig.side,
+                    agreeing = listOf(owner),
+                    consensusCount = 1,
+                    hadConflict = false
+                )
+                return ResolvedVoteWithGrid(lagVote, weighted.regime, weighted.adaptiveRegime, null, lagSig.reason, null)
             }
         }
         val gridSig = MicroGridRangeHelper.trySignal(symbol, signalFrame, weighted.adaptiveRegime, strategies, cfg, trend = trendFrame)

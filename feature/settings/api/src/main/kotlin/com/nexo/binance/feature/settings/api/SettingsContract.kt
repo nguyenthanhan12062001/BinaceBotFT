@@ -62,7 +62,8 @@ enum class BotToggle {
     CROWD_PAIN_SIGNALS,
     EARLY_THESIS_DECAY,
     PYRAMIDING,
-    BANDIT_WEIGHTING
+    BANDIT_WEIGHTING,
+    BTC_LEAD_LAG
 }
 
 data class SettingsUiState(

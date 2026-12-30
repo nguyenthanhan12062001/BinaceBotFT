@@ -6,10 +6,12 @@ import com.nexo.binance.core.model.Candle
 import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.ExitPlan
 import com.nexo.binance.core.model.OrderflowSnapshot
+import com.nexo.binance.core.model.PaperStoreState
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.PositionSlot
 import com.nexo.binance.core.model.SlotStatus
 import com.nexo.binance.core.model.StrategyId
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -263,5 +265,85 @@ class QuantAlphaAndFixesTest {
         assertTrue(bandit.weightFor("TREND_UP", StrategyId.MEAN_REVERSION, true) < 0.8)
         bandit.reset()
         assertEquals(1.0, bandit.weightFor("TREND_UP", StrategyId.TREND, true), 1e-9)
+    }
+
+    @Test
+    fun quantAlphaBtcLeadLagSignalAndFalseLagGuards() {
+        val cfg = BotConfig(btcLeadLagEnabled = true)
+        val btcFrames = (0..5).map { i ->
+            val close = if (i >= 5) 101.6 else 100.0
+            val open = if (i >= 5) 100.2 else 100.0
+            makeAnalyzed(i, open, close + 0.1, open - 0.1, close, atrPct = 0.005)
+        }
+        val altLagging = (0..5).map { i ->
+            val close = if (i >= 5) 100.3 else 100.0
+            makeAnalyzed(i, 100.0, 100.5, 99.9, close, volume = 120.0, volumeAvg = 100.0, atrPct = 0.005)
+        }
+        val sig = QuantAlphaEngine.detectBtcLeadLag(
+            symbol = "SOLUSDT",
+            signalFrame = altLagging,
+            btcSignalFrame = btcFrames,
+            betaVsBtc = 1.5,
+            flow = OrderflowSnapshot(symbol = "SOLUSDT", takerBuySellRatio = 1.12),
+            cfg = cfg
+        )
+        assertNotNull(sig)
+        assertEquals(PositionSide.LONG, sig!!.side)
+        assertEquals(StrategyId.MOMENTUM, sig.owner)
+
+        // Blocked on BTC itself
+        assertNull(QuantAlphaEngine.detectBtcLeadLag("BTCUSDT", altLagging, btcFrames, 1.5, null, cfg))
+        // Blocked when beta < 1.30
+        assertNull(QuantAlphaEngine.detectBtcLeadLag("SOLUSDT", altLagging, btcFrames, 1.1, null, cfg))
+        // Blocked on opposing taker flow (false-lag dump)
+        assertNull(
+            QuantAlphaEngine.detectBtcLeadLag(
+                "SOLUSDT", altLagging, btcFrames, 1.5,
+                OrderflowSnapshot(symbol = "SOLUSDT", takerBuySellRatio = 0.72), cfg
+            )
+        )
+        // Blocked when alt decoupled negatively against BTC
+        val altDumping = (0..5).map { i ->
+            val close = if (i >= 5) 99.2 else 100.0
+            makeAnalyzed(i, 100.0, 100.1, 99.1, close, volume = 120.0, volumeAvg = 100.0, atrPct = 0.005)
+        }
+        assertNull(QuantAlphaEngine.detectBtcLeadLag("SOLUSDT", altDumping, btcFrames, 1.5, null, cfg))
+    }
+
+    @Test
+    fun webhookParserHandlesEscapesNestedJsonScientificNotationAndRejectsDuplicates() {
+        val valid = """{"token":"sec\"ret","symbol":"ETHUSDT.P","side":"buy","price":2500.5,"slPct":1.5e-2,"tpPct":0.03,"meta":{"arr":[1,2,{"k":"v"}]},"source":"TV\nAlert"}"""
+        val ok = TradingViewWebhookParser.parseAndValidate(valid, "sec\"ret")
+        assertTrue(ok.isSuccess)
+        val sig = ok.getOrThrow()
+        assertEquals("ETHUSDT", sig.symbol)
+        assertEquals(PositionSide.LONG, sig.side)
+        assertEquals(0.015, sig.slPct!!, 1e-9)
+
+        val dup = """{"token":"abc","token":"abc","symbol":"BTCUSDT","side":"LONG"}"""
+        assertTrue(TradingViewWebhookParser.parseAndValidate(dup, "abc").isFailure)
+    }
+
+    @Test
+    fun paperExchangeSupportsPyramidingAndExactFillPrice() = runBlocking {
+        var mark = BigDecimal("100")
+        val ex = PaperExchange(
+            priceProvider = { mark },
+            initialStore = PaperStoreState(realizedBalance = BigDecimal("1000")),
+            feeRate = BigDecimal("0.0005"),
+            slippageRate = BigDecimal.ZERO
+        )
+        ex.market("SOLUSDT", PositionSide.LONG, BigDecimal("2"), "E1", close = false)
+        mark = BigDecimal("110")
+        ex.market("SOLUSDT", PositionSide.LONG, BigDecimal("1"), "PY1", close = false)
+        val pos = ex.positions()["SOLUSDT" to PositionSide.LONG]
+        assertNotNull(pos)
+        assertEquals(0, pos!!.first.compareTo(BigDecimal("3")))
+        // Weighted average entry: (2*100 + 1*110) / 3 = 103.3333333333
+        assertEquals(103.3333, pos.second.toDouble(), 0.001)
+        // orderStatusInfo returns fill price of E1 (100), not current mark (110)
+        val info = ex.orderStatusInfo("SOLUSDT", "E1")
+        assertNotNull(info)
+        assertEquals(100.0, info!!.avgPrice.toDouble(), 0.001)
     }
 }

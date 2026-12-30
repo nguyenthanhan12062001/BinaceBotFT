@@ -22,6 +22,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
@@ -45,7 +46,8 @@ class BinanceFuturesClient(
     private val leverage: Int = 2,
     private val httpClient: OkHttpClient = defaultClient(),
     private val leverageProvider: () -> Int = { leverage },
-    private val useDemoTestnet: Boolean = true
+    private val useDemoTestnet: Boolean = true,
+    private val onWarning: (String) -> Unit = {}
 ) : ExchangeClient {
 
     private val baseUrl: String = when (mode) {
@@ -193,11 +195,20 @@ class BinanceFuturesClient(
             if (sym in busy) continue
             runCatching {
                 executeSigned("POST", "/fapi/v1/leverage", mapOf("symbol" to sym, "leverage" to targetLeverage.toString()))
-                try {
-                    executeSigned("POST", "/fapi/v1/marginType", mapOf("symbol" to sym, "marginType" to "ISOLATED"))
-                } catch (exc: ExchangeException.Rejected) {
-                    if (exc.code != -4046) throw exc
+            }.onFailure { exc ->
+                if (exc is CancellationException) throw exc
+                onWarning("Không đặt được đòn bẩy ${targetLeverage}x cho $sym: ${exc.message}")
+            }
+            try {
+                executeSigned("POST", "/fapi/v1/marginType", mapOf("symbol" to sym, "marginType" to "ISOLATED"))
+            } catch (exc: ExchangeException.Rejected) {
+                if (exc.code != -4046) {
+                    onWarning("CẢNH BÁO: Không chuyển được $sym sang ISOLATED margin (${exc.message}) — kiểm tra sàn ngay!")
                 }
+            } catch (exc: CancellationException) {
+                throw exc
+            } catch (exc: Exception) {
+                onWarning("CẢNH BÁO: Lỗi đổi margin $sym sang ISOLATED (${exc.message}) — có thể đang ở CROSS!")
             }
         }
     }
@@ -355,15 +366,19 @@ class BinanceFuturesClient(
                 if (o.optString("type") == "LIMIT" && sideMatches &&
                     o.optString("side") == closeSide && cid.startsWith(PREFIX)
                 ) {
+                    val limitPx = o.optString("price", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
                     out += ProtectionOrder(
                         id = "LIMIT:${o.get("orderId")}",
                         symbol = symbol, side = side, type = "LIMIT",
-                        triggerPrice = BigDecimal(o.getString("price")),
+                        triggerPrice = limitPx,
                         clientAlgoId = cid, createdAtMs = o.optLong("time", 0L),
                         qty = o.optString("origQty", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
                     )
                 }
             }
+        }.onFailure { exc ->
+            if (exc is CancellationException) throw exc
+            onWarning("Không tải được danh sách lệnh LIMIT TP đang mở cho $symbol: ${exc.message}")
         }
         return out
     }
@@ -443,7 +458,9 @@ class BinanceFuturesClient(
         var net = BigDecimal.ZERO
         var feeTotal = BigDecimal.ZERO
         var exitPx = BigDecimal.ZERO
+        var exitNotionalSum = BigDecimal.ZERO
         var closedQtySum = BigDecimal.ZERO
+        var openQtySum = BigDecimal.ZERO
         val seenIds = mutableSetOf<Long>()
 
         while (cursor <= now) {
@@ -464,25 +481,37 @@ class BinanceFuturesClient(
                 val pSide = t.optString("positionSide")
                 if (pSide != side.id && !(!isHedgeMode && (pSide == "BOTH" || pSide.isEmpty()))) continue
                 val tQty = t.optString("qty", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
+                val tPx = t.optString("price", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
                 val isCloseFill = t.optString("side") == closeSide
                 if (isCloseFill) {
-                    if (entryExecQty != null && closedQtySum >= entryExecQty) continue
+                    val qtyCap = if (openQtySum > BigDecimal.ZERO) openQtySum else entryExecQty
+                    if (qtyCap != null && closedQtySum >= qtyCap && openQtySum > BigDecimal.ZERO) continue
                     sawClose = true
                     closedQtySum += tQty
-                    exitPx = BigDecimal(t.optString("price", "0"))
-                } else if (entryOrderId != null && tOrderId != entryOrderId && tTime < entryTimeMs) {
-                    continue
+                    exitNotionalSum += tPx * tQty
+                    exitPx = tPx
+                } else {
+                    if (entryOrderId != null && tOrderId != entryOrderId && tTime < entryTimeMs) continue
+                    openQtySum += tQty
                 }
-                var fee = BigDecimal(t.optString("commission", "0"))
+                var fee = t.optString("commission", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
                 if (t.optString("commissionAsset") == "BNB") {
-                    val bnbPx = runCatching { price("BNBUSDT") }.onSuccess { lastBnbUsdtPrice = it }.getOrNull() ?: lastBnbUsdtPrice ?: BigDecimal.ZERO
-                    fee *= bnbPx
+                    val bnbPx = runCatching { price("BNBUSDT") }
+                        .onSuccess { lastBnbUsdtPrice = it }
+                        .getOrNull() ?: lastBnbUsdtPrice
+                    if (bnbPx == null) {
+                        onWarning("Không lấy được giá BNBUSDT để quy đổi phí lệnh $symbol — tạm tính 0")
+                    }
+                    fee *= (bnbPx ?: BigDecimal.ZERO)
                 }
                 feeTotal += fee
-                net += BigDecimal(t.optString("realizedPnl", "0")) - fee
+                net += (t.optString("realizedPnl", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO) - fee
             }
             if (end >= now) break
             cursor = end + 1L
+        }
+        if (closedQtySum > BigDecimal.ZERO && exitNotionalSum > BigDecimal.ZERO) {
+            exitPx = exitNotionalSum.divide(closedQtySum, 10, RoundingMode.HALF_UP)
         }
 
         // 2.4: Include realized FUNDING_FEE income during position lifetime.
@@ -507,6 +536,9 @@ class BinanceFuturesClient(
                     fundingFee += item.optString("income", "0").toBigDecimalOrNull() ?: BigDecimal.ZERO
                 }
             }
+        }.onFailure { exc ->
+            if (exc is CancellationException) throw exc
+            onWarning("Không tải được phí funding cho $symbol: ${exc.message}")
         }
         net += fundingFee
         return if (sawClose) TradeFillSummary(net, feeTotal, exitPx, fundingFee) else null
@@ -516,8 +548,8 @@ class BinanceFuturesClient(
         withContext(Dispatchers.IO) {
             val urlBuilder = (baseUrl + path).toHttpUrl().newBuilder()
             params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
-            val req = Request.Builder().url(urlBuilder.build()).get().build()
-            executeWithBackoff(req, allowRetry = true)
+            val builtUrl = urlBuilder.build()
+            executeWithBackoff(allowRetry = true) { Request.Builder().url(builtUrl).get().build() }
         }
 
     internal suspend fun executeSigned(
@@ -526,36 +558,42 @@ class BinanceFuturesClient(
         params: Map<String, String>,
         allowRateRetry: Boolean = true
     ): String = withContext(Dispatchers.IO) {
+        if (mode == BotMode.PAPER) {
+            throw ExchangeException.Rejected("Signed Binance calls are blocked in PAPER mode")
+        }
         if (apiKey.isBlank() || apiSecret.isBlank()) {
             throw ExchangeException.Rejected("Missing Binance API key/secret")
         }
-        val queryMap = LinkedHashMap<String, String>(params)
-        queryMap["recvWindow"] = "5000"
-        queryMap["timestamp"] = (System.currentTimeMillis() + timeOffsetMs).toString()
+        executeWithBackoff(allowRetry = allowRateRetry) {
+            // Re-sign with a fresh timestamp on every retry attempt to avoid -1021 recvWindow drift.
+            val queryMap = LinkedHashMap<String, String>(params)
+            queryMap["recvWindow"] = "5000"
+            queryMap["timestamp"] = (System.currentTimeMillis() + timeOffsetMs).toString()
 
-        val queryString = queryMap.entries.joinToString("&") { (k, v) ->
-            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
-        }
-        val signature = hmacSha256(queryString, apiSecret)
-        val fullQuery = "$queryString&signature=$signature"
-        val url = "$baseUrl$path?$fullQuery"
+            val queryString = queryMap.entries.joinToString("&") { (k, v) ->
+                "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+            }
+            val signature = hmacSha256(queryString, apiSecret)
+            val fullQuery = "$queryString&signature=$signature"
+            val url = "$baseUrl$path?$fullQuery"
 
-        val builder = Request.Builder()
-            .url(url)
-            .header("X-MBX-APIKEY", apiKey)
-        val req = when (method) {
-            "POST" -> builder.post("".toRequestBody("application/x-www-form-urlencoded".toMediaType())).build()
-            "DELETE" -> builder.delete().build()
-            else -> builder.get().build()
+            val builder = Request.Builder()
+                .url(url)
+                .header("X-MBX-APIKEY", apiKey)
+            when (method) {
+                "POST" -> builder.post("".toRequestBody("application/x-www-form-urlencoded".toMediaType())).build()
+                "DELETE" -> builder.delete().build()
+                else -> builder.get().build()
+            }
         }
-        executeWithBackoff(req, allowRetry = allowRateRetry)
     }
 
-    private suspend fun executeWithBackoff(req: Request, allowRetry: Boolean): String {
+    private suspend fun executeWithBackoff(allowRetry: Boolean, buildRequest: () -> Request): String {
         val maxAttempts = if (allowRetry) 3 else 1
         var delayMs = 800L
         var lastError: Throwable? = null
         for (attempt in 1..maxAttempts) {
+            val req = buildRequest()
             val t0 = System.currentTimeMillis()
             try {
                 httpClient.newCall(req).execute().use { resp ->

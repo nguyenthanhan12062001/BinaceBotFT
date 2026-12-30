@@ -626,11 +626,12 @@ object BacktestEngine {
                     val addNotional = prevNotional * 0.50
                     val totalNotional = prevNotional + addNotional
                     if (totalNotional > 0.0) {
-                        val feeDrag = addNotional * lossCost * 0.5
                         t.entry = (t.entry * prevNotional + bar.close * addNotional) / totalNotional
                         t.notionalUsdt = totalNotional / t.sizeFraction
-                        t.partialRealizedPnl -= feeDrag
-                        equity = max(1.0, equity - feeDrag)
+                        // Blended entry shifted; only keep breakevenMoved if stop still covers new entry + fees.
+                        val newBeStop = t.entry * (1.0 + lossCost * dir)
+                        val stillProtected = if (t.side == PositionSide.LONG) t.stop >= newBeStop else t.stop <= newBeStop
+                        if (!stillProtected) t.breakevenMoved = false
                         t.pyramidCount = 1
                     }
                 }
@@ -672,10 +673,22 @@ object BacktestEngine {
                         )
                     } else null
                     val rawVote = if (useRegime) weighted?.vote else resolveStrategyVote(found, config.botConfig.requireConsensus, activeStrats.size).first
-                    val gridSig = if (rawVote == null && useRegime && config.mode == BacktestMode.PORTFOLIO) {
+                    val leadLagSig = if (rawVote == null && config.botConfig.btcLeadLagEnabled && !sym.equals("BTCUSDT", ignoreCase = true)) {
+                        val btcSigList = signalSeriesBySym["BTCUSDT"]
+                        val btcIdx = signalIndexBySymTime["BTCUSDT"]?.get(barTime)
+                        if (btcSigList != null && btcIdx != null && btcIdx >= 12) {
+                            val btcSlice = btcSigList.subList(max(0, btcIdx - 96), btcIdx + 1)
+                            val beta = InstitutionalRisk.computeBetaVsBtc(slice.takeLast(97).map { it.candle }, btcSlice.map { it.candle })
+                            QuantAlphaEngine.detectBtcLeadLag(sym, slice, btcSlice, beta, flow = null, cfg = config.botConfig)
+                        } else null
+                    } else null
+                    val gridSig = if (rawVote == null && leadLagSig == null && useRegime && config.mode == BacktestMode.PORTFOLIO) {
                         MicroGridRangeHelper.trySignal(sym, slice, weighted?.adaptiveRegime, activeStrats, config.botConfig, trend = trendSlice)
                     } else null
-                    val vote = rawVote ?: gridSig?.let {
+                    val vote = rawVote ?: leadLagSig?.let { lg ->
+                        val lgOwner = activeStrats.firstOrNull { it.id == lg.owner } ?: activeStrats.first()
+                        StrategyVoteResult(lg.side, listOf(lgOwner), 1, false)
+                    } ?: gridSig?.let {
                         StrategyVoteResult(it.side, listOf(it.owner), 1, false)
                     }
                     if (vote == null) {

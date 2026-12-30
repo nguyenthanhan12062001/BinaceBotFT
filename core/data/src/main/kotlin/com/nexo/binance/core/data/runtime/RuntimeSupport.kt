@@ -306,7 +306,8 @@ private fun resetPresetBaseline(cur: BotConfig, preset: BotScenarioPreset): BotC
     crowdPainSignalsEnabled = false,
     earlyThesisDecayEnabled = false,
     pyramidingEnabled = false,
-    banditWeightingEnabled = false
+    banditWeightingEnabled = false,
+    btcLeadLagEnabled = false
 )
 
 fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
@@ -659,7 +660,8 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             crowdPainSignalsEnabled = true,
             earlyThesisDecayEnabled = true,
             pyramidingEnabled = true,
-            banditWeightingEnabled = true
+            banditWeightingEnabled = true,
+            btcLeadLagEnabled = true
         )
     }
 }

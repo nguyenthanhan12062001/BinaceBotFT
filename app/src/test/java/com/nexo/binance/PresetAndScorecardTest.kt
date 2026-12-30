@@ -218,6 +218,7 @@ class PresetAndScorecardTest {
         assertTrue(alpha.earlyThesisDecayEnabled)
         assertTrue(alpha.pyramidingEnabled)
         assertTrue(alpha.banditWeightingEnabled)
+        assertTrue(alpha.btcLeadLagEnabled)
         assertTrue(alpha.freeRollRiskEnabled)
         assertTrue(alpha.runnerModeEnabled)
         assertEquals(0, alpha.maxPortfolioBetaRiskPct.compareTo(BigDecimal("0.03")))
@@ -229,6 +230,7 @@ class PresetAndScorecardTest {
         assertFalse(safe.earlyThesisDecayEnabled)
         assertFalse(safe.pyramidingEnabled)
         assertFalse(safe.banditWeightingEnabled)
+        assertFalse(safe.btcLeadLagEnabled)
         assertEquals(0, safe.maxWeeklyLossPct.compareTo(BigDecimal("0.03")))
         assertEquals(0, safe.maxPortfolioBetaRiskPct.compareTo(BigDecimal("0.03")))
     }

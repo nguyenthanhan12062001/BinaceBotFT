@@ -22,7 +22,10 @@ class TelegramNotifier(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    initialLastUpdateId: Long = 0L,
+    private val onLastUpdateIdChanged: (Long) -> Unit = {},
+    private val allowedSenderIdProvider: () -> String = { "" }
 ) {
     private val lastSent = ConcurrentHashMap<String, Long>()
     private val dateTimeFmt = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault())
@@ -60,7 +63,7 @@ class TelegramNotifier(
 
     suspend fun sendStatusReport(text: String) {
         if (!isConfigured()) return
-        if ("<b>" in text || "<code>" in text) sendHtml(text)
+        if (isTrustedBotFtHtml(text)) sendHtml(text)
         else sendHtml(TelegramCardFormatter.formatEventHtml(text, System.currentTimeMillis()))
     }
 
@@ -146,7 +149,16 @@ class TelegramNotifier(
         }
     }
 
-    @Volatile private var lastUpdateId: Long = 0L
+    @Volatile private var lastUpdateId: Long = initialLastUpdateId
+
+    private fun isTrustedBotFtHtml(text: String): Boolean {
+        if ("<b>" !in text && "<code>" !in text) return false
+        val stripped = text
+            .replace("<b>", "").replace("</b>", "")
+            .replace("<code>", "").replace("</code>", "")
+            .replace("&amp;", "").replace("&lt;", "").replace("&gt;", "")
+        return '<' !in stripped && '>' !in stripped
+    }
 
     /**
      * Polls Telegram Bot API `getUpdates` for authorized operator slash commands
@@ -160,10 +172,12 @@ class TelegramNotifier(
         if (!isConfigured()) return@withContext 0
         val token = tokenProvider().trim()
         val allowedChat = chatIdProvider().trim()
+        val allowedSender = allowedSenderIdProvider().trim()
         val offsetParam = if (lastUpdateId > 0L) "&offset=${lastUpdateId + 1L}" else ""
         val url = "https://api.telegram.org/bot$token/getUpdates?timeout=0&limit=10$offsetParam"
         val req = Request.Builder().url(url).get().build()
         var handled = 0
+        var prevOffset = lastUpdateId
         runCatching {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use
@@ -176,13 +190,19 @@ class TelegramNotifier(
 
                     val cb = upd.optJSONObject("callback_query")
                     if (cb != null) {
-                        val cbChat = cb.optJSONObject("message")?.optJSONObject("chat")?.opt("id")?.toString()?.trim().orEmpty()
+                        val cbChatObj = cb.optJSONObject("message")?.optJSONObject("chat")
+                        val cbChat = cbChatObj?.opt("id")?.toString()?.trim().orEmpty()
+                        val cbFrom = cb.optJSONObject("from")?.opt("id")?.toString()?.trim().orEmpty()
+                        val cbChatType = cbChatObj?.optString("type").orEmpty()
+                        val isGroup = cbChatType == "group" || cbChatType == "supergroup"
+                        val senderOk = allowedSender.isEmpty() || cbFrom == allowedSender
                         val cbId = cb.optString("id", "")
                         val cbData = cb.optString("data", "").trim()
-                        if (cbChat == allowedChat && cbData.isNotEmpty() && onCallback != null) {
+                        val groupAllowed = !isGroup || allowedSender.isNotEmpty() || cbChat == allowedChat
+                        if (cbChat == allowedChat && senderOk && groupAllowed && cbData.isNotEmpty() && onCallback != null) {
                             val reply = onCallback(cbData)
                             answerCallbackQuery(cbId, reply)
-                            if (reply.isNotBlank()) sendHtml(reply)
+                            if (reply.isNotBlank()) sendHtml(TelegramCardFormatter.escapeHtml(reply))
                             handled++
                         } else if (cbId.isNotEmpty()) {
                             answerCallbackQuery(cbId, "Không hợp lệ")
@@ -191,8 +211,11 @@ class TelegramNotifier(
                     }
 
                     val msg = upd.optJSONObject("message") ?: continue
-                    val fromChat = msg.optJSONObject("chat")?.opt("id")?.toString()?.trim().orEmpty()
+                    val chatObj = msg.optJSONObject("chat")
+                    val fromChat = chatObj?.opt("id")?.toString()?.trim().orEmpty()
                     if (fromChat != allowedChat) continue
+                    val fromUser = msg.optJSONObject("from")?.opt("id")?.toString()?.trim().orEmpty()
+                    if (allowedSender.isNotEmpty() && fromUser != allowedSender) continue
                     val rawText = msg.optString("text", "").trim()
                     val cmdLower = rawText.lowercase()
                     if (cmdLower.startsWith("/")) {
@@ -208,7 +231,7 @@ class TelegramNotifier(
                             } else cleanHead
                             val reply = onCommand(fullArgCmd)
                             if (reply.isNotBlank()) {
-                                if ("<b>" in reply || "<code>" in reply) sendHtml(reply)
+                                if (isTrustedBotFtHtml(reply)) sendHtml(reply)
                                 else sendHtml(TelegramCardFormatter.formatEventHtml(reply, System.currentTimeMillis()))
                             }
                             handled++
@@ -216,6 +239,9 @@ class TelegramNotifier(
                     }
                 }
             }
+        }
+        if (lastUpdateId > prevOffset) {
+            onLastUpdateIdChanged(lastUpdateId)
         }
         handled
     }

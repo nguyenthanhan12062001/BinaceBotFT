@@ -320,6 +320,7 @@ data class BotConfig(
     val earlyThesisDecayEnabled: Boolean = false,
     val pyramidingEnabled: Boolean = false,
     val banditWeightingEnabled: Boolean = false,
+    val btcLeadLagEnabled: Boolean = false,
     val activeScenarioPreset: BotScenarioPreset? = null,
     val version: String = "7.7.0"
 ) {

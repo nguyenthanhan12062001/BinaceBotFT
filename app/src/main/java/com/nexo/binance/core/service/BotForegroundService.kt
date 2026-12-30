@@ -59,6 +59,7 @@ class BotForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                preTimeoutWarned = false
                 runtime.stopBot()
                 releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -71,6 +72,7 @@ class BotForegroundService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
+                preTimeoutWarned = false
                 promoteToForeground()
                 acquireWakeLock()
                 runtime.startBot()
@@ -244,7 +246,11 @@ class BotForegroundService : Service() {
             val intent = Intent(context, BotForegroundService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (_: IllegalStateException) {
+                runCatching { context.stopService(Intent(context, BotForegroundService::class.java)) }
+            }
         }
     }
 }

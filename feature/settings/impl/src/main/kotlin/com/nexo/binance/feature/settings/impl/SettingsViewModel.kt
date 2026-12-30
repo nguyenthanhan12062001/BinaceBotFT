@@ -288,6 +288,7 @@ class SettingsViewModel(
         BotToggle.EARLY_THESIS_DECAY -> cur.copy(earlyThesisDecayEnabled = on, activeScenarioPreset = null)
         BotToggle.PYRAMIDING -> cur.copy(pyramidingEnabled = on, activeScenarioPreset = null)
         BotToggle.BANDIT_WEIGHTING -> cur.copy(banditWeightingEnabled = on, activeScenarioPreset = null)
+        BotToggle.BTC_LEAD_LAG -> cur.copy(btcLeadLagEnabled = on, activeScenarioPreset = null)
     }
 
     private fun saveRiskFields(e: SettingsUiEvent.UpdateRiskFields) {

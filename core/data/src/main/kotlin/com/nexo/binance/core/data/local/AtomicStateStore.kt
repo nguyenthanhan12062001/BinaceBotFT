@@ -64,9 +64,13 @@ class AtomicStateStore(private val context: Context) {
                         slPct = p.getDouble("sl"),
                         tpPct = p.getDouble("tp"),
                         breakevenMoved = p.optBoolean("be", false),
+                        breakevenConfirmed = p.optBoolean("beConfirmed", false),
                         partialTpTaken = p.optBoolean("pt", false),
                         scaledStep = p.optInt("scaledStep", 0),
-                        trailingAnchorPrice = p.optDouble("trailAnchor", 0.0)
+                        trailingAnchorPrice = p.optDouble("trailAnchor", 0.0),
+                        pyramidCount = p.optInt("pyramidCount", 0),
+                        mfePct = p.optDouble("mfePct", 0.0),
+                        maePct = p.optDouble("maePct", 0.0)
                     ),
                     riskUsdt = BigDecimal(o.optString("risk", "0")),
                     marginUsdt = BigDecimal(o.optString("margin", "0")),
@@ -190,9 +194,13 @@ class AtomicStateStore(private val context: Context) {
                             put("sl", s.plan.slPct)
                             put("tp", s.plan.tpPct)
                             put("be", s.plan.breakevenMoved)
+                            put("beConfirmed", s.plan.breakevenConfirmed)
                             put("pt", s.plan.partialTpTaken)
                             put("scaledStep", s.plan.scaledStep)
                             put("trailAnchor", s.plan.trailingAnchorPrice)
+                            put("pyramidCount", s.plan.pyramidCount)
+                            put("mfePct", s.plan.mfePct)
+                            put("maePct", s.plan.maePct)
                         })
                     }
                 )

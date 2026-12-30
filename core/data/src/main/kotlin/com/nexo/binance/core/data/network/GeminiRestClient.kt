@@ -35,6 +35,7 @@ import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.SocketTimeoutException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 internal object Ipv4FirstDns : Dns {
@@ -90,7 +91,7 @@ class GeminiRestClient(
             while (pages < 2) {
                 pages++
                 val baseUrl = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
-                val url = if (pageToken.isNullOrBlank()) baseUrl else "$baseUrl&pageToken=$pageToken"
+                val url = if (pageToken.isNullOrBlank()) baseUrl else "$baseUrl&pageToken=${URLEncoder.encode(pageToken, "UTF-8")}"
                 val req = Request.Builder()
                     .url(url)
                     .header("x-goog-api-key", key)
@@ -403,6 +404,7 @@ class GeminiRestClient(
         prompt: String,
         maxTokens: Int
     ): Result<JSONObject> = runCatching {
+        require(MODEL_ID_REGEX.matches(model)) { "Tên model Gemini không hợp lệ: $model" }
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
         val payload = JSONObject().apply {
             if (systemInst.isNotBlank()) {
@@ -472,6 +474,7 @@ class GeminiRestClient(
     }
 
     companion object {
+        private val MODEL_ID_REGEX = Regex("^[a-zA-Z0-9._-]{1,80}$")
         private val DEFAULT_FALLBACK_MODELS = listOf(
             "gemini-3.5-flash-lite",
             "gemini-helium",

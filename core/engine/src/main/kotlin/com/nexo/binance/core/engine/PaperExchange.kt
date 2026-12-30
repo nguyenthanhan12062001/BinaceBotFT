@@ -5,6 +5,7 @@ import com.nexo.binance.core.model.PaperStoreState
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.ProtectionOrder
 import java.math.BigDecimal
+import java.math.RoundingMode
 
 /**
  * Mark-to-market Paper Exchange with results keyed strictly by clientOrderId (fixes V7 overwrite bug)
@@ -45,6 +46,8 @@ class PaperExchange(
     private val pendingMakerByCid = mutableMapOf<String, PendingMakerEntry>()
     private val protectionCandleOpenAtPlace = mutableMapOf<String, Long>()
     private val orderFillQtyByCid = mutableMapOf<String, BigDecimal>()
+    private val orderFillPriceByCid = mutableMapOf<String, BigDecimal>()
+    private val closedQtyByCid = mutableMapOf<String, BigDecimal>()
 
     fun snapshot(): PaperStoreState = PaperStoreState(
         realizedBalance = realizedBalance,
@@ -102,7 +105,15 @@ class PaperExchange(
             val prior = resultsByCid[entryCid] ?: BigDecimal.ZERO
             resultsByCid[entryCid] = prior + pnl
             totalFeeByCid[entryCid] = (totalFeeByCid[entryCid] ?: entryFeeByCid[entryCid] ?: BigDecimal.ZERO) + feePartial
-            exitPriceByCid[entryCid] = fillPrice
+            val prevClosedQty = closedQtyByCid[entryCid] ?: BigDecimal.ZERO
+            val prevExitPx = exitPriceByCid[entryCid] ?: BigDecimal.ZERO
+            val newClosedQty = prevClosedQty + execQty
+            exitPriceByCid[entryCid] = if (newClosedQty > BigDecimal.ZERO) {
+                (prevExitPx * prevClosedQty + fillPrice * execQty).divide(newClosedQty, 10, RoundingMode.HALF_UP)
+            } else fillPrice
+            closedQtyByCid[entryCid] = newClosedQty
+            orderFillQtyByCid[cid] = execQty
+            orderFillPriceByCid[cid] = fillPrice
             val remaining = pos.first - execQty
             if (remaining > BigDecimal.ZERO) {
                 positionsMap[key] = remaining to pos.second
@@ -111,11 +122,25 @@ class PaperExchange(
             }
             realizedBalance += pnl
         } else {
-            positionsMap[key] = qty to fillPrice
-            cidBySlot[key] = cid
-            entryFeeByCid[cid] = fee
-            totalFeeByCid[cid] = fee
-            resultsByCid[cid] = fee.negate()
+            val existing = positionsMap[key]
+            if (existing != null) {
+                // Pyramid scale-in: compute weighted-average entry and accumulate onto existing slot cid.
+                val entryCid = cidBySlot[key] ?: cid
+                val newQty = existing.first + qty
+                val avgEntry = (existing.second * existing.first + fillPrice * qty).divide(newQty, 10, RoundingMode.HALF_UP)
+                positionsMap[key] = newQty to avgEntry
+                entryFeeByCid[entryCid] = (entryFeeByCid[entryCid] ?: BigDecimal.ZERO) + fee
+                totalFeeByCid[entryCid] = (totalFeeByCid[entryCid] ?: BigDecimal.ZERO) + fee
+                resultsByCid[entryCid] = (resultsByCid[entryCid] ?: BigDecimal.ZERO) - fee
+            } else {
+                positionsMap[key] = qty to fillPrice
+                cidBySlot[key] = cid
+                entryFeeByCid[cid] = fee
+                totalFeeByCid[cid] = fee
+                resultsByCid[cid] = fee.negate()
+            }
+            orderFillQtyByCid[cid] = qty
+            orderFillPriceByCid[cid] = fillPrice
             realizedBalance -= fee
         }
     }
@@ -196,8 +221,8 @@ class PaperExchange(
     ) {
         val key = "$symbol:${side.id}"
         val exists = key in positionsMap
-        if (close != exists) {
-            throw ExchangeException.Rejected("Paper position state mismatch for $key (close=$close, exists=$exists)")
+        if (close && !exists) {
+            throw ExchangeException.Rejected("Paper position state mismatch for $key (close=true, exists=false)")
         }
         val fillBasePrice = priceProvider(symbol)
         applyFill(key, qty, fillBasePrice, close = close, cid = clientOrderId)
@@ -233,6 +258,7 @@ class PaperExchange(
         realizedBalance -= fee
         ordersByCid[clientOrderId] = "FILLED"
         orderFillQtyByCid[clientOrderId] = pending.qty
+        orderFillPriceByCid[clientOrderId] = pending.limitPrice
         return true
     }
 
@@ -274,6 +300,7 @@ class PaperExchange(
         realizedBalance -= fee
         ordersByCid[clientOrderId] = "FILLED"
         orderFillQtyByCid[clientOrderId] = qty
+        orderFillPriceByCid[clientOrderId] = price
         return "FILLED"
     }
 
@@ -288,7 +315,7 @@ class PaperExchange(
         return OrderStatusInfo(
             status = status,
             executedQty = orderFillQtyByCid[clientOrderId] ?: BigDecimal.ZERO,
-            avgPrice = priceProvider(symbol)
+            avgPrice = orderFillPriceByCid[clientOrderId] ?: priceProvider(symbol)
         )
     }
 

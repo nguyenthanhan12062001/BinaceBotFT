@@ -27,10 +27,13 @@ class AppContainer(context: Context) {
     val prefs: BotPreferencesStore by lazy { BotPreferencesStore(appContext) }
     val stateStore: AtomicStateStore by lazy { AtomicStateStore(appContext) }
     val vault: SecureCredentialVault by lazy { SecureCredentialVault(appContext) }
+    private val metaPrefs by lazy { appContext.getSharedPreferences("botft_runtime_meta", Context.MODE_PRIVATE) }
     val telegram: TelegramNotifier by lazy {
         TelegramNotifier(
             tokenProvider = { vault.telegramToken },
-            chatIdProvider = { vault.telegramChatId }
+            chatIdProvider = { vault.telegramChatId },
+            initialLastUpdateId = metaPrefs.getLong("tg_last_update_id", 0L),
+            onLastUpdateIdChanged = { id -> metaPrefs.edit().putLong("tg_last_update_id", id).apply() }
         )
     }
     val geminiClient: GeminiRestClient by lazy {

@@ -8,8 +8,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
@@ -39,35 +40,90 @@ class LocalWebhookServer(
                     sock.use { client ->
                         try {
                             client.soTimeout = 5_000
-                            val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
+                            val input = client.getInputStream()
+                            val out = client.getOutputStream()
+
+                            val requestLine = readAsciiLineBounded(input, MAX_HEADER_LINE_BYTES)
+                            if (requestLine == null) {
+                                writeJsonResponse(out, 400, "Bad Request", """{"ok":false}""")
+                                return@use
+                            }
+                            val parts = requestLine.split(" ")
+                            if (parts.size < 2) {
+                                writeJsonResponse(out, 400, "Bad Request", """{"ok":false}""")
+                                return@use
+                            }
+                            val method = parts[0].uppercase()
+                            val path = parts[1].substringBefore("?")
+                            if (method != "POST") {
+                                writeJsonResponse(out, 405, "Method Not Allowed", """{"ok":false}""")
+                                return@use
+                            }
+                            if (path != "/webhook" && path != "/webhook/") {
+                                writeJsonResponse(out, 404, "Not Found", """{"ok":false}""")
+                                return@use
+                            }
+
                             var contentLen = 0
+                            var hasChunked = false
+                            var headerCount = 0
+                            var headerTooLarge = false
+                            var badContentLength = false
                             while (true) {
-                                val line = reader.readLine() ?: break
-                                if (line.isBlank()) break
+                                val line = readAsciiLineBounded(input, MAX_HEADER_LINE_BYTES)
+                                if (line == null) {
+                                    headerTooLarge = true
+                                    break
+                                }
+                                if (line.isEmpty()) break
+                                headerCount++
+                                if (headerCount > MAX_HEADER_COUNT) {
+                                    headerTooLarge = true
+                                    break
+                                }
                                 if (line.startsWith("Content-Length:", true)) {
-                                    contentLen = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                                    val parsedLen = line.substringAfter(":").trim().toIntOrNull()
+                                    if (parsedLen == null || parsedLen < 0) badContentLength = true
+                                    else contentLen = parsedLen
+                                } else if (line.startsWith("Transfer-Encoding:", true) &&
+                                    line.contains("chunked", ignoreCase = true)
+                                ) {
+                                    hasChunked = true
                                 }
                             }
-                            val buf = CharArray(contentLen.coerceIn(0, 8192))
-                            var read = 0
-                            while (read < buf.size) {
-                                val r = reader.read(buf, read, buf.size - read)
-                                if (r <= 0) break
-                                read += r
+                            if (headerTooLarge) {
+                                writeJsonResponse(out, 431, "Request Header Fields Too Large", """{"ok":false}""")
+                                return@use
                             }
-                            val body = String(buf, 0, read)
+                            if (hasChunked || badContentLength) {
+                                writeJsonResponse(out, 400, "Bad Request", """{"ok":false}""")
+                                return@use
+                            }
+                            if (contentLen > MAX_BODY_BYTES) {
+                                writeJsonResponse(out, 413, "Payload Too Large", """{"ok":false}""")
+                                return@use
+                            }
+
+                            val buf = ByteArray(contentLen)
+                            var offset = 0
+                            while (offset < contentLen) {
+                                val r = input.read(buf, offset, contentLen - offset)
+                                if (r <= 0) break
+                                offset += r
+                            }
+                            if (offset < contentLen) {
+                                writeJsonResponse(out, 400, "Bad Request", """{"ok":false}""")
+                                return@use
+                            }
+                            val body = String(buf, 0, offset, Charsets.UTF_8)
                             val parsed = TradingViewWebhookParser.parseAndValidate(body, tokenProvider())
-                            val out = client.getOutputStream()
                             parsed.onSuccess { sig ->
                                 onSignal(sig)
-                                val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}"
-                                out.write(resp.toByteArray(Charsets.UTF_8))
+                                writeJsonResponse(out, 200, "OK", """{"ok":true}""")
                             }.onFailure { err ->
                                 onLog(LogLevel.WARN, "HOOK", "Webhook từ chối: ${err.message}")
-                                val resp = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"ok\":false}"
-                                out.write(resp.toByteArray(Charsets.UTF_8))
+                                writeJsonResponse(out, 400, "Bad Request", """{"ok":false}""")
                             }
-                            out.flush()
                         } catch (_: SocketTimeoutException) {
                             onLog(LogLevel.WARN, "HOOK", "Webhook client timeout (5s) — đã đóng kết nối")
                         }
@@ -84,5 +140,37 @@ class LocalWebhookServer(
         serverSocket = null
         job?.cancel()
         job = null
+    }
+
+    private fun readAsciiLineBounded(input: InputStream, maxBytes: Int): String? {
+        val out = ByteArrayOutputStream(minOf(128, maxBytes))
+        while (true) {
+            val b = input.read()
+            if (b == -1) return if (out.size() == 0) "" else out.toString("ISO-8859-1")
+            if (b == '\n'.code) {
+                val raw = out.toByteArray()
+                val end = if (raw.isNotEmpty() && raw.last() == '\r'.code.toByte()) raw.size - 1 else raw.size
+                return String(raw, 0, end, Charsets.ISO_8859_1)
+            }
+            if (out.size() >= maxBytes) return null
+            out.write(b)
+        }
+    }
+
+    private fun writeJsonResponse(out: OutputStream, status: Int, reason: String, jsonBody: String) {
+        val bodyBytes = jsonBody.toByteArray(Charsets.UTF_8)
+        val headers = "HTTP/1.1 $status $reason\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "Content-Length: ${bodyBytes.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(headers.toByteArray(Charsets.ISO_8859_1))
+        out.write(bodyBytes)
+        out.flush()
+    }
+
+    companion object {
+        private const val MAX_HEADER_COUNT = 64
+        private const val MAX_HEADER_LINE_BYTES = 2048
+        private const val MAX_BODY_BYTES = 8192
     }
 }

@@ -405,6 +405,7 @@ private fun buildPresetDiffSummary(
     addIfDiff(if (isVi) "Early Thesis Decay" else "Early Thesis Decay", cur.earlyThesisDecayEnabled.toString(), next.earlyThesisDecayEnabled.toString())
     addIfDiff(if (isVi) "Free-Roll Pyramiding" else "Free-Roll Pyramiding", cur.pyramidingEnabled.toString(), next.pyramidingEnabled.toString())
     addIfDiff(if (isVi) "Bandit Weighting" else "Bandit Weighting", cur.banditWeightingEnabled.toString(), next.banditWeightingEnabled.toString())
+    addIfDiff("BTC Lead-Lag", cur.btcLeadLagEnabled.toString(), next.btcLeadLagEnabled.toString())
     addIfDiff(if (isVi) "Trần SL" else "Max SL", optPct(cur.maxSlPct), optPct(next.maxSlPct))
     addIfDiff(if (isVi) "Chiến lược" else "Strategies", cur.activeStrategies.joinToString(",") { it.shortCode }, next.activeStrategies.joinToString(",") { it.shortCode })
     return if (lines.isEmpty()) {

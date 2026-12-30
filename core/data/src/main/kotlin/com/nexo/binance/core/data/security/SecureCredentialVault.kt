@@ -4,7 +4,9 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import androidx.core.content.edit
+import java.util.Collections
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -18,6 +20,10 @@ import javax.crypto.spec.GCMParameterSpec
 class SecureCredentialVault(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+    private val failedDecryptionKeys = Collections.synchronizedSet(mutableSetOf<String>())
+
+    fun hasDecryptionFailure(): Boolean = failedDecryptionKeys.isNotEmpty()
+    fun decryptionFailedKeys(): Set<String> = synchronized(failedDecryptionKeys) { failedDecryptionKeys.toSet() }
 
     private fun getOrCreateKey(): SecretKey {
         val existing = keyStore.getKey(KEY_ALIAS, null)
@@ -47,17 +53,23 @@ class SecureCredentialVault(context: Context) {
         return Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
-    private fun decrypt(encoded: String): String? = runCatching {
+    private fun decrypt(name: String, encoded: String): String? = runCatching {
         val combined = Base64.decode(encoded, Base64.NO_WRAP)
         if (combined.size <= IV_BYTES) return null
         val iv = combined.copyOfRange(0, IV_BYTES)
         val ciphertext = combined.copyOfRange(IV_BYTES, combined.size)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-        String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        val plain = String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        failedDecryptionKeys.remove(name)
+        plain
+    }.onFailure { exc ->
+        failedDecryptionKeys.add(name)
+        Log.e("SecureCredentialVault", "Keystore decryption failed for '$name' (${exc.javaClass.simpleName}) — user must re-enter secret")
     }.getOrNull()
 
     fun saveSecret(name: String, value: String) {
+        failedDecryptionKeys.remove(name)
         if (value.isBlank()) {
             prefs.edit { remove(name) }
         } else {
@@ -66,7 +78,7 @@ class SecureCredentialVault(context: Context) {
     }
 
     fun getSecret(name: String): String =
-        prefs.getString(name, null)?.let { decrypt(it) }.orEmpty()
+        prefs.getString(name, null)?.let { decrypt(name, it) }.orEmpty()
 
     fun hasSecret(name: String): Boolean = !prefs.getString(name, null).isNullOrBlank()
 

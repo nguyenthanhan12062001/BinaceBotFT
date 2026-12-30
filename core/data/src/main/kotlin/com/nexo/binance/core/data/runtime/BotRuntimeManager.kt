@@ -323,7 +323,8 @@ class BotRuntimeManager(
                             )
                         }
                     },
-                    lastCandleProvider = { sym -> _snapshot.value.analyzedBySymbol[sym]?.lastOrNull() }
+                    lastCandleProvider = { sym -> _snapshot.value.analyzedBySymbol[sym]?.lastOrNull() },
+                    btcSignalFrameProvider = { _snapshot.value.analyzedBySymbol["BTCUSDT"] }
                 )
                 engine = eng
                 activeClient = restClient
@@ -1075,6 +1076,7 @@ class BotRuntimeManager(
         symbols = cfg.symbols,
         leverage = cfg.leverage,
         leverageProvider = { _configState.value.leverage },
-        useDemoTestnet = cfg.useDemoTestnetEndpoint
+        useDemoTestnet = cfg.useDemoTestnetEndpoint,
+        onWarning = { msg -> logEvent(LogLevel.WARN, "EXCH", msg, isTradeEvent = true) }
     )
 }

@@ -7,6 +7,7 @@ import kotlinx.coroutines.sync.withLock
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -44,7 +45,8 @@ class TradingEngine(
     private val betaMapProvider: () -> Map<String, Double> = { emptyMap() },
     private val regimeMemoryWeightProvider: ((String, StrategyId, String) -> Double)? = null,
     private val onSlotOpened: (suspend (PositionSlot) -> Unit)? = null,
-    private val lastCandleProvider: (String) -> AnalyzedCandle? = { null }
+    private val lastCandleProvider: (String) -> AnalyzedCandle? = { null },
+    private val btcSignalFrameProvider: () -> List<AnalyzedCandle>? = { null }
 ) {
     private fun memoryWeightFor(symbol: String, strategy: StrategyId, regime: String): Double =
         regimeMemoryWeightProvider?.invoke(symbol, strategy, regime) ?: strategyWeightProvider(symbol, strategy)
@@ -53,6 +55,10 @@ class TradingEngine(
         timeZone = TimeZone.getTimeZone("UTC")
     }
     private val weekFormatter = SimpleDateFormat("YYYY-'W'ww", Locale.US).apply {
+        calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US).apply {
+            firstDayOfWeek = Calendar.MONDAY
+            minimalDaysInFirstWeek = 4
+        }
         timeZone = TimeZone.getTimeZone("UTC")
     }
 
@@ -366,27 +372,90 @@ class TradingEngine(
         if (verified && QuantAlphaEngine.canPyramidAddOn(slot, currentMark, orderflowProvider(symbol), cfg)) {
             val addQty = QuantAlphaEngine.computeAddOnQty(slot, currentMark, filter)
             if (addQty != null) {
-                val addCid = newEngineOrderId("PY")
-                val added = runCatching {
-                    exchange.market(symbol, side, addQty, addCid, close = false)
-                    true
-                }.onFailure { err ->
-                    onLog(LogLevel.WARN, "RISK", "Pyramid add-on skipped for $key: ${err.message}", false)
-                }.getOrDefault(false)
-                if (added) {
-                    val refreshedPos = runCatching { exchange.positions()[symbol to side] }.getOrNull()
-                    val nextQty = refreshedPos?.first ?: (slot.qty + addQty)
-                    val nextEntry = refreshedPos?.second ?: slot.entryPrice
-                    slot = syncSlotPosition(
-                        slot.copy(plan = slot.plan.copy(pyramidCount = slot.plan.pyramidCount + 1)),
-                        nextQty to nextEntry,
-                        currentMark,
-                        cfg,
-                        filter
+                val equity = runCatching { exchange.equityBalance() }.getOrNull() ?: BigDecimal.ZERO
+                val addNotional = addQty * currentMark
+                val lev = BigDecimal.valueOf(cfg.leverage.coerceAtLeast(1).toLong())
+                val addMargin = addNotional.divide(lev, 8, RoundingMode.HALF_UP)
+                val roundTripCost = SizingUtils.effectiveRoundTripCost(cfg, slot.strategy)
+                val addRisk = addNotional * (BigDecimal.valueOf(slot.plan.slPct) + roundTripCost)
+                val currentMargin = state.slots.values.fold(BigDecimal.ZERO) { acc, s -> acc + s.marginUsdt }
+                val newTotalMargin = currentMargin + addMargin
+                val newSlotMargin = slot.marginUsdt + addMargin
+                val currentRisk = ProfitGuards.computeEffectiveOpenRisk(state.slots.values, cfg)
+                val hardCapHit = cfg.hardMarginCapUsdt > BigDecimal.ZERO && newTotalMargin > cfg.hardMarginCapUsdt
+                val perSlotCapHit = equity > BigDecimal.ZERO && newSlotMargin > equity * cfg.maxMarginFraction
+                val portfolioMarginHit = cfg.maxPortfolioMarginPct != null && equity > BigDecimal.ZERO &&
+                    newTotalMargin > equity * cfg.maxPortfolioMarginPct!!
+                val openRiskHit = equity > BigDecimal.ZERO && cfg.maxOpenRiskPct != null &&
+                    (currentRisk + addRisk) > equity * cfg.maxOpenRiskPct!!
+                val betaRiskBlock = if (equity > BigDecimal.ZERO) {
+                    InstitutionalRisk.checkBetaWeightedRiskCap(
+                        candidateSymbol = symbol,
+                        candidateSide = side,
+                        candidateRiskUsdt = addRisk,
+                        openSlots = state.slots.values.map { Triple(it.symbol, it.side, it.riskUsdt) },
+                        betaBySymbol = betaMapProvider(),
+                        equity = equity,
+                        maxPortfolioBetaRiskPct = cfg.maxPortfolioBetaRiskPct
                     )
-                    commit(state.copy(slots = state.slots + (key to slot)))
-                    onLog(LogLevel.INFO, "TRADE", "Pyramid +0.5x filled for $key (add=${DecimalMath.formatQty(addQty)}, total=${DecimalMath.formatQty(slot.qty)})", false)
-                    verifyAndProtectSlot(key, slot, exchange, cfg, filter, onLog, ::halt, ::closeSlot)
+                } else "Thiếu equity để kiểm tra pyramid"
+                val blockWhy = when {
+                    equity <= BigDecimal.ZERO -> "Equity không hợp lệ"
+                    hardCapHit -> "Vượt trần margin cứng (${DecimalMath.formatPlain(cfg.hardMarginCapUsdt)} USDT)"
+                    perSlotCapHit -> "Vượt trần margin mỗi slot"
+                    portfolioMarginHit -> "Vượt trần tổng margin danh mục"
+                    openRiskHit -> "Vượt trần rủi ro mở tối đa"
+                    betaRiskBlock != null -> betaRiskBlock
+                    else -> null
+                }
+                if (blockWhy != null) {
+                    onLog(LogLevel.INFO, "RISK", "Pyramid blocked for $key: $blockWhy", false)
+                } else {
+                    val addCid = newEngineOrderId("PY")
+                    var addAmbiguous = false
+                    val added = try {
+                        exchange.market(symbol, side, addQty, addCid, close = false)
+                        true
+                    } catch (exc: ExchangeException.Rejected) {
+                        onLog(LogLevel.WARN, "RISK", "Pyramid add-on rejected for $key: ${exc.message}", false)
+                        false
+                    } catch (exc: Exception) {
+                        addAmbiguous = true
+                        onLog(LogLevel.WARN, "RISK", "Pyramid add-on ambiguous for $key (${exc.message}) — locking pyramidCount and reconciling", false)
+                        false
+                    }
+                    if (added || addAmbiguous) {
+                        val refreshedPos = runCatching { exchange.positions()[symbol to side] }.getOrNull()
+                        val filledLikely = added || (refreshedPos != null && refreshedPos.first > slot.qty)
+                        val nextQty = if (filledLikely) (refreshedPos?.first ?: (slot.qty + addQty)) else slot.qty
+                        val nextEntry = if (filledLikely) (refreshedPos?.second ?: slot.entryPrice) else slot.entryPrice
+                        val updatedPlan = slot.plan.copy(
+                            pyramidCount = slot.plan.pyramidCount + 1,
+                            breakevenConfirmed = if (filledLikely) false else slot.plan.breakevenConfirmed
+                        )
+                        slot = if (filledLikely) {
+                            syncSlotPosition(
+                                slot.copy(plan = updatedPlan),
+                                nextQty to nextEntry,
+                                currentMark,
+                                cfg,
+                                filter
+                            )
+                        } else {
+                            slot.copy(plan = updatedPlan)
+                        }
+                        commit(state.copy(slots = state.slots + (key to slot)))
+                        if (filledLikely) {
+                            onLog(LogLevel.INFO, "TRADE", "Pyramid +0.5x filled for $key (add=${DecimalMath.formatQty(addQty)}, total=${DecimalMath.formatQty(slot.qty)})", false)
+                            val reProtected = verifyAndProtectSlot(key, slot, exchange, cfg, filter, onLog, ::halt, ::closeSlot)
+                            if (reProtected && ProfitGuards.isStopProtectingEntry(slot)) {
+                                slot = slot.copy(plan = slot.plan.copy(breakevenConfirmed = true))
+                                commit(state.copy(slots = state.slots + (key to slot)))
+                            } else {
+                                onLog(LogLevel.WARN, "RISK", "Pyramid add-on filled for $key nhưng SL mới chưa xác nhận phủ trên giá vốn trung bình", true)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -594,9 +663,16 @@ class TradingEngine(
         } else currentRegimeLabel(symbol, signalFrame, trendFrame, cfg)
         val (preFunding, _) = telemetryProvider(symbol)
         val preFlow = orderflowProvider(symbol)
+        val preBtcFrame = if (cfg.btcLeadLagEnabled) btcSignalFrameProvider() else null
+        val preBeta = if (cfg.btcLeadLagEnabled) {
+            betaMapProvider()[symbol] ?: preBtcFrame?.let { bf ->
+                InstitutionalRisk.computeBetaVsBtc(signalFrame.map { it.candle }, bf.map { it.candle })
+            } ?: 1.0
+        } else 1.0
         val resolved = TradingEnginePipelineHelper.resolveVoteWithGrid(
             symbol, strategies, found, signalFrame, trendFrame, cfg, preAdaptive,
-            nowMs = nowMs(), flow = preFlow, fundingRate = preFunding
+            nowMs = nowMs(), flow = preFlow, fundingRate = preFunding,
+            btcSignalFrame = preBtcFrame, betaVsBtc = preBeta
         ) { stratId -> memoryWeightFor(symbol, stratId, preAdaptive) }
         val detectedRegime = resolved.regime
         val detectedAdaptive = resolved.adaptiveRegime
@@ -847,9 +923,16 @@ class TradingEngine(
         } else currentRegimeLabel(symbol, signalFrame, trendFrame, cfg)
         val (preFunding, _) = telemetryProvider(symbol)
         val preFlow = orderflowProvider(symbol)
+        val preBtcFrame = if (cfg.btcLeadLagEnabled) btcSignalFrameProvider() else null
+        val preBeta = if (cfg.btcLeadLagEnabled) {
+            betaMapProvider()[symbol] ?: preBtcFrame?.let { bf ->
+                InstitutionalRisk.computeBetaVsBtc(signalFrame.map { it.candle }, bf.map { it.candle })
+            } ?: 1.0
+        } else 1.0
         val resolved = TradingEnginePipelineHelper.resolveVoteWithGrid(
             symbol, strategies, found, signalFrame, trendFrame, cfg, preAdaptive,
-            nowMs = nowMs(), flow = preFlow, fundingRate = preFunding
+            nowMs = nowMs(), flow = preFlow, fundingRate = preFunding,
+            btcSignalFrame = preBtcFrame, betaVsBtc = preBeta
         ) { stratId -> memoryWeightFor(symbol, stratId, preAdaptive) }
         val detectedRegime = resolved.regime
         val detectedAdaptive = resolved.adaptiveRegime

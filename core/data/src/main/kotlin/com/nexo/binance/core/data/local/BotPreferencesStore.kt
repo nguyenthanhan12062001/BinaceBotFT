@@ -127,7 +127,8 @@ class BotPreferencesStore(private val context: Context) {
             crowdPainSignalsEnabled = prefs[KEY_CROWD_PAIN] ?: false,
             earlyThesisDecayEnabled = prefs[KEY_EARLY_THESIS_DECAY] ?: false,
             pyramidingEnabled = prefs[KEY_PYRAMIDING] ?: false,
-            banditWeightingEnabled = prefs[KEY_BANDIT_WEIGHTING] ?: false
+            banditWeightingEnabled = prefs[KEY_BANDIT_WEIGHTING] ?: false,
+            btcLeadLagEnabled = prefs[KEY_BTC_LEAD_LAG] ?: false
         )
     }
 
@@ -297,6 +298,7 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_EARLY_THESIS_DECAY] = config.earlyThesisDecayEnabled
             p[KEY_PYRAMIDING] = config.pyramidingEnabled
             p[KEY_BANDIT_WEIGHTING] = config.banditWeightingEnabled
+            p[KEY_BTC_LEAD_LAG] = config.btcLeadLagEnabled
             val dtOvr = config.maxDailyTradesOverride
             if (dtOvr != null && dtOvr > 0) p[KEY_MAX_DAILY_TRADES_OVERRIDE] = dtOvr else p.remove(KEY_MAX_DAILY_TRADES_OVERRIDE)
             val cdOvr = config.cooldownMinutesOverride
@@ -414,5 +416,6 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_EARLY_THESIS_DECAY = booleanPreferencesKey("alpha_early_thesis_decay")
         private val KEY_PYRAMIDING = booleanPreferencesKey("alpha_pyramiding")
         private val KEY_BANDIT_WEIGHTING = booleanPreferencesKey("alpha_bandit_weighting")
+        private val KEY_BTC_LEAD_LAG = booleanPreferencesKey("alpha_btc_lead_lag")
     }
 }

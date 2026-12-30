@@ -233,6 +233,72 @@ object QuantAlphaEngine {
     }
 
     /**
+     * Layer 2 BTC Lead-Lag catch-up signal for high-beta altcoins (beta >= 1.30).
+     * Guards against false-lag by requiring aligned timestamps, a clean BTC impulse
+     * without rejection wick, non-decoupled alt price action, volume >= 0.85x avg,
+     * and non-opposing taker orderflow.
+     */
+    fun detectBtcLeadLag(
+        symbol: String,
+        signalFrame: List<AnalyzedCandle>,
+        btcSignalFrame: List<AnalyzedCandle>?,
+        betaVsBtc: Double,
+        flow: OrderflowSnapshot?,
+        cfg: BotConfig
+    ): CrowdPainSignal? {
+        if (!cfg.btcLeadLagEnabled) return null
+        if (symbol.equals("BTCUSDT", ignoreCase = true)) return null
+        if (betaVsBtc.isNaN() || betaVsBtc < 1.30) return null
+        if (btcSignalFrame == null || signalFrame.size < 5 || btcSignalFrame.size < 5) return null
+
+        val btcByTs = btcSignalFrame.takeLast(12).associateBy { it.candle.openTimeMs }
+        val altTail = signalFrame.takeLast(6)
+        val altCur = altTail.last()
+        val btcCur = btcByTs[altCur.candle.openTimeMs] ?: return null
+        val altPrev = altTail.getOrNull(altTail.size - 4) ?: return null
+        val btcPrev = btcByTs[altPrev.candle.openTimeMs] ?: return null
+        if (btcPrev.candle.close <= 0.0 || altPrev.candle.close <= 0.0) return null
+
+        val btcRet = (btcCur.candle.close / btcPrev.candle.close) - 1.0
+        val minImpulse = maxOf(0.008, (btcCur.atrPct ?: 0.004) * 1.5)
+        if (abs(btcRet) < minImpulse) return null
+
+        val btcSide = if (btcRet > 0.0) PositionSide.LONG else PositionSide.SHORT
+        val dir = if (btcSide == PositionSide.LONG) 1.0 else -1.0
+
+        // Reject BTC fakeout impulses with heavy opposing wick rejection.
+        val btcRange = (btcCur.candle.high - btcCur.candle.low).coerceAtLeast(1e-12)
+        val btcCloseLoc = ((btcCur.candle.close - btcCur.candle.low) / btcRange).coerceIn(0.0, 1.0)
+        if (btcSide == PositionSide.LONG && btcCloseLoc < 0.45) return null
+        if (btcSide == PositionSide.SHORT && btcCloseLoc > 0.55) return null
+
+        val altRet = (altCur.candle.close / altPrev.candle.close) - 1.0
+        val expectedAltDir = (btcRet * betaVsBtc) * dir
+        val actualAltDir = altRet * dir
+        // False-lag guard: reject altcoins already dumping/pumping strongly against BTC.
+        if (actualAltDir < -0.003) return null
+        // Must still be lagging (< 45% of beta-expected move) with >= 0.60% catch-up gap.
+        if (actualAltDir > expectedAltDir * 0.45) return null
+        val lagGap = expectedAltDir - actualAltDir
+        if (lagGap < 0.006) return null
+
+        // Require participation volume and non-opposing taker flow.
+        val volAvg = altCur.volumeAvg
+        if (volAvg != null && volAvg > 0.0 && altCur.candle.volume < volAvg * 0.85) return null
+        val taker = flow?.takerBuySellRatio
+        if (taker != null) {
+            if (btcSide == PositionSide.LONG && taker < 0.95) return null
+            if (btcSide == PositionSide.SHORT && taker > 1.05) return null
+        }
+
+        return CrowdPainSignal(
+            side = btcSide,
+            owner = StrategyId.MOMENTUM,
+            reason = "BTC Lead-Lag ${btcSide.id} (β=${"%.2f".format(betaVsBtc)}, BTC=${"%.2f".format(btcRet * 100)}%, Alt=${"%.2f".format(altRet * 100)}%, Gap=${"%.2f".format(lagGap * 100)}%)"
+        )
+    }
+
+    /**
      * Layer 3 Early Thesis Decay: cut stale breakout/sweep trades after 4 bars
      * when price stays pinned near entry (|R| < 0.20) with weak volume or ADX.
      */
