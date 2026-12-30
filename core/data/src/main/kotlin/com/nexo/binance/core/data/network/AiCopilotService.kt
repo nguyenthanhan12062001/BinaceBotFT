@@ -46,12 +46,13 @@ class AiCopilotService(
         openSlots: List<PositionSlot>,
         recentLogs: List<LogEvent>,
         persona: AiPersona,
-        customRules: List<AiCustomRule>
+        customRules: List<AiCustomRule>,
+        learningContext: String = ""
     ): Result<Pair<String, String>> {
         val contextPrompt = buildDynamicContextBlock(
             question, cfg, statusLabel, equity, upnl, dayPnlPct, drawdownPct,
             consecutiveLosses, cooldownStr, haltReason, newsGate, activeScreen,
-            activeSymbol, snapshot, openSlots, recentLogs, persona, customRules
+            activeSymbol, snapshot, openSlots, recentLogs, persona, customRules, learningContext
         )
         val gKey = geminiApiKeyProvider().trim().takeIf { it.isNotBlank() && it != "MY_GEMINI_API_KEY" }
         if (gKey != null) {
@@ -112,7 +113,8 @@ class AiCopilotService(
         openSlots: List<PositionSlot>,
         recentLogs: List<LogEvent>,
         persona: AiPersona,
-        customRules: List<AiCustomRule>
+        customRules: List<AiCustomRule>,
+        learningContext: String = ""
     ): String {
         val slotsText = if (openSlots.isEmpty()) "- (Không có vị thế mở)"
         else openSlots.joinToString("\n") {
@@ -123,6 +125,7 @@ class AiCopilotService(
         val snapLine = snapshot?.let {
             "Price=${fmt(it.price)} | ATR%=${fmt((it.atrPct ?: 0.0) * 100)} | ADX=${fmt(it.adx ?: 0.0)} | RSI=${fmt(it.rsi ?: 0.0)} | Funding=${it.fundingRate?.let { f -> String.format(Locale.US, "%.4f%%", f * 100) } ?: "-"} | Spread=${it.spreadPct?.let { s -> String.format(Locale.US, "%.3f%%", s * 100) } ?: "-"} | SkipHint=${it.skipHint}"
         } ?: "Không có snapshot cho $activeSymbol"
+        val learningBlock = if (learningContext.isNotBlank()) "\n- AI Self-Learning & Memory:\n$learningContext" else ""
 
         return """
 [LIVE_CONTEXT]
@@ -138,7 +141,7 @@ $slotsText
 $logsText
 - AI Persona: ${persona.labelVi} — ${persona.instructionVi}
 - User Custom Rules:
-$rulesText
+$rulesText$learningBlock
 [/LIVE_CONTEXT]
 
 Câu hỏi của người dùng: ${question.trim()}

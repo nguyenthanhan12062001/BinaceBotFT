@@ -48,6 +48,7 @@ fun AiControlCenterSheet(
     val scorecard by runtime.control.scorecard.snapshot.collectAsState()
     val rules by runtime.control.customRules.collectAsState()
     val memories by runtime.aiMemoriesFlow.collectAsState(initial = emptyList())
+    val health by runtime.ai.learningHealth.collectAsState()
     val allLogs by runtime.logsFlow.collectAsState(initial = emptyList())
     val aiTimeline = remember(allLogs) {
         allLogs.filter { it.tag.startsWith("AI") }.take(60)
@@ -58,6 +59,11 @@ fun AiControlCenterSheet(
     var newRuleText by remember { mutableStateOf("") }
     var fallbackKeyText by remember { mutableStateOf("") }
     var fallbackSavedNote by remember { mutableStateOf(if (runtime.control.hasFallbackApiKey()) "Đã lưu key trong Keystore" else "") }
+    var consolidateStatus by remember { mutableStateOf("") }
+
+    LaunchedEffect(section) {
+        if (section == 4) runtime.ai.refreshLearningHealth()
+    }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -252,27 +258,92 @@ fun AiControlCenterSheet(
                     }
 
                     4 -> {
+                        item {
+                            AiMemoryHealthCard(
+                                health = health,
+                                statusNote = consolidateStatus,
+                                onConsolidate = {
+                                    scope.launch {
+                                        val merged = runtime.consolidateAiMemories()
+                                        consolidateStatus = if (merged > 0) "Đã tối ưu $merged mục trí nhớ." else "Trí nhớ đang sạch, không có mục trùng."
+                                    }
+                                }
+                            )
+                        }
                         if (memories.isEmpty()) {
                             item { Text("Chưa có ký ức AI nào được lưu.", fontSize = 12.sp, color = BotColors.TextMuted, modifier = Modifier.padding(12.dp)) }
                         } else {
                             items(memories, key = { it.id }) { mem ->
                                 val isPinned = mem.status == "PINNED"
+                                val isVerified = mem.status == "VERIFIED"
+                                val isDemoted = mem.status == "DEMOTED"
+                                val badgeColor = when {
+                                    isPinned -> BotColors.Warning
+                                    isVerified -> BotColors.Profit
+                                    isDemoted -> BotColors.TextMuted
+                                    mem.status == "SHADOW" -> BotColors.Cyan
+                                    else -> BotDesignTokens.AiSecondary
+                                }
+                                val regLabel = remember(mem.metaJson) {
+                                    com.nexo.binance.core.data.runtime.AiLearningEngine.readMetaString(mem.metaJson, "regime")
+                                }
+                                val tagLabel = remember(mem.metaJson) {
+                                    com.nexo.binance.core.data.runtime.TradeLessonTag.fromRaw(
+                                        com.nexo.binance.core.data.runtime.AiLearningEngine.readMetaString(mem.metaJson, "tag")
+                                    )?.labelVi ?: ""
+                                }
+                                val effConf = remember(mem.confidence, mem.updatedAtMs, isPinned) {
+                                    com.nexo.binance.core.data.runtime.AiLearningEngine.decayedConfidence(mem.confidence, mem.updatedAtMs, isPinned = isPinned)
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (isPinned) BotColors.Warning.copy(alpha = 0.08f) else BotColors.SurfaceElevated)
+                                        .background(
+                                            when {
+                                                isPinned -> BotColors.Warning.copy(alpha = 0.08f)
+                                                isVerified -> BotColors.Profit.copy(alpha = 0.06f)
+                                                isDemoted -> BotColors.SurfaceElevated.copy(alpha = 0.5f)
+                                                else -> BotColors.SurfaceElevated
+                                            }
+                                        )
                                         .padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            "${if (isPinned) "[GHIM] " else ""}${mem.category} • ${mem.symbol}/${mem.strategyTag} (Conf ${mem.confidence}%)",
-                                            fontSize = 9.sp,
-                                            color = if (isPinned) BotColors.Warning else BotColors.Cyan,
-                                            fontFamily = MonoFontFamily
-                                        )
-                                        Text(mem.lessonVi, fontSize = 11.sp, color = BotColors.TextPrimary)
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(5.dp))
+                                                    .background(badgeColor.copy(alpha = 0.16f))
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    if (isPinned) "GHIM" else mem.status,
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = badgeColor,
+                                                    fontFamily = MonoFontFamily
+                                                )
+                                            }
+                                            Text(
+                                                "${mem.category} • ${mem.symbol}/${mem.strategyTag}${if (regLabel.isNotBlank()) " @$regLabel" else ""}",
+                                                fontSize = 9.sp,
+                                                color = BotColors.Cyan,
+                                                fontFamily = MonoFontFamily
+                                            )
+                                        }
+                                        Text(mem.lessonVi, fontSize = 11.sp, color = if (isDemoted) BotColors.TextMuted else BotColors.TextPrimary)
+                                        val statsStr = buildString {
+                                            append("Độ tin: ${effConf}%")
+                                            if (mem.usedCount > 0) append(" • Áp dụng: ${mem.winAfterApplied}/${mem.usedCount}W")
+                                            if (mem.hitCount > 1) append(" • Lặp ${mem.hitCount}x")
+                                            if (tagLabel.isNotBlank()) append(" • #$tagLabel")
+                                        }
+                                        Text(statsStr, fontSize = 9.sp, color = BotColors.TextSecondary, fontFamily = MonoFontFamily)
                                     }
                                     IconButton(
                                         onClick = { scope.launch { runtime.pinAiMemory(mem.id, !isPinned) } },
@@ -388,5 +459,101 @@ private fun AiTimelineRow(event: LogEvent, isLast: Boolean) {
             }
             Text(event.message, fontSize = 11.sp, color = BotColors.TextPrimary, lineHeight = 15.sp)
         }
+    }
+}
+
+@Composable
+private fun AiMemoryHealthCard(
+    health: com.nexo.binance.core.data.runtime.AiLearningHealthSnapshot,
+    statusNote: String,
+    onConsolidate: () -> Unit
+) {
+    val borderColor = if (health.isOverconfident) BotColors.Loss else BotColors.Cyan
+    SectionCard("Sức khỏe Trí nhớ AI (4 Tầng)", borderColor) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            HealthMiniStat("VERIFIED", "${health.verifiedCount}", BotColors.Profit, Modifier.weight(1f))
+            HealthMiniStat("SHADOW", "${health.shadowCount}", BotColors.Cyan, Modifier.weight(1f))
+            HealthMiniStat("CANDIDATE", "${health.candidateCount}", BotDesignTokens.AiSecondary, Modifier.weight(1f))
+            HealthMiniStat("DEMOTED", "${health.demotedCount}", BotColors.TextMuted, Modifier.weight(1f))
+        }
+        Text(
+            "AI đánh giá: ${health.aiEvaluatedCount} thật • ${health.aiTimeoutFallbackCount} fallback/timeout • ${health.activeWeightBuckets} bucket trọng số",
+            fontSize = 10.sp,
+            color = BotColors.TextSecondary,
+            fontFamily = MonoFontFamily
+        )
+        Text(
+            if (health.briefingSampleCount > 0) {
+                "Briefing 15p (kiểm 60p): ${health.briefingAccuracyPct.toInt()}% đúng (${health.briefingSampleCount} mẫu) • trọng số ${String.format(Locale.US, "%.2fx", health.briefingWeight)}"
+            } else {
+                "Briefing 15p: chưa đủ mẫu kiểm chứng 60p"
+            },
+            fontSize = 10.sp,
+            color = BotColors.TextPrimary,
+            fontFamily = MonoFontFamily
+        )
+        val activeBuckets = health.confidenceBuckets.filter { it.total > 0 }
+        if (activeBuckets.isNotEmpty()) {
+            Text(
+                "Hiệu chuẩn độ tự tin: " + activeBuckets.joinToString(" | ") { "${it.label}: ${it.wins}/${it.total} (${it.winRatePct.toInt()}%)" },
+                fontSize = 10.sp,
+                color = if (health.isOverconfident) BotColors.Loss else BotColors.Profit,
+                fontFamily = MonoFontFamily
+            )
+            if (health.isOverconfident) {
+                Text(
+                    "Cảnh báo tự tin ảo: AI tự tin ≥70% nhưng thắng <45% — hệ thống đang tự khóa tăng size.",
+                    fontSize = 10.sp,
+                    color = BotColors.Loss,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        if (health.topFailureTags.isNotEmpty()) {
+            Text(
+                "Lỗi lặp lại: " + health.topFailureTags.joinToString(", ") { "${it.first.labelVi} (${it.second})" },
+                fontSize = 10.sp,
+                color = BotColors.Warning
+            )
+        }
+        if (health.topWinTags.isNotEmpty()) {
+            Text(
+                "Mẫu thắng mạnh: " + health.topWinTags.joinToString(", ") { "${it.first.labelVi} (${it.second})" },
+                fontSize = 10.sp,
+                color = BotColors.Profit
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                statusNote.ifBlank { "Tự động gộp & làm sạch mỗi 10 lệnh đóng" },
+                fontSize = 9.sp,
+                color = BotColors.TextMuted,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = onConsolidate,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("ai_mem_consolidate")
+            ) {
+                Text("Gộp & làm sạch", fontSize = 10.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HealthMiniStat(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(color.copy(alpha = 0.08f))
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(value, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = color, fontFamily = MonoFontFamily)
+        Text(label, fontSize = 8.sp, color = BotColors.TextSecondary, fontFamily = MonoFontFamily)
     }
 }

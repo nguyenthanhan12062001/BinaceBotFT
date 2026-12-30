@@ -279,9 +279,11 @@ class GeminiRestClient(
         trades: List<ClosedTradeRecord>,
         cfg: BotConfig,
         manual: Boolean,
-        memoryContext: String = ""
+        memoryContext: String = "",
+        equityUsdt: Double? = null,
+        extraFeedback: String = ""
     ): Result<AiPostTradeAudit> = withContext(Dispatchers.IO) {
-        val prompt = AiAutopilotCodec.buildPostTradeAuditPrompt(trades, cfg, memoryContext)
+        val prompt = AiAutopilotCodec.buildPostTradeAuditPrompt(trades, cfg, memoryContext, equityUsdt, extraFeedback)
         val prio = if (manual) AiQuotaPriority.CRITICAL_OR_MANUAL else AiQuotaPriority.STANDARD_AUTO
         generateJson(prompt, maxTokens = 550, track = AiModelTrack.DEEP, priority = prio)
             .map { AiAutopilotCodec.parsePostTradeAudit(it) }

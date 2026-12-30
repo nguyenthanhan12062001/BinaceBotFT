@@ -100,6 +100,10 @@ class BotRuntimeManager(
     init {
         ai.gemini.personaRulesProvider = { control.buildPersonaRulesPrompt() }
         ai.gemini.fallbackJsonProvider = { s, p, m -> control.runFallbackJson(s, p, m) }
+        control.biasCache.setBriefingWeightProvider { ai.briefingWeight() }
+        control.learningContextProvider = { sym, sc, arena -> ai.buildCopilotLearningContext(sym, sc, arena) }
+        ai.setLearningPersistenceCallback { json -> scope.launch { prefs.saveAiLearningJson(json) } }
+        scope.launch { ai.importLearningJson(prefs.loadAiLearningJson()) }
         marketFeed.onLivePriceTick = { sym, price, ts ->
             pendingLivePrices[sym] = price
             pendingLiveTimes[sym] = ts
@@ -619,7 +623,10 @@ class BotRuntimeManager(
                     },
                     loadRecentTrades = { localStore.observeTrades().first() },
                     onAutoAudit = { audit -> _snapshot.value = _snapshot.value.copy(aiPostTradeAudit = audit) },
-                    biasCache = control.biasCache
+                    biasCache = control.biasCache,
+                    equityUsdt = equity.toDouble(),
+                    extraFeedback = listOf(control.scorecard.buildPromptFeedbackSummary(), control.buildArenaSummary())
+                        .filter { it.isNotBlank() }.joinToString("\n")
                 )
                 ai.checkTradeStarvationIfDue(
                     cfg = liveCfg,
@@ -1026,10 +1033,18 @@ class BotRuntimeManager(
         networkWakeChannel.trySend(Unit)
         logEvent(LogLevel.INFO, "BT", "Applied config [$interval | ${if (useMakerFee) "MAKER" else "TAKER"}]")
     }
-    suspend fun auditTradesWithAi(trades: List<ClosedTradeRecord>): Result<AiPostTradeAudit> =
-        ai.auditTradesManual(trades, prefs.getConfig()).onSuccess { audit ->
+    suspend fun auditTradesWithAi(trades: List<ClosedTradeRecord>): Result<AiPostTradeAudit> {
+        val extra = listOf(control.scorecard.buildPromptFeedbackSummary(), control.buildArenaSummary())
+            .filter { it.isNotBlank() }.joinToString("\n")
+        return ai.auditTradesManual(
+            trades = trades,
+            cfg = prefs.getConfig(),
+            equityUsdt = _snapshot.value.equity.takeIf { it > 0.0 },
+            extraFeedback = extra
+        ).onSuccess { audit ->
             _snapshot.value = _snapshot.value.copy(aiPostTradeAudit = audit, aiQuotaStatus = ai.quotaSummary())
         }
+    }
     suspend fun applyPostTradeAuditAdvice(audit: AiPostTradeAudit) {
         prefs.saveConfig(mergePostTradeAuditConfig(prefs.getConfig(), audit))
         logEvent(LogLevel.INFO, "AI", "Applied Post-Trade Coach config [${audit.suggestedInterval ?: "same"}]")
@@ -1052,11 +1067,13 @@ class BotRuntimeManager(
     }
     suspend fun pinAiMemory(id: Long, pinned: Boolean) = ai.pinMemory(id, pinned)
     suspend fun deleteAiMemory(id: Long) = ai.deleteMemory(id)
+    suspend fun consolidateAiMemories(): Int = ai.consolidateMemories()
     suspend fun clearAiMemories() {
         ai.clearMemories()
         control.biasCache.clear()
         control.scorecard.reset()
         prefs.saveScorecardJson("")
+        prefs.saveAiLearningJson("")
         logEvent(LogLevel.INFO, "AI", "Đã xóa toàn bộ dữ liệu học của AI")
     }
     suspend fun getCachedCandleSummary(symbols: List<String>): Int = symbols.sumOf { localStore.cachedCandleCount(it, "1m") }

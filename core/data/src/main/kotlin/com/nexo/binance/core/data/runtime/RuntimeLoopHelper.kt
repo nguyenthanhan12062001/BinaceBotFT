@@ -104,7 +104,15 @@ internal object RuntimeLoopHelper {
         }
         return when {
             aiAllowed -> {
-                val dec = ai.evaluatePreEntry(sym, side, strat, sigFrame, trFrame, newsGate, fund, sp, flow, failOpen = liveCfg.aiFailOpenOnError)
+                val curBrief = control?.biasCache?.currentBriefing()
+                val dec = ai.evaluatePreEntry(
+                    sym, side, strat, sigFrame, trFrame, newsGate, fund, sp, flow,
+                    failOpen = liveCfg.aiFailOpenOnError,
+                    cfg = liveCfg,
+                    scorecardFeedback = control?.scorecard?.buildPromptFeedbackSummary().orEmpty(),
+                    briefingBias = curBrief?.btcBias ?: com.nexo.binance.core.model.AiMarketBias.NEUTRAL,
+                    briefingRiskMult = curBrief?.riskBudgetMultiplier ?: 1.0
+                )
                 control?.biasCache?.updateFromEntryDecision(sym, side, dec)
                 control?.scorecard?.recordEvaluated(dec.allow)
                 if (!dec.allow) control?.scorecard?.recordBlocked(sym, side, strat, markPx, slPct, tpPct, estRiskUsdt, rtFeePct)
@@ -222,6 +230,7 @@ internal object RuntimeLoopHelper {
         control: AiControlFacade,
         prevEquityHistory: List<Double>
     ): Pair<List<Double>, Map<String, Map<String, Double>>> {
+        control.scorecard.evaluateAgainstCandles(analyzedMap.mapValues { (_, list) -> list.map { it.candle } })
         control.scorecard.evaluateAgainstPrices(snaps.associate { it.symbol to it.price })
         control.approvals.pruneExpired()
         val nextEq = (prevEquityHistory + equity).takeLast(30)

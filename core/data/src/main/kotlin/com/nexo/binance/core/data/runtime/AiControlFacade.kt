@@ -169,6 +169,16 @@ class AiControlFacade(
         _liqAlerts.value = alerts
     }
 
+    @Volatile var learningContextProvider: (suspend (String, String, String) -> String)? = null
+
+    fun buildArenaSummary(): String {
+        val board = _arenaBoard.value.filter { it.trades > 0 }
+        if (board.isEmpty()) return ""
+        return "SHADOW_ARENA: " + board.take(4).joinToString(" | ") {
+            "${it.labelVi}: ${it.trades}T WR=${it.winRatePct.toInt()}% PnL=${"%+.1f".format(it.netPnlUsdt)}$ DD=${"%.1f".format(it.maxDrawdownPct)}%"
+        }
+    }
+
     fun sendCopilotQuestion(
         question: String,
         cfg: BotConfig,
@@ -188,6 +198,9 @@ class AiControlFacade(
             val dayPnlPct = (snap.equity - dayStart) / dayStart * 100.0
             val peak = snap.engineState.peakEquity.toDouble().coerceAtLeast(1.0)
             val ddPct = ((peak - snap.equity) / peak * 100.0).coerceAtLeast(0.0)
+            val learningCtx = runCatching {
+                learningContextProvider?.invoke(activeSym, scorecard.buildPromptFeedbackSummary(), buildArenaSummary()).orEmpty()
+            }.getOrDefault("")
             val res = copilot.ask(
                 question = clean,
                 cfg = cfg,
@@ -206,7 +219,8 @@ class AiControlFacade(
                 openSlots = openSlots,
                 recentLogs = recentLogs,
                 persona = _overlayPrefs.value.persona,
-                customRules = _customRules.value
+                customRules = _customRules.value,
+                learningContext = learningCtx
             )
             res.onSuccess { (provider, reply) ->
                 _chatMessages.value = (_chatMessages.value + AiChatMessage(

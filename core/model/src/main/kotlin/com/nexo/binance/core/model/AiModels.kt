@@ -176,6 +176,7 @@ data class AiPostTradeAudit(
     val learnedRuleVi: String? = null,
     val learnedRuleScope: String? = null,
     val learnedCategory: String? = null,
+    val failureTag: String? = null,
     val generatedAtMs: Long = 0L
 )
 

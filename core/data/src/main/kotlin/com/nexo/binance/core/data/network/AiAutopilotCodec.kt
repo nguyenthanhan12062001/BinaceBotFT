@@ -180,10 +180,10 @@ Return STRICT JSON only:
         return """
 ${skillBlock}You are BotFT Regime Auto-Tuner. Recommend optimal BotConfig adjustments for the current market regime, avoiding configs that failed in LONG-TERM MEMORY and leaning into verified WIN_PATTERNs. Your proposal will be backtest-verified automatically before being applied.
 Allowed targetInterval: "1m", "5m", "15m", "30m", "1h".
-Allowed targetPreset: null | "ACTIVE_OVERNIGHT" | "HYPER_SCALP" | "GROWTH_RUNNER" | "CONSERVATIVE". Use "ACTIVE_OVERNIGHT" when night/quiet ATR stays low and range/mean-reversion fits best.
+Allowed targetPreset: null | "ACTIVE_OVERNIGHT" | "HYPER_SCALP" | "GROWTH_RUNNER" | "CONSERVATIVE" | "QUANT_ALPHA". Use "ACTIVE_OVERNIGHT" when night/quiet ATR stays low and range/mean-reversion fits best.
 Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION", "VOLATILITY_SPIKE".
 
-CURRENT CONFIG: preset=${cfg.activeScenarioPreset?.name ?: "CUSTOM"}, tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, fee=${cfg.entryOrderType.name}, strict=${cfg.strictEntryFiltersEnabled}, runner=${cfg.runnerModeEnabled}, partialTpR=${cfg.partialTpR}
+CURRENT CONFIG: preset=${cfg.activeScenarioPreset?.name ?: "CUSTOM"}, tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, btcLeadLag=${cfg.btcLeadLagEnabled}, fee=${cfg.entryOrderType.name}, strict=${cfg.strictEntryFiltersEnabled}, runner=${cfg.runnerModeEnabled}, partialTpR=${cfg.partialTpR}
 LIVE SNAPSHOTS:
 $snapDesc
 RECENT SKIP HINTS: $skips
@@ -252,16 +252,23 @@ Return STRICT JSON only:
     fun buildPostTradeAuditPrompt(
         trades: List<ClosedTradeRecord>,
         cfg: BotConfig,
-        memoryContext: String = ""
+        memoryContext: String = "",
+        equityUsdt: Double? = null,
+        extraFeedback: String = ""
     ): String {
         val sample = trades.take(20).joinToString("\n") { t ->
             val exc = if (t.mfePct > 0.0 || t.maePct > 0.0) " mfe=+${fmt(t.mfePct)}% mae=-${fmt(t.maePct)}%" else ""
             val regTag = if (t.regime.isNotBlank()) " regime=${t.regime}" else ""
             "- ${t.symbol} ${t.side.id} [${t.strategy.displayLabel}]$regTag tf=${t.signalInterval.ifBlank { cfg.signalInterval }} fee=${t.feeTier} net=${fmt(t.netPnl)} feeCost=${fmt(t.feeUsdt)}$exc reason=${t.exitReason}"
         }
-        val stats = com.nexo.binance.core.engine.AnalyticsCalculator.compute(trades, cfg.paperBalance.toDouble())
-        val diagLine = "DIAGNOSTICS: Win=${fmt(stats.winRatePct)}% PF=${fmt(stats.profitFactor)} AvgMFE=+${fmt(stats.avgMfePct)}% AvgMAE=-${fmt(stats.avgMaePct)}% FeeDrag=${fmt(stats.feeDragPct)}% Expectancy=${String.format(java.util.Locale.US, "%+.2fR", stats.expectancyR)}"
-        val memBlock = if (memoryContext.isNotBlank()) "\n$memoryContext\n" else ""
+        val refEquity = equityUsdt?.takeIf { it > 0.0 } ?: cfg.paperBalance.toDouble()
+        val stats = com.nexo.binance.core.engine.AnalyticsCalculator.compute(trades, refEquity)
+        val diagLine = "DIAGNOSTICS (eq=${fmt(refEquity)}$): Win=${fmt(stats.winRatePct)}% PF=${fmt(stats.profitFactor)} AvgMFE=+${fmt(stats.avgMfePct)}% AvgMAE=-${fmt(stats.avgMaePct)}% FeeDrag=${fmt(stats.feeDragPct)}% Expectancy=${String.format(java.util.Locale.US, "%+.2fR", stats.expectancyR)}"
+        val quantDiag = com.nexo.binance.core.data.runtime.AiLearningEngine.buildQuantitativeDiagnostics(trades)
+        val extraBlock = listOf(quantDiag, extraFeedback.trim(), memoryContext.trim())
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+        val memBlock = if (extraBlock.isNotBlank()) "\n$extraBlock\n" else ""
 
         val lossStreak = trades.take(3).count { it.netPnl < 0 } >= 2
         val skill = if (lossStreak) {
@@ -273,12 +280,13 @@ Return STRICT JSON only:
 
         return """
 ${skillBlock}You are BotFT Post-Trade Coach & Dual Learner. Audit BOTH:
-1) Loss causes (fee drag, chasing, premature exits vs AvgMFE, tight SL stopped by AvgMAE, fighting trend/liquidation).
+1) Loss causes (fee drag, false breakout, chasing, counter-BTC/Lead-Lag, tight SL vs AvgMAE, premature exits vs AvgMFE, funding squeeze).
 2) Strong winning edges (what generated clean profitable R trades so we can repeat them!).
 Allowed suggestedInterval: null | "1m" | "5m" | "15m".
 Allowed strategies: "TREND", "MOMENTUM", "MEAN_REVERSION", "SQUEEZE", "LIQUIDITY_SWEEP", "VWAP_REVERSION", "VOLATILITY_SPIKE".
+Allowed failure_tag: "FALSE_BREAKOUT"|"COUNTER_BTC"|"LATE_CHASE"|"SL_TOO_TIGHT_NOISE"|"EARLY_EXIT_LOW_TP"|"FEE_DRAG"|"FUNDING_SQUEEZE"|"NEWS_SHOCK"|"WIN_CLEAN_MOMENTUM"|"WIN_RANGE_FADE"|"WIN_TRAIL_RUNNER"|"GENERIC_LOSS"|"GENERIC_WIN".
 
-CURRENT CONFIG: tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, entryOrder=${cfg.entryOrderType.name}, makerTp=${cfg.makerTpEnabled}, runner=${cfg.runnerModeEnabled}
+CURRENT CONFIG: preset=${cfg.activeScenarioPreset?.name ?: "CUSTOM"}, tf=${cfg.signalInterval}, strategies=${cfg.activeStrategies.joinToString { it.name }}, btcLeadLag=${cfg.btcLeadLagEnabled}, entryOrder=${cfg.entryOrderType.name}, makerTp=${cfg.makerTpEnabled}, runner=${cfg.runnerModeEnabled}
 $diagLine
 RECENT CLOSED TRADES (${trades.size} total, showing up to 20):
 $sample
@@ -292,8 +300,9 @@ Return STRICT JSON only (concise Vietnamese):
   "suggestedStrategies": ["TREND", "VWAP_REVERSION"] | null,
   "suggestedMaker": true | false | null,
   "learned_category": "WIN_PATTERN" | "MISTAKE" | "LESSON",
+  "failure_tag": "FALSE_BREAKOUT",
   "learned_rule_vi": "1 câu quy tắc ngắn gọn (rút từ sai lầm hoặc mẫu lãi tốt) để ghi nhớ dài hạn",
-  "learned_rule_scope": "ALL:ALL" | "BTCUSDT:TREND" | "ETHUSDT:MEAN_REVERSION"
+  "learned_rule_scope": "ALL:ALL" | "BTCUSDT:TREND:QUIET_RANGE" | "ETHUSDT:MEAN_REVERSION:CLEAN_TREND"
 }
         """.trimIndent()
     }
@@ -317,6 +326,9 @@ Return STRICT JSON only (concise Vietnamese):
         val rule = json.optString("learned_rule_vi", "").trim().takeIf { it.isNotBlank() && it != "null" }
         val scope = json.optString("learned_rule_scope", "").trim().takeIf { it.isNotBlank() && it != "null" }
         val cat = json.optString("learned_category", "").trim().uppercase().takeIf { it in setOf("WIN_PATTERN", "MISTAKE", "LESSON") }
+        val fTag = com.nexo.binance.core.data.runtime.TradeLessonTag.fromRaw(
+            json.optString("failure_tag", "").takeIf { it.isNotBlank() && it != "null" }
+        )?.name
 
         return AiPostTradeAudit(
             summaryVi = json.optString("summary_vi", ""),
@@ -328,6 +340,7 @@ Return STRICT JSON only (concise Vietnamese):
             learnedRuleVi = rule,
             learnedRuleScope = scope,
             learnedCategory = cat,
+            failureTag = fTag,
             generatedAtMs = System.currentTimeMillis()
         )
     }

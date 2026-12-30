@@ -313,6 +313,13 @@ class BotPreferencesStore(private val context: Context) {
         context.botPrefsDataStore.edit { it[KEY_AI_SCORECARD_JSON] = json }
     }
 
+    suspend fun loadAiLearningJson(): String =
+        context.botPrefsDataStore.data.first()[KEY_AI_LEARNING_JSON].orEmpty()
+
+    suspend fun saveAiLearningJson(json: String) {
+        context.botPrefsDataStore.edit { it[KEY_AI_LEARNING_JSON] = json }
+    }
+
     companion object {
         private val KEY_LANGUAGE = stringPreferencesKey("app_language")
         private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
@@ -411,6 +418,7 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_COOLDOWN_MINUTES_OVERRIDE = intPreferencesKey("cooldown_minutes_override")
         private val KEY_AI_FAIL_OPEN = booleanPreferencesKey("ai_fail_open_on_error")
         private val KEY_AI_SCORECARD_JSON = stringPreferencesKey("ai_scorecard_json")
+        private val KEY_AI_LEARNING_JSON = stringPreferencesKey("ai_learning_json")
         private val KEY_SESSION_PLAYBOOK = booleanPreferencesKey("alpha_session_playbook")
         private val KEY_CROWD_PAIN = booleanPreferencesKey("alpha_crowd_pain")
         private val KEY_EARLY_THESIS_DECAY = booleanPreferencesKey("alpha_early_thesis_decay")

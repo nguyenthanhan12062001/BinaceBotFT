@@ -54,8 +54,30 @@ class AiRuntimeCoordinator(
     private var gateJob: Job? = null
     private val _activeThought = MutableStateFlow(AiActiveThought())
     val activeThought: StateFlow<AiActiveThought> = _activeThought.asStateFlow()
+    private val _learningHealth = MutableStateFlow(AiLearningHealthSnapshot())
+    val learningHealth: StateFlow<AiLearningHealthSnapshot> = _learningHealth.asStateFlow()
     private val memory = AiMemoryManager(localStore)
     private val autopilot = AiAutopilotCoordinator(gemini, localStore, memory, onLog, ::updateThought)
+
+    fun setLearningPersistenceCallback(cb: (String) -> Unit) = autopilot.setLearningPersistenceCallback(cb)
+    fun importLearningJson(raw: String) {
+        autopilot.importLearningJson(raw)
+        scope.launch { refreshLearningHealth() }
+    }
+    fun briefingWeight(): Double = autopilot.briefingWeight()
+    suspend fun refreshLearningHealth() {
+        _learningHealth.value = autopilot.buildHealthSnapshot()
+    }
+    suspend fun consolidateMemories(): Int {
+        val count = autopilot.consolidateMemories()
+        refreshLearningHealth()
+        return count
+    }
+    suspend fun buildCopilotLearningContext(
+        activeSymbol: String,
+        scorecardFeedback: String,
+        arenaSummary: String
+    ): String = autopilot.buildCopilotLearningContext(activeSymbol, scorecardFeedback, arenaSummary)
 
     fun updateThought(isThinking: Boolean, tag: String, labelVi: String, tone: AiThoughtTone) {
         _activeThought.value = AiActiveThought(
@@ -124,6 +146,7 @@ class AiRuntimeCoordinator(
         return gemini.evaluateNewsGate(news.headlines, news.activeSourceCount, snapshots, news.macroCount, memCtx, isAuto = isAuto)
             .onSuccess { status ->
                 memory.recordMacroThesis(status, btcPx)
+                refreshLearningHealth()
                 val tone = when {
                     status.pauseRecommended || status.riskLevel.name == "HIGH" -> AiThoughtTone.WARNING
                     else -> AiThoughtTone.POSITIVE
@@ -160,14 +183,27 @@ class AiRuntimeCoordinator(
 
     fun strategyWeightFor(symbol: String, strategy: StrategyId, regime: String = ""): Double =
         autopilot.strategyWeightFor(symbol, strategy, regime)
-    suspend fun refreshMemoryWeights() = autopilot.refreshMemoryWeights()
-    suspend fun onTradeClosed(closed: ClosedTradeRecord) = autopilot.onTradeClosed(closed)
-    suspend fun pinMemory(id: Long, pinned: Boolean) = localStore.pinAiMemory(id, pinned)
-    suspend fun deleteMemory(id: Long) = localStore.deleteAiMemory(id)
+    suspend fun refreshMemoryWeights() {
+        autopilot.refreshMemoryWeights()
+        refreshLearningHealth()
+    }
+    suspend fun onTradeClosed(closed: ClosedTradeRecord) {
+        autopilot.onTradeClosed(closed)
+        refreshLearningHealth()
+    }
+    suspend fun pinMemory(id: Long, pinned: Boolean) {
+        localStore.pinAiMemory(id, pinned)
+        refreshLearningHealth()
+    }
+    suspend fun deleteMemory(id: Long) {
+        localStore.deleteAiMemory(id)
+        refreshLearningHealth()
+    }
     suspend fun clearMemories() {
         localStore.clearAiMemories()
         autopilot.clearCaches()
         com.nexo.binance.core.engine.QuantAlphaEngine.globalBandit.reset()
+        refreshLearningHealth()
     }
 
     suspend fun buildBacktestFromPrompt(
@@ -193,10 +229,14 @@ class AiRuntimeCoordinator(
         fundingRate: Double?,
         spreadPct: Double?,
         orderflow: OrderflowSnapshot? = null,
-        failOpen: Boolean = true
+        failOpen: Boolean = true,
+        cfg: BotConfig = BotConfig(),
+        scorecardFeedback: String = "",
+        briefingBias: com.nexo.binance.core.model.AiMarketBias = com.nexo.binance.core.model.AiMarketBias.NEUTRAL,
+        briefingRiskMult: Double = 1.0
     ): AiEntryDecision = autopilot.evaluatePreEntry(
-        symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, orderflow, failOpen
-    )
+        symbol, side, strategy, signalFrame, trendFrame, newsStatus, fundingRate, spreadPct, orderflow, failOpen, cfg, scorecardFeedback, briefingBias, briefingRiskMult
+    ).also { scope.launch { refreshLearningHealth() } }
 
     fun evaluateShadowEntryAsync(
         symbol: String,
@@ -249,10 +289,16 @@ class AiRuntimeCoordinator(
         trades: List<ClosedTradeRecord>,
         cfg: BotConfig,
         onAudit: (AiPostTradeAudit) -> Unit
-    ) = autopilot.maybeAutoAuditOnLossStreak(consecutiveLosses, trades, cfg, onAudit)
+    ) = autopilot.maybeAutoAuditOnLossStreakOrPeriodic(consecutiveLosses, trades, cfg, onAudit)
 
-    suspend fun auditTradesManual(trades: List<ClosedTradeRecord>, cfg: BotConfig): Result<AiPostTradeAudit> =
-        autopilot.auditTradesManual(trades, cfg)
+    suspend fun auditTradesManual(
+        trades: List<ClosedTradeRecord>,
+        cfg: BotConfig,
+        equityUsdt: Double? = null,
+        extraFeedback: String = ""
+    ): Result<AiPostTradeAudit> = autopilot.auditTradesManual(trades, cfg, equityUsdt, extraFeedback).also {
+        refreshLearningHealth()
+    }
 
     internal suspend fun scanSmartWatchlistIfDue(
         cfg: BotConfig,
@@ -277,11 +323,14 @@ class AiRuntimeCoordinator(
         onSmartPicks: suspend (List<SmartScanPick>) -> Unit,
         loadRecentTrades: suspend () -> List<ClosedTradeRecord>,
         onAutoAudit: (AiPostTradeAudit) -> Unit,
-        biasCache: AiContextBiasCache? = null
+        biasCache: AiContextBiasCache? = null,
+        equityUsdt: Double? = null,
+        extraFeedback: String = ""
     ) = autopilot.runCycle(
         cfg, slots, consecutiveLosses, analyzedMap, snaps, newsGate, restClient, localStore,
-        marketFeed, applyWatchAdvice, onVerifiedTunerApply, onTunerProposalOnly, onSmartPicks, loadRecentTrades, onAutoAudit, biasCache
-    )
+        marketFeed, applyWatchAdvice, onVerifiedTunerApply, onTunerProposalOnly, onSmartPicks,
+        loadRecentTrades, onAutoAudit, biasCache, equityUsdt, extraFeedback
+    ).also { refreshLearningHealth() }
 
     internal suspend fun checkTradeStarvationIfDue(
         cfg: BotConfig,

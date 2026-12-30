@@ -81,7 +81,7 @@ class AiScorecardTracker {
             val hitTp = if (o.side == PositionSide.LONG) px >= o.tpPrice else px <= o.tpPrice
             val hitSl = if (o.side == PositionSide.LONG) px <= o.slPrice else px >= o.slPrice
             if (hitTp || hitSl) {
-                outcomes[i] = o.copy(resolved = true, hitTp = hitTp, resolvedAtMs = now)
+                outcomes[i] = o.copy(resolved = true, hitTp = if (hitSl) false else true, resolvedAtMs = now)
                 changed = true
             }
         }
@@ -89,6 +89,49 @@ class AiScorecardTracker {
             publish()
             persist()
         }
+    }
+
+    /**
+     * Evaluates pending blocked entries against OHLC candle wicks so SL/TP hits
+     * occurring while the app slept or reconnected are still captured accurately.
+     * Uses conservative SL-first tie-breaking when both wicks touch on the same bar.
+     */
+    fun evaluateAgainstCandles(
+        candlesBySymbol: Map<String, List<com.nexo.binance.core.model.Candle>>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        var changed = false
+        for (i in outcomes.indices) {
+            val o = outcomes[i]
+            if (o.resolved) continue
+            val candles = candlesBySymbol[o.symbol] ?: continue
+            for (c in candles) {
+                // Only inspect candles that closed after the blocked signal was created.
+                val barEndMs = if (c.closeTimeMs > 0L) c.closeTimeMs else c.openTimeMs
+                if (barEndMs < o.createdAtMs) continue
+                val hitSl = if (o.side == PositionSide.LONG) c.low <= o.slPrice else c.high >= o.slPrice
+                val hitTp = if (o.side == PositionSide.LONG) c.high >= o.tpPrice else c.low <= o.tpPrice
+                if (hitSl || hitTp) {
+                    outcomes[i] = o.copy(resolved = true, hitTp = if (hitSl) false else true, resolvedAtMs = nowMs)
+                    changed = true
+                    break
+                }
+            }
+        }
+        if (changed) {
+            publish()
+            persist()
+        }
+    }
+
+    fun buildPromptFeedbackSummary(): String {
+        val snap = _snapshot.value
+        val resolved = snap.savedCount + snap.missedCount
+        if (resolved < 3) return ""
+        val warn = if (snap.overBlockingWarning) {
+            " WARNING: OVER-BLOCKING (>55% blocked trades would have won) — prefer trimming riskScale instead of hard allow=false!"
+        } else ""
+        return "AI_SCORECARD: blocked=${snap.blockedCount} (saved=${snap.savedCount} +${"%.1f".format(snap.savedUsdt)}$, missed=${snap.missedCount} -${"%.1f".format(snap.missedUsdt)}$, net=${"%+.1f".format(snap.netValueAddedUsdt)}$, blockedWR=${"%.0f".format(snap.blockedWinRatePct)}%).$warn"
     }
 
     fun exportJson(): String {
