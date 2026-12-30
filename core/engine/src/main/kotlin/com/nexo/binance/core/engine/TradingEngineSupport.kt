@@ -125,8 +125,8 @@ internal fun computeDecayedTpPct(
     slPct: Double,
     feeFloor: Double
 ): Double {
-    if (elapsedRatio < 0.50 || currentTpPct <= feeFloor) return currentTpPct
-    val reduction = (elapsedRatio - 0.50).coerceIn(0.0, 0.35)
+    if (elapsedRatio < 0.65 || currentTpPct <= feeFloor) return currentTpPct
+    val reduction = (elapsedRatio - 0.65).coerceIn(0.0, 0.20)
     return maxOf(feeFloor, currentTpPct * (1.0 - reduction))
 }
 
@@ -148,15 +148,13 @@ internal fun evaluateTimeDecayExit(
     if (maxOpenMs <= 0L) return TimeDecayEvaluation()
     val elapsedMs = (nowMs - slot.openTimeMs).coerceAtLeast(0L)
     val ratio = elapsedMs.toDouble() / maxOpenMs.toDouble()
-    if (ratio < 0.50) return TimeDecayEvaluation()
+    if (ratio < 0.65) return TimeDecayEvaluation()
 
     val dir = if (slot.side == PositionSide.LONG) 1.0 else -1.0
     val favRet = (currentMark.toDouble() / slot.entryPrice.toDouble() - 1.0) * dir
-    val feeFloor = maxOf(
-        SizingUtils.lossRoundTripCost(cfg, slot.strategy).toDouble() + 0.0008,
-        slot.plan.slPct * 0.28
-    )
-    if (ratio >= 0.75 && favRet >= feeFloor) {
+    val lossCost = SizingUtils.lossRoundTripCost(cfg, slot.strategy).toDouble()
+    val feeFloor = maxOf(lossCost * 3.0, slot.plan.slPct * 1.05)
+    if (ratio >= 0.85 && favRet >= feeFloor) {
         return TimeDecayEvaluation(closeReason = "time_decay_roi")
     }
     val nextTp = computeDecayedTpPct(ratio, slot.plan.tpPct, slot.plan.slPct, feeFloor)

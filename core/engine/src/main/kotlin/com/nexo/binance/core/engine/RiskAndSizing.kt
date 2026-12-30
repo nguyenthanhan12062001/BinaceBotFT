@@ -201,7 +201,7 @@ object SizingUtils {
         if (distPct <= 0.0 || distPct >= plan.tpPct) return plan
         val rtCost = expectedWorthCost(config, strategy).toDouble()
         val targetCandidate = distPct * 1.05
-        if (targetCandidate / plan.slPct >= 0.95 && targetCandidate >= rtCost * 2.4) {
+        if (targetCandidate / plan.slPct >= 1.25 && targetCandidate >= rtCost * 3.0) {
             return plan.copy(tpPct = targetCandidate)
         }
         return plan
@@ -355,7 +355,7 @@ object SizingUtils {
         if (entry <= BigDecimal.ZERO || price <= BigDecimal.ZERO || plan.slPct <= 0.0) return false
         val effBeR = effectiveBreakevenR(config, strategy)
         val lossCost = lossRoundTripCost(config, strategy).toDouble()
-        val minCushion = maxOf(0.0010, plan.slPct * 0.25)
+        val minCushion = maxOf(0.0010, plan.slPct * 0.30)
         val requiredMove = maxOf(plan.slPct * effBeR.coerceAtLeast(0.5), lossCost + minCushion)
         val dir = if (side == PositionSide.LONG) 1.0 else -1.0
         return (price.toDouble() / entry.toDouble() - 1.0) * dir + 1e-12 >= requiredMove
@@ -372,12 +372,12 @@ object SizingUtils {
         if (entry <= BigDecimal.ZERO) return false
         val baseR = if (config.runnerModeEnabled) 1.5 else config.partialTpR.coerceIn(0.6, 1.5)
         val rawRMult = when (strategy?.exitGroup) {
-            com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION -> minOf(baseR, 1.0)
+            com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION -> minOf(baseR, 1.20)
             else -> baseR
         }
         // Avoid triggering partial TP at/above full TP (e.g. Mean Reversion RR 1.5 in runner mode).
         val maxUsefulR = if (plan.slPct > 0.0) (plan.tpPct / plan.slPct) * 0.75 else rawRMult
-        val rMult = minOf(rawRMult, maxOf(0.6, maxUsefulR))
+        val rMult = minOf(rawRMult, maxOf(0.85, maxUsefulR))
         val dir = if (side == PositionSide.LONG) 1.0 else -1.0
         return (price.toDouble() / entry.toDouble() - 1.0) * dir + 1e-12 >= plan.slPct * rMult
     }

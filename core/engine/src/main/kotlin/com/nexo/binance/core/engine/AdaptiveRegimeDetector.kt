@@ -109,7 +109,6 @@ object AdaptiveRegimeDetector {
                 StrategyId.LIQUIDITY_SWEEP -> if (cfg.antiCrowdMode) 1.30 else 1.05
                 StrategyId.SQUEEZE -> 0.85
                 StrategyId.SESSION_ORB -> 0.75
-                StrategyId.MOMENTUM -> 0.70
                 else -> 0.0
             }
             AdaptiveRegime.SQUEEZE_COIL -> when (strategy) {

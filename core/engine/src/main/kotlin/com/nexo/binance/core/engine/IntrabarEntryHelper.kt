@@ -25,8 +25,15 @@ data class IntrabarCandidate(
  * and rate-limits duplicate attempts per (symbol, barOpenTime, side).
  */
 object IntrabarEntryHelper {
-    const val MIN_PROGRESS = 0.35
-    const val IMPULSE_ATR_MULT = 1.40
+    const val MIN_PROGRESS = 0.50
+    const val IMPULSE_ATR_MULT = 1.65
+    private val ALLOWED_STRATEGIES = setOf(
+        StrategyId.TREND,
+        StrategyId.MOMENTUM,
+        StrategyId.SQUEEZE,
+        StrategyId.SESSION_ORB,
+        StrategyId.VOLATILITY_SPIKE
+    )
 
     fun evaluateCandidate(
         symbol: String,
@@ -44,6 +51,8 @@ object IntrabarEntryHelper {
         memoryWeightProvider: (StrategyId) -> Double = { 1.0 }
     ): IntrabarCandidate? {
         if (!cfg.intrabarEntryEnabled || strategies.isEmpty()) return null
+        val impulseStrategies = strategies.filter { it.id in ALLOWED_STRATEGIES }
+        if (impulseStrategies.isEmpty()) return null
         if (closedSeries.isEmpty() || displaySeries.size <= closedSeries.size) return null
 
         val formingAc = displaySeries.last()
@@ -63,14 +72,14 @@ object IntrabarEntryHelper {
         if (progress < MIN_PROGRESS && !strongImpulse) return null
 
         val normVol = minOf(
-            formingAc.candle.volume / progress.coerceIn(0.30, 1.0),
-            formingAc.candle.volume * 2.5
+            formingAc.candle.volume / progress.coerceIn(0.65, 1.0),
+            formingAc.candle.volume * 1.50
         )
         val normalizedLast = formingAc.copy(candle = formingAc.candle.copy(volume = normVol))
         val evalSeries = displaySeries.dropLast(1) + normalizedLast
 
         val profile = cfg.activeProfile
-        val found = strategies.associateWith { it.generateSignal(evalSeries, trendFrame, profile, cfg) }
+        val found = impulseStrategies.associateWith { it.generateSignal(evalSeries, trendFrame, profile, cfg) }
         val preAdaptive = if (evalSeries.size >= 30) {
             AdaptiveRegimeDetector.detect(evalSeries, trendFrame?.lastOrNull(), cfg).name
         } else {
@@ -78,7 +87,7 @@ object IntrabarEntryHelper {
         }
         val resolved = TradingEnginePipelineHelper.resolveVoteWithGrid(
             symbol = symbol,
-            strategies = strategies,
+            strategies = impulseStrategies,
             found = found,
             signalFrame = evalSeries,
             trendFrame = trendFrame,
@@ -93,6 +102,11 @@ object IntrabarEntryHelper {
         )
         val vote = resolved.vote ?: return null
         val owner = vote.agreeing.firstOrNull() ?: return null
+
+        // Require forming bar conviction (reject mid-candle fakeout wicks reversing back into range).
+        val closeLoc = closeLocationRatio(formingAc.candle)
+        if (vote.side == PositionSide.LONG && closeLoc < 0.65) return null
+        if (vote.side == PositionSide.SHORT && closeLoc > 0.35) return null
 
         val cacheKey = "${symbol.uppercase()}:$openTime:${vote.side.id}"
         val minReattemptMs = maxOf(90_000L, intervalMs / 4L)

@@ -302,8 +302,8 @@ object QuantAlphaEngine {
     }
 
     /**
-     * Layer 3 Early Thesis Decay: cut stale breakout/sweep trades after 4 bars
-     * when price stays pinned near entry (|R| < 0.20) with weak volume or ADX.
+     * Layer 3 Early Thesis Decay: cut stale trend/breakout trades after 6 bars only when
+     * already drifting negative (curR < -0.10) with both weak volume and weak ADX.
      */
     fun shouldDecayEarly(
         slot: PositionSlot,
@@ -317,18 +317,18 @@ object QuantAlphaEngine {
         val isDecayEligible = slot.strategy.exitGroup == StrategyExitGroup.TREND_FOLLOWING
         if (!isDecayEligible) return false
         if (slot.entryPrice <= BigDecimal.ZERO || slot.plan.slPct <= 0.0) return false
-        val minHeldMs = 4L * cfg.activeProfile.intervalMinutes * 60_000L
+        val minHeldMs = 6L * cfg.activeProfile.intervalMinutes * 60_000L
         if (nowMs - slot.openTimeMs < minHeldMs) return false
         val dir = if (slot.side == PositionSide.LONG) 1.0 else -1.0
         val ret = (currentMark.toDouble() / slot.entryPrice.toDouble() - 1.0) * dir
         val curR = ret / slot.plan.slPct
-        if (abs(curR) >= 0.20) return false
+        if (curR >= -0.10) return false
         val weakVol = lastCandle?.let { ac ->
             val avg = ac.volumeAvg
-            avg != null && avg > 0.0 && ac.candle.volume < avg * 0.85
+            avg != null && avg > 0.0 && ac.candle.volume < avg * 0.80
         } ?: false
-        val weakAdx = lastCandle?.adx?.let { it < 18.0 } ?: true
-        return weakVol || weakAdx
+        val weakAdx = lastCandle?.adx?.let { it < 16.0 } ?: false
+        return weakVol && weakAdx
     }
 
     fun probeEntryScale(cfg: BotConfig): Double = SmartScalpLadder.effectiveProbeScale(cfg)

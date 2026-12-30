@@ -16,7 +16,10 @@ import com.nexo.binance.core.model.EntryOrderType
 import com.nexo.binance.core.model.EquityPoint
 import com.nexo.binance.core.model.PositionSide
 import com.nexo.binance.core.model.StrategyId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -82,7 +85,7 @@ object BacktestEngine {
         candlesBySymbol: Map<String, List<Candle>>,
         fundingRatesBySymbol: Map<String, List<Pair<Long, Double>>> = emptyMap(),
         onProgress: (Float, String) -> Unit
-    ): BacktestResult {
+    ): BacktestResult = withContext(Dispatchers.Default) {
         val primaryBotCfg = config.botConfig.copy(
             signalInterval = config.signalInterval,
             entryOrderType = if (config.useMakerFee) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET
@@ -96,16 +99,17 @@ object BacktestEngine {
             slippageRate = primaryBotCfg.slippageRate.multiply(java.math.BigDecimal("1.5"))
         )
 
-        val primary = runSingle(config.copy(botConfig = primaryBotCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol) { p, msg ->
+        val sharedBeta = InstitutionalRisk.computeBetaMap(candlesBySymbol)
+        val primary = runSingle(config.copy(botConfig = primaryBotCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol, precomputedBetaMap = sharedBeta) { p, msg ->
             onProgress(p * 0.72f, msg)
         }
         onProgress(0.76f, if (config.useMakerFee) "Comparing Taker fee…" else "Comparing Maker fee…")
-        val alt = runSingle(config.copy(botConfig = altBotCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol) { _, _ -> }
+        val alt = runSingle(config.copy(botConfig = altBotCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol, precomputedBetaMap = sharedBeta) { _, _ -> }
         onProgress(0.90f, "Stress test (+50% fees & slippage)…")
-        val stress = runSingle(config.copy(botConfig = stressBotCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol) { _, _ -> }
+        val stress = runSingle(config.copy(botConfig = stressBotCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol, precomputedBetaMap = sharedBeta) { _, _ -> }
         val stressPos = (stress.lockedTestStats?.totalReturnPct ?: stress.outOfSample.totalReturnPct) > 0.0
         onProgress(1.0f, "Backtest complete")
-        return primary.copy(
+        primary.copy(
             altFeeInSample = alt.inSample,
             altFeeOutOfSample = alt.outOfSample,
             stressTestPositive = stressPos
@@ -116,8 +120,9 @@ object BacktestEngine {
         config: BacktestConfig,
         candlesBySymbol: Map<String, List<Candle>>,
         onProgress: (Float, String) -> Unit
-    ): List<BacktestGridCandidate> {
+    ): List<BacktestGridCandidate> = withContext(Dispatchers.Default) {
         val baseProfile = config.botConfig.activeProfile
+        val sharedBeta = InstitutionalRisk.computeBetaMap(candlesBySymbol)
         val combos = listOf(
             GridSpec(baseProfile.slAtr, baseProfile.rr, strict = true, pullback = false, maker = config.useMakerFee),
             GridSpec(baseProfile.slAtr, baseProfile.rr, strict = false, pullback = false, maker = config.useMakerFee),
@@ -140,7 +145,8 @@ object BacktestEngine {
                 config = config.copy(useMakerFee = spec.maker, botConfig = botCfg),
                 candlesBySymbol = candlesBySymbol,
                 slAtrOverride = spec.slAtr,
-                rrOverride = spec.rr
+                rrOverride = spec.rr,
+                precomputedBetaMap = sharedBeta
             ) { _, _ -> }
             // 2.2: Rank by VALIDATION window, NOT locked out-of-sample test set!
             val valStats = res.validationStats ?: res.outOfSample
@@ -169,7 +175,7 @@ object BacktestEngine {
             )
         }
         onProgress(1f, "Grid complete (${combos.size} combos tested)")
-        return out.sortedByDescending { it.score }.take(3)
+        out.sortedByDescending { it.score }.take(3)
     }
 
     private data class GridSpec(
@@ -195,9 +201,11 @@ object BacktestEngine {
         fundingRatesBySymbol: Map<String, List<Pair<Long, Double>>> = emptyMap(),
         presetMerger: (BotConfig, BotScenarioPreset) -> BotConfig,
         onProgress: (Float, String) -> Unit
-    ): List<BacktestBenchmarkEntry> {
+    ): List<BacktestBenchmarkEntry> = withContext(Dispatchers.Default) {
         val specs = buildBenchmarkSpecs(type, baseConfig, presetMerger)
         val entries = mutableListOf<BacktestBenchmarkEntry>()
+        val sharedBeta = InstitutionalRisk.computeBetaMap(candlesBySymbol)
+        val seriesCache = mutableMapOf<String, PreparedSeries>()
         specs.forEachIndexed { idx, spec ->
             coroutineContext.ensureActive()
             val baseProg = idx.toFloat() / specs.size.coerceAtLeast(1)
@@ -207,13 +215,20 @@ object BacktestEngine {
                 entryOrderType = if (spec.btConfig.useMakerFee) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET
             )
             val runCfg = spec.btConfig.copy(botConfig = primaryBotCfg)
-            val res = runSingle(runCfg, candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol) { _, _ -> }
+            val res = runSingle(
+                runCfg, candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol,
+                precomputedBetaMap = sharedBeta, seriesCache = seriesCache
+            ) { _, _ -> }
+            yield()
             val stressCfg = primaryBotCfg.copy(
                 feeRate = primaryBotCfg.feeRate.multiply(java.math.BigDecimal("1.5")),
                 makerFeeRate = primaryBotCfg.makerFeeRate.multiply(java.math.BigDecimal("1.5")),
                 slippageRate = primaryBotCfg.slippageRate.multiply(java.math.BigDecimal("1.5"))
             )
-            val stressRes = runSingle(runCfg.copy(botConfig = stressCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol) { _, _ -> }
+            val stressRes = runSingle(
+                runCfg.copy(botConfig = stressCfg), candlesBySymbol, fundingRatesBySymbol = fundingRatesBySymbol,
+                precomputedBetaMap = sharedBeta, seriesCache = seriesCache
+            ) { _, _ -> }
             val stressPos = (stressRes.lockedTestStats?.totalReturnPct ?: stressRes.outOfSample.totalReturnPct) > 0.0
             val oos = res.lockedTestStats ?: res.outOfSample
             val fullRes = res.copy(stressTestPositive = stressPos)
@@ -239,7 +254,41 @@ object BacktestEngine {
             )
         }
         onProgress(1f, "Benchmark complete (${specs.size} scenarios)")
-        return entries.sortedByDescending { it.score }
+        entries.sortedByDescending { it.score }
+    }
+
+    private data class PreparedSeries(
+        val bucketMs: Long,
+        val subBarsBySymBucket: Map<String, Map<Long, List<Candle>>>,
+        val signalSeriesBySym: Map<String, List<com.nexo.binance.core.model.AnalyzedCandle>>,
+        val signalIndexBySymTime: Map<String, Map<Long, Int>>,
+        val trendSeriesBySym: Map<String, List<com.nexo.binance.core.model.TrendCandle>>,
+        val btcSignalSeries: List<com.nexo.binance.core.model.AnalyzedCandle>?,
+        val btcSignalIndexByTime: Map<Long, Int>?,
+        val btcTrendSeries: List<com.nexo.binance.core.model.TrendCandle>?
+    )
+
+    private fun latestTrendWindow(
+        list: List<com.nexo.binance.core.model.TrendCandle>?,
+        maxCloseTimeMs: Long,
+        limit: Int
+    ): List<com.nexo.binance.core.model.TrendCandle>? {
+        if (list.isNullOrEmpty()) return null
+        var lo = 0
+        var hi = list.size - 1
+        var ans = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (list[mid].candle.closeTimeMs <= maxCloseTimeMs) {
+                ans = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        if (ans < 0) return emptyList()
+        val from = max(0, ans - limit + 1)
+        return list.subList(from, ans + 1)
     }
 
     private fun buildBenchmarkSpecs(
@@ -365,6 +414,8 @@ object BacktestEngine {
         slAtrOverride: Double? = null,
         rrOverride: Double? = null,
         fundingRatesBySymbol: Map<String, List<Pair<Long, Double>>> = emptyMap(),
+        precomputedBetaMap: Map<String, Double>? = null,
+        seriesCache: MutableMap<String, PreparedSeries>? = null,
         onProgress: (Float, String) -> Unit
     ): BacktestResult {
         val profile = config.botConfig.activeProfile
@@ -386,24 +437,41 @@ object BacktestEngine {
             else -> 60
         }
 
-        val signalSeriesBySym = raw1mMap.mapValues { (_, list) ->
-            Indicators.analyzeSignal(Indicators.resample(list, profile.intervalMinutes))
+        val cacheKey = "${config.symbols.sorted().joinToString(",")}|${profile.intervalMinutes}|$trendMinutes"
+        val prepared = seriesCache?.get(cacheKey) ?: run {
+            val bMs = profile.intervalMinutes.coerceAtLeast(1) * 60_000L
+            val subBuckets = raw1mMap.mapValues { (_, list) ->
+                list.groupBy { it.openTimeMs / bMs }
+            }
+            val sigSeries = raw1mMap.mapValues { (_, list) ->
+                Indicators.analyzeSignal(Indicators.resample(list, profile.intervalMinutes))
+            }
+            val sigIndex = sigSeries.mapValues { (_, list) ->
+                list.withIndex().associate { (idx, ac) -> ac.candle.openTimeMs to idx }
+            }
+            val trSeries = raw1mMap.mapValues { (_, list) ->
+                Indicators.analyzeTrend(Indicators.resample(list, trendMinutes))
+            }
+            val btcAll = candlesBySymbol["BTCUSDT"]
+            val btcSig = sigSeries["BTCUSDT"]
+                ?: btcAll?.let { Indicators.analyzeSignal(Indicators.resample(it, profile.intervalMinutes)) }
+            val btcSigIdx = sigIndex["BTCUSDT"]
+                ?: btcSig?.withIndex()?.associate { (idx, ac) -> ac.candle.openTimeMs to idx }
+            val btcTr = trSeries["BTCUSDT"]
+                ?: btcAll?.let { Indicators.analyzeTrend(Indicators.resample(it, trendMinutes)) }
+            PreparedSeries(bMs, subBuckets, sigSeries, sigIndex, trSeries, btcSig, btcSigIdx, btcTr).also {
+                seriesCache?.put(cacheKey, it)
+            }
         }
-        // Index each symbol's resampled candles by openTimeMs for strict timestamp alignment (2.4).
-        val signalIndexBySymTime = signalSeriesBySym.mapValues { (_, list) ->
-            list.withIndex().associate { (idx, ac) -> ac.candle.openTimeMs to idx }
-        }
-        val trendSeriesBySym = raw1mMap.mapValues { (_, list) ->
-            Indicators.analyzeTrend(Indicators.resample(list, trendMinutes))
-        }
-        val btcCandlesAll = candlesBySymbol["BTCUSDT"]
-        val btcSignalSeries = signalSeriesBySym["BTCUSDT"]
-            ?: btcCandlesAll?.let { Indicators.analyzeSignal(Indicators.resample(it, profile.intervalMinutes)) }
-        val btcSignalIndexByTime = signalIndexBySymTime["BTCUSDT"]
-            ?: btcSignalSeries?.withIndex()?.associate { (idx, ac) -> ac.candle.openTimeMs to idx }
-        val btcTrendSeries = trendSeriesBySym["BTCUSDT"]
-            ?: btcCandlesAll?.let { Indicators.analyzeTrend(Indicators.resample(it, trendMinutes)) }
-        val betaMapAll = InstitutionalRisk.computeBetaMap(candlesBySymbol)
+        val bucketMs = prepared.bucketMs
+        val subBarsBySymBucket = prepared.subBarsBySymBucket
+        val signalSeriesBySym = prepared.signalSeriesBySym
+        val signalIndexBySymTime = prepared.signalIndexBySymTime
+        val trendSeriesBySym = prepared.trendSeriesBySym
+        val btcSignalSeries = prepared.btcSignalSeries
+        val btcSignalIndexByTime = prepared.btcSignalIndexByTime
+        val btcTrendSeries = prepared.btcTrendSeries
+        val betaMapAll = precomputedBetaMap ?: InstitutionalRisk.computeBetaMap(candlesBySymbol)
 
         coroutineContext.ensureActive()
         val primarySignal = signalSeriesBySym[primarySymbol].orEmpty()
@@ -455,7 +523,7 @@ object BacktestEngine {
         val startIdx = 40
         for (i in startIdx until n) {
             if (i % 50 == 0) {
-                coroutineContext.ensureActive()
+                yield()
                 val pct = 0.2f + 0.7f * ((i - startIdx).toFloat() / max(1, n - startIdx))
                 onProgress(pct, if (config.mode == BacktestMode.PORTFOLIO) "Simulating aligned engine…" else "Simulating strategy…")
             }
@@ -481,7 +549,7 @@ object BacktestEngine {
                 val bar = series[symIdx].candle
                 val filled = if (pending.side == PositionSide.LONG) bar.low < pending.limitPrice else bar.high > pending.limitPrice
                 if (filled) {
-                    val subBars1m = raw1mMap[sym]?.filter { it.openTimeMs >= bar.openTimeMs && it.closeTimeMs <= bar.closeTimeMs }.orEmpty()
+                    val subBars1m = subBarsBySymBucket[sym]?.get(bar.openTimeMs / bucketMs).orEmpty()
                     val fillSub = if (subBars1m.size >= 2) {
                         subBars1m.firstOrNull { mb ->
                             if (pending.side == PositionSide.LONG) mb.low < pending.limitPrice else mb.high > pending.limitPrice
@@ -520,7 +588,7 @@ object BacktestEngine {
                 val dir = if (t.side == PositionSide.LONG) 1.0 else -1.0
 
                 // 2.4: Check SL/TP FIRST against bar extremes BEFORE updating trailing stop or time-stop!
-                val subBars1m = raw1mMap[sym]?.filter { it.openTimeMs >= bar.openTimeMs && it.closeTimeMs <= bar.closeTimeMs }.orEmpty()
+                val subBars1m = subBarsBySymBucket[sym]?.get(bar.openTimeMs / bucketMs).orEmpty()
                 val barHit = if (justFilled) {
                     val fillCutoff = justFilledCutoffs[sym]
                     if (fillCutoff != null && subBars1m.size >= 2) {
@@ -542,19 +610,19 @@ object BacktestEngine {
                 val favPct = ((bar.close / t.entry) - 1.0) * dir
                 val curRForDecay = if (t.slPct > 0.0) favPct / t.slPct else 0.0
                 val isDecayEligible = t.strategyId.exitGroup == com.nexo.binance.core.model.StrategyExitGroup.TREND_FOLLOWING
-                val weakVol = ac.volumeAvg?.let { it > 0.0 && bar.volume < it * 0.85 } ?: false
-                val weakAdx = ac.adx?.let { it < 18.0 } ?: true
+                val weakVol = ac.volumeAvg?.let { it > 0.0 && bar.volume < it * 0.80 } ?: false
+                val weakAdx = ac.adx?.let { it < 16.0 } ?: false
                 val earlyDecayHit = !justFilled && barHit == null && config.botConfig.earlyThesisDecayEnabled &&
-                    isDecayEligible && t.barsHeld >= 4 && abs(curRForDecay) < 0.20 && (weakVol || weakAdx)
+                    isDecayEligible && t.barsHeld >= 6 && curRForDecay < -0.10 && weakVol && weakAdx
                 val effTimeStopBars = effectiveTimeStopBars(t.strategyId, config.botConfig)
                 val timeStopHit = !justFilled && barHit == null && !earlyDecayHit && config.botConfig.timeStopBars > 0 &&
                     t.barsHeld >= effTimeStopBars && favPct < t.slPct * 0.5
                 val effBarsSafe = max(2, effTimeStopBars)
                 val decayRatio = t.barsHeld.toDouble() / effBarsSafe.toDouble()
-                val decayFeeFloor = maxOf(lossCost + 0.0008, t.slPct * 0.28)
+                val decayFeeFloor = maxOf(lossCost * 3.0, t.slPct * 1.05)
                 val timeDecayClose = !justFilled && barHit == null && !earlyDecayHit && !timeStopHit &&
                     config.botConfig.timeDecayRoiEnabled && config.botConfig.timeStopBars > 0 &&
-                    decayRatio >= 0.75 && favPct >= decayFeeFloor
+                    decayRatio >= 0.85 && favPct >= decayFeeFloor
                 val hit = barHit ?: when {
                     earlyDecayHit -> "thesis_decay" to bar.close
                     timeStopHit -> "time_stop" to bar.close
@@ -608,7 +676,7 @@ object BacktestEngine {
                 val favCloseReached = favPct + 1e-12 >= maxOf(t.slPct * effBeR.coerceAtLeast(0.5), lossCost + minBeCushion)
                 val basePartialR = if (config.botConfig.runnerModeEnabled) 1.5 else config.botConfig.partialTpR.coerceIn(0.6, 1.5)
                 val partialR = if (t.strategyId.exitGroup == com.nexo.binance.core.model.StrategyExitGroup.MEAN_REVERSION) {
-                    min(basePartialR, 1.0)
+                    min(basePartialR, 1.20)
                 } else {
                     basePartialR
                 }
@@ -638,6 +706,10 @@ object BacktestEngine {
                     val addNotional = prevNotional * 0.50
                     val totalNotional = prevNotional + addNotional
                     if (totalNotional > 0.0) {
+                        val pyramidFee = addNotional * config.botConfig.feeRate.toDouble()
+                        equity = max(1.0, equity - pyramidFee)
+                        peak = max(peak, equity)
+                        t.partialRealizedPnl -= pyramidFee
                         t.entry = (t.entry * prevNotional + bar.close * addNotional) / totalNotional
                         t.notionalUsdt = totalNotional / t.sizeFraction
                         // Blended entry shifted; only keep breakevenMoved if stop still covers new entry + fees.
@@ -665,18 +737,23 @@ object BacktestEngine {
                     val advPct = -favPct
                     val atrPct = ac.atrPct ?: (t.slPct / 2.0)
                     val (minAdv, maxAdv, addFrac) = if (t.dcaCount == 0) {
-                        Triple(maxOf(atrPct * 0.85, t.slPct * 0.42), t.slPct * 0.82, 0.60)
+                        Triple(maxOf(atrPct * 0.85, t.slPct * 0.42), t.slPct * 0.80, 0.40)
                     } else {
-                        Triple(maxOf(atrPct * 1.55, t.slPct * 0.68), t.slPct * 0.90, 0.40)
+                        Triple(maxOf(atrPct * 1.50, t.slPct * 0.65), t.slPct * 0.88, 0.25)
                     }
                     val adxVal = ac.adx ?: 18.0
                     val barRange = bar.high - bar.low
                     val closeLoc = if (barRange > 0.0) (bar.close - bar.low) / barRange else 0.5
+                    val stabilized = if (t.side == PositionSide.LONG) {
+                        bar.close >= bar.open && closeLoc >= 0.45
+                    } else {
+                        bar.close <= bar.open && closeLoc <= 0.55
+                    }
                     val runawayKnife = adxVal >= 32.0 && (
-                        (t.side == PositionSide.LONG && closeLoc < 0.25 && bar.close < bar.open) ||
-                            (t.side == PositionSide.SHORT && closeLoc > 0.75 && bar.close > bar.open)
+                        (t.side == PositionSide.LONG && closeLoc < 0.35) ||
+                            (t.side == PositionSide.SHORT && closeLoc > 0.65)
                         )
-                    if (advPct >= minAdv && advPct < maxAdv && !runawayKnife) {
+                    if (advPct >= minAdv && advPct < maxAdv && stabilized && !runawayKnife) {
                         val prevNotional = t.notionalUsdt * t.sizeFraction
                         val addNotional = prevNotional * addFrac
                         val lev = config.botConfig.leverage.coerceAtLeast(1)
@@ -689,21 +766,29 @@ object BacktestEngine {
                         if ((prevNotional + addNotional) / lev <= slotMarginCap &&
                             curOpenRisk + addNotional * t.riskFraction <= equity * maxOpenRiskPct
                         ) {
+                            val dcaFeeRate = if (config.botConfig.entryOrderType == EntryOrderType.LIMIT_MAKER) {
+                                config.botConfig.makerFeeRate.toDouble()
+                            } else {
+                                config.botConfig.feeRate.toDouble() + config.botConfig.slippageRate.toDouble()
+                            }
+                            val dcaFee = addNotional * dcaFeeRate
+                            equity = max(1.0, equity - dcaFee)
+                            t.partialRealizedPnl -= dcaFee
                             val totalNotional = prevNotional + addNotional
                             t.entry = (t.entry * prevNotional + bar.close * addNotional) / totalNotional
                             t.notionalUsdt = totalNotional / t.sizeFraction
                             t.dcaCount++
                             t.lastDcaIdx = i
                             val rtCost = SizingUtils.effectiveRoundTripCost(config.botConfig, t.strategyId).toDouble()
-                            val quickRr = if (t.dcaCount >= 2) 1.0 else 1.12
-                            val dcaTpPct = maxOf(rtCost * 3.0, t.slPct * quickRr + (quickRr + 1.0) * rtCost)
+                            val quickRr = if (t.dcaCount >= 2) 1.25 else 1.40
+                            val dcaTpPct = maxOf(rtCost * 3.5, t.slPct * quickRr + (quickRr + 1.0) * rtCost)
                             val curTpPct = abs(t.target / t.entry - 1.0)
                             t.target = t.entry * (1.0 + min(curTpPct, dcaTpPct) * dir)
                         }
                     }
                 }
-                // Time-Decay ROI dynamic TP tightening after 50% of hold budget
-                if (config.botConfig.timeDecayRoiEnabled && config.botConfig.timeStopBars > 0 && decayRatio >= 0.50 && config.exitMode != BacktestExitMode.TRAILING_ONLY) {
+                // Time-Decay ROI dynamic TP tightening after 65% of hold budget
+                if (config.botConfig.timeDecayRoiEnabled && config.botConfig.timeStopBars > 0 && decayRatio >= 0.65 && config.exitMode != BacktestExitMode.TRAILING_ONLY) {
                     val curTpPct = abs(t.target / t.entry - 1.0)
                     val nextTpPct = computeDecayedTpPct(decayRatio, curTpPct, t.slPct, decayFeeFloor)
                     if (nextTpPct < curTpPct - 0.0006) {
@@ -733,7 +818,7 @@ object BacktestEngine {
                     if (symIdx < 30) continue
                     val slice = sigList.subList(max(0, symIdx - 119), symIdx + 1)
                     val trList = trendSeriesBySym[sym]
-                    val trendSlice = trList?.filter { it.candle.closeTimeMs <= sigList[symIdx].candle.closeTimeMs }?.takeLast(60)
+                    val trendSlice = latestTrendWindow(trList, sigList[symIdx].candle.closeTimeMs, 60)
 
                     val btcIdxForBar = btcSignalIndexByTime?.get(barTime)
                     val btcSliceForBar = if (btcSignalSeries != null && btcIdxForBar != null && btcIdxForBar >= 12) {
@@ -763,10 +848,13 @@ object BacktestEngine {
                         )
                     } else null
                     val rawVote = if (useRegime) weighted?.vote else resolveStrategyVote(found, config.botConfig.requireConsensus, activeStrats.size).first
-                    val leadLagSig = if (rawVote == null && config.botConfig.btcLeadLagEnabled && !sym.equals("BTCUSDT", ignoreCase = true) && btcSliceForBar != null) {
+                    val hasAnyStrategySignal = found.values.any { it != null }
+                    val hasConflict = weighted?.skipReason?.contains("conflict", ignoreCase = true) == true ||
+                        weighted?.skipReason?.contains("xung đột", ignoreCase = true) == true
+                    val leadLagSig = if (rawVote == null && !hasConflict && config.botConfig.btcLeadLagEnabled && !sym.equals("BTCUSDT", ignoreCase = true) && btcSliceForBar != null) {
                         QuantAlphaEngine.detectBtcLeadLag(sym, slice, btcSliceForBar, symBeta, flow = null, cfg = config.botConfig)
                     } else null
-                    val gridSig = if (rawVote == null && leadLagSig == null && useRegime && config.mode == BacktestMode.PORTFOLIO) {
+                    val gridSig = if (rawVote == null && !hasAnyStrategySignal && leadLagSig == null && useRegime && config.mode == BacktestMode.PORTFOLIO) {
                         MicroGridRangeHelper.trySignal(sym, slice, weighted?.adaptiveRegime, activeStrats, config.botConfig, trend = trendSlice)
                     } else null
                     val vote = rawVote ?: leadLagSig?.let { lg ->
@@ -796,9 +884,7 @@ object BacktestEngine {
                         }
                     }
 
-                    val btcTrendList = btcTrendSeries?.filter {
-                        it.candle.closeTimeMs <= sigList[symIdx].candle.closeTimeMs
-                    }?.takeLast(10)
+                    val btcTrendList = latestTrendWindow(btcTrendSeries, sigList[symIdx].candle.closeTimeMs, 10)
                     if (useBtcMacro && !sym.equals("BTCUSDT", ignoreCase = true)) {
                         val btcTrend = btcTrendList?.lastOrNull()
                         val btcEma = btcTrend?.trendEma

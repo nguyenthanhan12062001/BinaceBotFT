@@ -72,8 +72,9 @@ class IntrabarAndRegimeUnblockTest {
         assertTrue("Expected tradeable regime instead of CHOPPY_WHIPSAW, got $regime", regime != AdaptiveRegime.CHOPPY_WHIPSAW)
         assertTrue(AdaptiveRegimeDetector.sizeScaleFor(regime, cfg) > 0.0)
         assertTrue(AdaptiveRegimeDetector.strategyWeight(StrategyId.TREND, regime, cfg) > 0.0)
-        assertTrue(AdaptiveRegimeDetector.strategyWeight(StrategyId.MOMENTUM, AdaptiveRegime.QUIET_RANGE, cfg) > 0.0)
-        assertTrue(RegimeRouter.strategyWeightForRegime(StrategyId.MOMENTUM, MarketRegime.SIDEWAY) > 0.0)
+        assertEquals(0.0, AdaptiveRegimeDetector.strategyWeight(StrategyId.MOMENTUM, AdaptiveRegime.QUIET_RANGE, cfg), 1e-9)
+        assertEquals(0.0, RegimeRouter.strategyWeightForRegime(StrategyId.MOMENTUM, MarketRegime.SIDEWAY), 1e-9)
+        assertTrue(AdaptiveRegimeDetector.strategyWeight(StrategyId.MOMENTUM, AdaptiveRegime.SQUEEZE_COIL, cfg) > 0.0)
     }
 
     @Test
@@ -94,8 +95,8 @@ class IntrabarAndRegimeUnblockTest {
             )
         }
         val formingOpen = 34 * intervalMs
-        // Forming bar only 2 minutes into a 1h candle (progress ~3.3%), but has strong >1.4x ATR impulse
-        // and only 55% of raw volume so it relies on volume normalization to pass 1.15x volumeMult!
+        // Forming bar only 2 minutes into a 1h candle, but has strong >1.65x ATR impulse,
+        // high close-location conviction (0.94), and 85% raw volume (normalized up to 1.50x cap -> 127.5).
         val forming = bar(
             idx = 34,
             openTimeMs = formingOpen,
@@ -103,7 +104,7 @@ class IntrabarAndRegimeUnblockTest {
             high = 104.9,
             low = 103.3,
             close = 104.8,
-            volume = 60.0,
+            volume = 85.0,
             atrPct = 0.005,
             adx = 26.0
         )
@@ -183,6 +184,39 @@ class IntrabarAndRegimeUnblockTest {
                 cfg = cfg,
                 nowMs = formingOpen + 180_000L,
                 attemptCache = cache,
+                strategies = listOf(stubLongStrategy)
+            )
+        )
+        // 5. Reversal strategy (MEAN_REVERSION) must NEVER trigger mid-candle intrabar
+        val mrStub = object : TradingStrategy {
+            override val id: StrategyId = StrategyId.MEAN_REVERSION
+            override fun generateSignal(signal: List<AnalyzedCandle>, trend: List<TrendCandle>?, profile: TimeframeProfile, config: BotConfig) = PositionSide.LONG
+            override fun exitPlan(last: AnalyzedCandle, profile: TimeframeProfile, config: BotConfig) = null
+        }
+        assertNull(
+            IntrabarEntryHelper.evaluateCandidate(
+                symbol = "BTCUSDT",
+                closedSeries = closed,
+                displaySeries = display,
+                trendFrame = trend,
+                cfg = cfg,
+                nowMs = formingOpen + 240_000L,
+                attemptCache = ConcurrentHashMap(),
+                strategies = listOf(mrStub)
+            )
+        )
+
+        // 6. Upper-wick fakeout (closeLoc < 0.65) must be blocked
+        val wickFakeout = forming.copy(candle = forming.candle.copy(high = 106.0, close = 104.2))
+        assertNull(
+            IntrabarEntryHelper.evaluateCandidate(
+                symbol = "BTCUSDT",
+                closedSeries = closed,
+                displaySeries = closed + wickFakeout,
+                trendFrame = trend,
+                cfg = cfg,
+                nowMs = formingOpen + 240_000L,
+                attemptCache = ConcurrentHashMap(),
                 strategies = listOf(stubLongStrategy)
             )
         )

@@ -81,8 +81,8 @@ internal object MicroGridRangeHelper {
         val atrPctRank = AdaptiveRegimeDetector.percentileRank(atrHistory, atrPct)
         val expectedMakerCost = SizingUtils.expectedWorthCost(cfg, owner.id).toDouble().coerceAtLeast(0.0004)
         val rsi = cur.rsi ?: 50.0
-        val rsiLongMax = if (cfg.strictEntryFiltersEnabled) 42.0 else 48.0
-        val rsiShortMin = if (cfg.strictEntryFiltersEnabled) 58.0 else 52.0
+        val rsiLongMax = if (cfg.strictEntryFiltersEnabled) 38.0 else 42.0
+        val rsiShortMin = if (cfg.strictEntryFiltersEnabled) 62.0 else 58.0
 
         // Direct Bollinger Band rejection mode for calm night/range mean reversion
         val bbLo = cur.bbLower
@@ -107,7 +107,7 @@ internal object MicroGridRangeHelper {
                     }
                     val slPct = max(atrPct * 1.6, cfg.minSlPct).coerceIn(cfg.minSlPct, SizingUtils.effectiveMaxSlPct(cfg))
                     val rawTp = kotlin.math.abs(targetPx - close) / close
-                    val tpPct = maxOf(rawTp, atrPct * 1.5, slPct * 1.15)
+                    val tpPct = maxOf(rawTp, atrPct * 1.5, slPct * 1.45)
                     val exitPlan = ProfitGuards.applyRunnerPlan(ExitPlan(slPct = slPct, tpPct = tpPct), cur.adx, cfg, owner.id)
                     val detail = "MicroGrid-BB ${bbSide.id} [${owner.id.shortCode}] bb=${"%.2f".format(bbLo)}..${"%.2f".format(bbHi)} span=${"%.2f".format(bbSpanPct * 100.0)}%"
                     return MicroGridSignal(side = bbSide, owner = owner, plan = exitPlan, detail = detail)
@@ -145,7 +145,7 @@ internal object MicroGridRangeHelper {
                     }
                     val slPct = max(atrPct * 1.6, cfg.minSlPct).coerceIn(cfg.minSlPct, SizingUtils.effectiveMaxSlPct(cfg))
                     val rawTp = kotlin.math.abs(targetPx - close) / close
-                    val tpPct = maxOf(rawTp, atrPct * 1.5, slPct * 1.15)
+                    val tpPct = maxOf(rawTp, atrPct * 1.5, slPct * 1.45)
                     val exitPlan = ProfitGuards.applyRunnerPlan(ExitPlan(slPct = slPct, tpPct = tpPct), cur.adx, cfg, owner.id)
                     val detail = "MicroGrid-KC ${kcSide.id} [${owner.id.shortCode}] kc=${"%.2f".format(kcLo)}..${"%.2f".format(kcHi)} span=${"%.2f".format(kcSpanPct * 100.0)}%"
                     return MicroGridSignal(side = kcSide, owner = owner, plan = exitPlan, detail = detail)
@@ -181,15 +181,15 @@ internal object MicroGridRangeHelper {
 
         val step = (hi - lo) / gridPlan.gridCount.toDouble()
         val side = when {
-            close <= lo + step * 1.6 && rsi <= minOf(46.0, rsiLongMax) -> PositionSide.LONG
-            close >= hi - step * 1.6 && rsi >= maxOf(54.0, rsiShortMin) -> PositionSide.SHORT
+            close <= lo + step * 1.25 && rsi <= minOf(42.0, rsiLongMax) -> PositionSide.LONG
+            close >= hi - step * 1.25 && rsi >= maxOf(58.0, rsiShortMin) -> PositionSide.SHORT
             else -> return null
         }
         if (!allowsMacro(side)) return null
 
         val stepPct = (gridPlan.stepPct / 100.0).coerceAtLeast(atrPct)
         val slPct = max(stepPct * 1.25, cfg.minSlPct).coerceIn(cfg.minSlPct, SizingUtils.effectiveMaxSlPct(cfg))
-        val tpPct = max(stepPct * 1.50, slPct * 1.15)
+        val tpPct = max(stepPct * 1.75, slPct * 1.45)
         val exitPlan = ProfitGuards.applyRunnerPlan(ExitPlan(slPct = slPct, tpPct = tpPct), cur.adx, cfg, owner.id)
 
         val detail = "MicroGrid ${side.id} [${owner.id.shortCode}] box=${"%.2f".format(lo)}..${"%.2f".format(hi)} step=${"%.2f".format(gridPlan.stepPct)}% net=${"%.2f".format(gridPlan.profitPerGridPct)}%"

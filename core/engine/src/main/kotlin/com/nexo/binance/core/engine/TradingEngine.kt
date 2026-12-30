@@ -367,16 +367,49 @@ class TradingEngine(
                 } else {
                     val addCid = newEngineOrderId("DL")
                     var addAmbiguous = false
-                    val added = try {
-                        exchange.market(symbol, side, addQty, addCid, close = false)
-                        true
-                    } catch (exc: ExchangeException.Rejected) {
-                        onLog(LogLevel.WARN, "RISK", "SmartLadder DCA bị từ chối $key: ${exc.message}", false)
-                        false
-                    } catch (exc: Exception) {
-                        addAmbiguous = true
-                        onLog(LogLevel.WARN, "RISK", "SmartLadder DCA không rõ kết quả $key (${exc.message}) — đối soát lại vị thế", false)
-                        false
+                    val added = if (cfg.entryOrderType == EntryOrderType.LIMIT_MAKER && cfg.postOnlyMakerEnabled) {
+                        try {
+                            val book = runCatching { exchange.bestBidAsk(symbol) }.getOrNull()
+                            val rawPx = if (side == PositionSide.LONG) book?.first ?: currentMark else book?.second ?: currentMark
+                            val makerPx = DecimalMath.roundStep(
+                                rawPx,
+                                filter.tickSize,
+                                if (side == PositionSide.LONG) java.math.RoundingMode.DOWN else java.math.RoundingMode.UP
+                            )
+                            val st = exchange.limitMakerEntry(symbol, side, addQty, makerPx, addCid)
+                            if (st == "FILLED") {
+                                true
+                            } else {
+                                kotlinx.coroutines.delay(1_500L)
+                                val info = runCatching { exchange.orderStatusInfo(symbol, addCid) }.getOrNull()
+                                if (info?.status == "FILLED") {
+                                    true
+                                } else {
+                                    runCatching { exchange.cancelOrder(symbol, addCid) }
+                                    val afterCancel = runCatching { exchange.orderStatusInfo(symbol, addCid) }.getOrNull()
+                                    (afterCancel?.executedQty ?: BigDecimal.ZERO) > BigDecimal.ZERO || afterCancel?.status == "FILLED"
+                                }
+                            }
+                        } catch (exc: ExchangeException.Rejected) {
+                            onLog(LogLevel.WARN, "RISK", "SmartLadder Maker DCA bị từ chối $key: ${exc.message}", false)
+                            false
+                        } catch (exc: Exception) {
+                            addAmbiguous = true
+                            onLog(LogLevel.WARN, "RISK", "SmartLadder DCA không rõ kết quả $key (${exc.message}) — đối soát lại vị thế", false)
+                            false
+                        }
+                    } else {
+                        try {
+                            exchange.market(symbol, side, addQty, addCid, close = false)
+                            true
+                        } catch (exc: ExchangeException.Rejected) {
+                            onLog(LogLevel.WARN, "RISK", "SmartLadder DCA bị từ chối $key: ${exc.message}", false)
+                            false
+                        } catch (exc: Exception) {
+                            addAmbiguous = true
+                            onLog(LogLevel.WARN, "RISK", "SmartLadder DCA không rõ kết quả $key (${exc.message}) — đối soát lại vị thế", false)
+                            false
+                        }
                     }
                     if (added || addAmbiguous) {
                         val refreshedPos = runCatching { exchange.positions()[symbol to side] }.getOrNull()

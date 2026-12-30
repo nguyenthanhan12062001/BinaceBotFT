@@ -29,8 +29,8 @@ object SmartScalpLadder {
         if (cfg.pyramidingEnabled || cfg.smartLadderEnabled) 0.50 else 1.0
 
     /**
-     * Returns add-on qty fraction relative to current slot qty (0.60 on DCA #1 -> 0.80x, 0.40 on DCA #2 -> 1.12x),
-     * or null if no safety ladder add-on is warranted.
+     * Returns add-on qty fraction relative to current slot qty (0.40 on DCA #1 -> 0.70x, 0.25 on DCA #2 -> 0.875x
+     * of a full normal slot), or null if no safety ladder add-on is warranted.
      */
     fun evaluateAddOnFraction(
         slot: PositionSlot,
@@ -56,19 +56,25 @@ object SmartScalpLadder {
 
         val atrPct = ac?.atrPct ?: (slot.plan.slPct / 2.0)
         val (minAdv, maxAdv, ratio) = if (slot.plan.dcaCount == 0) {
-            Triple(maxOf(atrPct * 0.85, slot.plan.slPct * 0.42), slot.plan.slPct * 0.82, 0.60)
+            Triple(maxOf(atrPct * 0.85, slot.plan.slPct * 0.42), slot.plan.slPct * 0.80, 0.40)
         } else {
-            Triple(maxOf(atrPct * 1.55, slot.plan.slPct * 0.68), slot.plan.slPct * 0.90, 0.40)
+            Triple(maxOf(atrPct * 1.50, slot.plan.slPct * 0.65), slot.plan.slPct * 0.88, 0.25)
         }
         if (adversePct < minAdv || adversePct >= maxAdv) return null
 
-        // Anti-knife-catching filter: skip adding into violent runaway candle with opposing ADX
+        // Require visible bounce/stabilization candle and reject runaway falling knives.
         if (ac != null) {
             val adx = ac.adx ?: 18.0
             val closeLoc = closeLocationRatio(ac.candle)
+            val stabilized = if (slot.side == PositionSide.LONG) {
+                ac.candle.close >= ac.candle.open && closeLoc >= 0.45
+            } else {
+                ac.candle.close <= ac.candle.open && closeLoc <= 0.55
+            }
+            if (!stabilized) return null
             if (adx >= 32.0) {
-                val runawayLong = slot.side == PositionSide.LONG && closeLoc < 0.25 && ac.candle.close < ac.candle.open
-                val runawayShort = slot.side == PositionSide.SHORT && closeLoc > 0.75 && ac.candle.close > ac.candle.open
+                val runawayLong = slot.side == PositionSide.LONG && closeLoc < 0.35
+                val runawayShort = slot.side == PositionSide.SHORT && closeLoc > 0.65
                 if (runawayLong || runawayShort) return null
             }
         }
@@ -103,7 +109,7 @@ object SmartScalpLadder {
 
     /**
      * Updates ExitPlan after filling a DCA tranche: increments dcaCount and pulls TP closer
-     * around the improved average entry price so bounce exits win cleanly without shrinking SL room.
+     * around the improved average entry price while preserving >= 1.25R-1.40R expectancy net of fees.
      */
     fun recomputePlanAfterDca(
         oldPlan: ExitPlan,
@@ -112,8 +118,8 @@ object SmartScalpLadder {
     ): ExitPlan {
         val nextCount = oldPlan.dcaCount + 1
         val rtCost = SizingUtils.effectiveRoundTripCost(cfg, strategy).toDouble()
-        val quickRr = if (nextCount >= 2) 1.0 else 1.12
-        val targetFromSl = (oldPlan.slPct * quickRr + (quickRr + 1.0) * rtCost).coerceAtLeast(rtCost * 3.0)
+        val quickRr = if (nextCount >= 2) 1.25 else 1.40
+        val targetFromSl = (oldPlan.slPct * quickRr + (quickRr + 1.0) * rtCost).coerceAtLeast(rtCost * 3.5)
         return oldPlan.copy(
             dcaCount = nextCount,
             tpPct = minOf(oldPlan.tpPct, targetFromSl),

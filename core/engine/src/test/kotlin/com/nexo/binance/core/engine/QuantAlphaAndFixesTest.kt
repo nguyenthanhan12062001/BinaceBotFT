@@ -248,9 +248,10 @@ class QuantAlphaAndFixesTest {
             banditWeightingEnabled = true
         )
         val trendSlot = makeSlot(strategy = StrategyId.TREND, entry = "100", slPct = 0.02, openTimeMs = 0L)
-        val weakBar = makeAnalyzed(0, 100.0, 100.2, 99.9, 100.1, volume = 50.0, volumeAvg = 100.0, adx = 14.0)
-        assertTrue(QuantAlphaEngine.shouldDecayEarly(trendSlot, BigDecimal("100.1"), weakBar, cfg, 4L * 15L * 60_000L))
-        assertFalse(QuantAlphaEngine.shouldDecayEarly(trendSlot, BigDecimal("100.1"), weakBar, cfg, 3L * 15L * 60_000L))
+        val weakBar = makeAnalyzed(0, 100.0, 100.2, 99.6, 99.7, volume = 50.0, volumeAvg = 100.0, adx = 14.0)
+        assertFalse(QuantAlphaEngine.shouldDecayEarly(trendSlot, BigDecimal("100.1"), weakBar, cfg, 6L * 15L * 60_000L))
+        assertFalse(QuantAlphaEngine.shouldDecayEarly(trendSlot, BigDecimal("99.7"), weakBar, cfg, 5L * 15L * 60_000L))
+        assertTrue(QuantAlphaEngine.shouldDecayEarly(trendSlot, BigDecimal("99.7"), weakBar, cfg, 6L * 15L * 60_000L))
 
         val unconfirmed = makeSlot(stop = "100.2", beMoved = true, beConfirmed = false, slPct = 0.02)
         val confirmed = makeSlot(stop = "100.2", beMoved = true, beConfirmed = true, slPct = 0.02)

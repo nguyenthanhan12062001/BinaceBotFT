@@ -325,10 +325,10 @@ data class BotConfig(
     val btcLeadLagEnabled: Boolean = false,
     val obiFilterEnabled: Boolean = true,
     val meanTargetExitEnabled: Boolean = true,
-    val timeDecayRoiEnabled: Boolean = true,
+    val timeDecayRoiEnabled: Boolean = false,
     val leaderRotationEnabled: Boolean = false,
     val smartLadderEnabled: Boolean = false,
-    val intrabarEntryEnabled: Boolean = true,
+    val intrabarEntryEnabled: Boolean = false,
     val activeScenarioPreset: BotScenarioPreset? = null,
     val version: String = "7.7.0"
 ) {

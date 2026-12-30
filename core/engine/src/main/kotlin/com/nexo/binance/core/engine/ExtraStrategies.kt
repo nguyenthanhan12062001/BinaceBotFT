@@ -133,6 +133,9 @@ class LiquiditySweepStrategy : TradingStrategy {
                 if (closeRatio < 0.50) return null
                 if (rsi != null && rsi > 48.0) return null
                 if (adx != null && adx >= 32.0 && trendSide == PositionSide.SHORT) return null
+            } else {
+                if (closeRatio < 0.45) return null
+                if (adx != null && adx >= 32.0 && trendSide == PositionSide.SHORT) return null
             }
             return PositionSide.LONG
         }
@@ -146,6 +149,9 @@ class LiquiditySweepStrategy : TradingStrategy {
             if (config.strictEntryFiltersEnabled) {
                 if (closeRatio > 0.50) return null
                 if (rsi != null && rsi < 52.0) return null
+                if (adx != null && adx >= 32.0 && trendSide == PositionSide.LONG) return null
+            } else {
+                if (closeRatio > 0.55) return null
                 if (adx != null && adx >= 32.0 && trendSide == PositionSide.LONG) return null
             }
             return PositionSide.SHORT
@@ -219,21 +225,23 @@ class VwapReversionStrategy : TradingStrategy {
         val denomPrev = max(prevStd, prevVwap * 0.0005)
         val prevZ = (prev.candle.close - prevVwap) / denomPrev
         val c = cur.candle
-        val minVolMult = if (config.strictEntryFiltersEnabled) 0.9 else 0.75
+        val minVolMult = if (config.strictEntryFiltersEnabled) 0.95 else 0.90
         val volAvg = cur.volumeAvg
         if (volAvg != null && volAvg > 0.0 && c.volume < volAvg * minVolMult) return null
 
-        val minZ = if (config.strictEntryFiltersEnabled) 1.4 else 0.90
+        val minZ = if (config.strictEntryFiltersEnabled) 1.80 else 1.55
         val rsi = cur.rsi
+        val rsiLongMax = if (config.strictEntryFiltersEnabled) 42.0 else 46.0
+        val rsiShortMin = if (config.strictEntryFiltersEnabled) 58.0 else 54.0
         val bull = prevZ <= -minZ && c.close > prev.candle.close && c.close > c.open && c.close < vwap
         if (bull) {
-            if (config.strictEntryFiltersEnabled && rsi != null && rsi > 45.0) return null
+            if (rsi != null && rsi > rsiLongMax) return null
             return PositionSide.LONG
         }
 
         val bear = prevZ >= minZ && c.close < prev.candle.close && c.close < c.open && c.close > vwap
         if (bear) {
-            if (config.strictEntryFiltersEnabled && rsi != null && rsi < 55.0) return null
+            if (rsi != null && rsi < rsiShortMin) return null
             return PositionSide.SHORT
         }
         return null

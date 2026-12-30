@@ -204,7 +204,7 @@ class AlphaAndLadderUpgradeTest {
             meanTargetExitEnabled = true,
             timeDecayRoiEnabled = true
         )
-        val candle = makeBar(0L, 99.0, 99.4, 98.8, 99.2, bbMid = 100.7, vwap = 100.6)
+        val candle = makeBar(0L, 99.0, 99.4, 98.8, 99.2, bbMid = 100.9, vwap = 100.8)
         val widePlan = ExitPlan(slPct = 0.010, tpPct = 0.030)
         val adjusted = SizingUtils.applyMeanTargetAdjustment(
             side = PositionSide.LONG,
@@ -215,7 +215,7 @@ class AlphaAndLadderUpgradeTest {
             strategy = StrategyId.MEAN_REVERSION
         )
         assertTrue("Expected mean-target TP < 0.030, got ${adjusted.tpPct}", adjusted.tpPct < 0.030)
-        assertTrue(adjusted.tpPct >= adjusted.slPct * 0.95)
+        assertTrue(adjusted.tpPct >= adjusted.slPct * 1.25)
 
         val slot = PositionSlot(
             key = "ETHUSDT:LONG",
@@ -229,14 +229,14 @@ class AlphaAndLadderUpgradeTest {
             entryPrice = BigDecimal("100.0"),
             plan = ExitPlan(slPct = 0.010, tpPct = 0.025)
         )
-        // 60% elapsed -> tightens TP below 0.025
-        val evalHalf = evaluateTimeDecayExit(slot, BigDecimal("100.2"), cfg, nowMs = (12L * 15L * 60_000L * 60) / 100)
+        // 75% elapsed -> tightens TP below 0.025, never closes a tiny +0.4R winner early
+        val evalHalf = evaluateTimeDecayExit(slot, BigDecimal("100.4"), cfg, nowMs = (12L * 15L * 60_000L * 75) / 100)
         assertNull(evalHalf.closeReason)
         assertNotNull(evalHalf.tightenedPlan)
         assertTrue(evalHalf.tightenedPlan!!.tpPct < slot.plan.tpPct)
 
-        // 80% elapsed with green pnl above feeFloor -> closes early via time_decay_roi
-        val evalLate = evaluateTimeDecayExit(slot, BigDecimal("100.4"), cfg, nowMs = (12L * 15L * 60_000L * 80) / 100)
+        // 88% elapsed with green pnl above 1.05R floor -> closes via time_decay_roi
+        val evalLate = evaluateTimeDecayExit(slot, BigDecimal("101.2"), cfg, nowMs = (12L * 15L * 60_000L * 88) / 100)
         assertEquals("time_decay_roi", evalLate.closeReason)
     }
 
@@ -287,8 +287,11 @@ class AlphaAndLadderUpgradeTest {
             plan = ExitPlan(slPct = 0.010, tpPct = 0.018)
         )
         val afterOneBarMs = 5L * 60_000L
-        val healthyDip = makeBar(afterOneBarMs, 99.6, 99.7, 99.3, 99.45, atrPct = 0.004, adx = 18.0)
+        val fallingKnife = makeBar(afterOneBarMs, 99.6, 99.7, 99.3, 99.45, atrPct = 0.004, adx = 18.0)
+        val healthyDip = makeBar(afterOneBarMs, 99.40, 99.55, 99.30, 99.45, atrPct = 0.004, adx = 18.0)
 
+        // Blocked on falling red candle (no bounce stabilization)
+        assertNull(SmartScalpLadder.evaluateAddOnFraction(slot0, 99.45, fallingKnife, null, cfg, afterOneBarMs))
         // Blocked before 1 bar cooldown elapses
         assertNull(SmartScalpLadder.evaluateAddOnFraction(slot0, 99.45, healthyDip, null, cfg, 60_000L))
         // Blocked by toxic OBI ask wall (-0.70)
@@ -297,20 +300,21 @@ class AlphaAndLadderUpgradeTest {
                 slot0, 99.45, healthyDip, OrderflowSnapshot("SOLUSDT", orderBookImbalance = -0.70), cfg, afterOneBarMs
             )
         )
-        // Triggers 0.60x add-on on controlled -0.55% dip
-        assertEquals(0.60, SmartScalpLadder.evaluateAddOnFraction(slot0, 99.45, healthyDip, null, cfg, afterOneBarMs)!!, 1e-9)
+        // Triggers 0.40x add-on on controlled -0.55% stabilized dip
+        assertEquals(0.40, SmartScalpLadder.evaluateAddOnFraction(slot0, 99.45, healthyDip, null, cfg, afterOneBarMs)!!, 1e-9)
 
         val filter = ExchangeFilter("SOLUSDT", BigDecimal("0.1"), BigDecimal("0.1"), BigDecimal("1000"), BigDecimal("0.01"), BigDecimal("5"))
-        val addQty = SmartScalpLadder.computeAddOnQty(slot0.qty, 0.60, BigDecimal("99.45"), filter)
-        assertEquals(0, BigDecimal("6.0").compareTo(addQty))
+        val addQty = SmartScalpLadder.computeAddOnQty(slot0.qty, 0.40, BigDecimal("99.45"), filter)
+        assertEquals(0, BigDecimal("4.0").compareTo(addQty))
 
         val planAfterDca1 = SmartScalpLadder.recomputePlanAfterDca(slot0.plan, cfg, slot0.strategy)
         assertEquals(1, planAfterDca1.dcaCount)
         assertTrue(planAfterDca1.tpPct < slot0.plan.tpPct)
+        assertTrue(planAfterDca1.tpPct >= slot0.plan.slPct * 1.40)
 
-        // DCA #2 triggers at deeper dip [-0.68% .. -0.90%) with 0.40x fraction
-        val slot1 = slot0.copy(qty = BigDecimal("16.0"), plan = planAfterDca1, lastDcaTimeMs = afterOneBarMs)
-        assertEquals(0.40, SmartScalpLadder.evaluateAddOnFraction(slot1, 99.22, healthyDip, null, cfg, afterOneBarMs * 2)!!, 1e-9)
+        // DCA #2 triggers at deeper dip [-0.65% .. -0.88%) with 0.25x fraction
+        val slot1 = slot0.copy(qty = BigDecimal("14.0"), plan = planAfterDca1, lastDcaTimeMs = afterOneBarMs)
+        assertEquals(0.25, SmartScalpLadder.evaluateAddOnFraction(slot1, 99.22, healthyDip, null, cfg, afterOneBarMs * 2)!!, 1e-9)
 
         // Blocked once max 2 DCA tranches filled
         val slot2 = slot1.copy(plan = planAfterDca1.copy(dcaCount = 2))

@@ -116,7 +116,7 @@ class TrendStrategy : TradingStrategy {
         if (config.strictEntryFiltersEnabled && bodyRatio(cur.candle) < 0.35) return null
 
         val fastNonStrict = !config.strictEntryFiltersEnabled && profile.intervalMinutes <= 5
-        val volMult = if (fastNonStrict) profile.volumeMult * 0.80 else profile.volumeMult
+        val volMult = if (fastNonStrict) profile.volumeMult * 0.95 else profile.volumeMult
         val volAvg = cur.volumeAvg
         if (volAvg != null && cur.candle.volume < volAvg * volMult) return null
 
@@ -126,7 +126,7 @@ class TrendStrategy : TradingStrategy {
             return null
         }
 
-        val minAdxFloor = if (fastNonStrict) profile.minAdx * 0.75 else profile.minAdx
+        val minAdxFloor = if (fastNonStrict) profile.minAdx * 0.92 else profile.minAdx
         val adx = cur.adx
         val plusDi = cur.plusDi
         val minusDi = cur.minusDi
@@ -139,8 +139,8 @@ class TrendStrategy : TradingStrategy {
         val enforceSlope = config.strictEntryFiltersEnabled || profile.intervalMinutes > 1
         if (enforceSlope && !trend.isNullOrEmpty() && (trendSide == null || !slopeOk)) return null
 
-        val rsiLongRange = if (config.strictEntryFiltersEnabled) 52.0..68.0 else 46.0..74.0
-        val rsiShortRange = if (config.strictEntryFiltersEnabled) 32.0..48.0 else 26.0..54.0
+        val rsiLongRange = if (config.strictEntryFiltersEnabled) 52.0..68.0 else 50.0..70.0
+        val rsiShortRange = if (config.strictEntryFiltersEnabled) 32.0..48.0 else 30.0..50.0
         val close = cur.candle.close
         val longOk = triggerLong && close >= curFast && rsi in rsiLongRange &&
             (trendSide == null || trendSide == PositionSide.LONG) &&
@@ -221,6 +221,11 @@ class MeanReversionStrategy : TradingStrategy {
             val curW = bbWidth(cur)
             val prevW = if (signal.size >= 4) bbWidth(signal[signal.lastIndex - 3]) else null
             if (curW != null && prevW != null && prevW > 0.0 && curW > prevW * 1.15) return null
+        } else {
+            // Even in non-strict mode, never fade violent Bollinger Band breakout expansion.
+            val curW = bbWidth(cur)
+            val prevW = if (signal.size >= 4) bbWidth(signal[signal.lastIndex - 3]) else null
+            if (curW != null && prevW != null && prevW > 0.0 && curW > prevW * 1.18) return null
         }
 
         if (config.antiCrowdMode && !trend.isNullOrEmpty()) {

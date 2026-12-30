@@ -310,10 +310,10 @@ private fun resetPresetBaseline(cur: BotConfig, preset: BotScenarioPreset): BotC
     btcLeadLagEnabled = false,
     obiFilterEnabled = true,
     meanTargetExitEnabled = true,
-    timeDecayRoiEnabled = true,
+    timeDecayRoiEnabled = false,
     leaderRotationEnabled = false,
     smartLadderEnabled = false,
-    intrabarEntryEnabled = true
+    intrabarEntryEnabled = false
 )
 
 fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
@@ -370,10 +370,10 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             orderflowFilterEnabled = true,
             smartScannerEnabled = true,
             slAtrOverride = 2.2,
-            rrOverride = 1.5,
-            breakevenR = 1.0,
-            partialTpR = 1.0,
-            maxCostROverride = 0.28,
+            rrOverride = 1.75,
+            breakevenR = 1.15,
+            partialTpR = 1.25,
+            maxCostROverride = 0.22,
             minAtrPctBase = 0.00025,
             maxSpreadPct = 0.0012
         )
@@ -421,13 +421,13 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
                 StrategyId.TREND, StrategyId.MOMENTUM, StrategyId.SQUEEZE,
                 StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION, StrategyId.LIQUIDITY_SWEEP
             ),
-            marketFallbackOnTimeoutEnabled = true,
+            marketFallbackOnTimeoutEnabled = false,
             timeStopBars = 15,
-            breakevenR = 0.65,
-            partialTpR = 0.65,
+            breakevenR = 1.00,
+            partialTpR = 1.10,
             rsFundingGuardEnabled = false,
-            slAtrOverride = 1.35,
-            rrOverride = 1.0,
+            slAtrOverride = 1.80,
+            rrOverride = 1.50,
             minAtrPctBase = 0.00025,
             maxAtrPctBase = 0.010,
             maxSpreadPct = 0.0012,
@@ -464,12 +464,12 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             rsFundingGuardEnabled = true,
             runnerModeEnabled = false,
             freeRollRiskEnabled = false,
-            timeStopBars = 12,
-            breakevenR = 0.95,
-            partialTpR = 0.95,
-            slAtrOverride = 1.8,
-            rrOverride = 1.35,
-            maxCostROverride = 0.30,
+            timeStopBars = 18,
+            breakevenR = 1.15,
+            partialTpR = 1.30,
+            slAtrOverride = 2.1,
+            rrOverride = 1.85,
+            maxCostROverride = 0.22,
             minAtrPctBase = 0.0003,
             maxAtrPctBase = 0.010,
             maxSpreadPct = 0.0010,
@@ -477,7 +477,7 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             smartLadderEnabled = true,
             obiFilterEnabled = true,
             meanTargetExitEnabled = true,
-            timeDecayRoiEnabled = true
+            timeDecayRoiEnabled = false
         )
         BotScenarioPreset.SMALL_CAPITAL -> base.copy(
             signalInterval = "15m",
@@ -690,12 +690,17 @@ internal suspend fun runBacktestWithFunding(
     btConfig: BacktestConfig,
     onProgress: (Float, String) -> Unit
 ): com.nexo.binance.core.model.BacktestResult {
-    val candles = loadCandlesForBacktest(localStore, btConfig, onProgress)
-    val endMs = System.currentTimeMillis()
-    val startMs = endMs - btConfig.days * 86_400_000L
-    val tel = com.nexo.binance.core.data.network.BinanceTelemetryClient(client)
-    val fundingMap = btConfig.symbols.associateWith { sym -> tel.fetchFundingHistory(sym, startMs, endMs) }
-    return com.nexo.binance.core.engine.BacktestEngine.run(btConfig, candles, fundingMap, onProgress)
+    val (candles, fundingMap) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val loaded = loadCandlesForBacktest(localStore, btConfig, onProgress)
+        val endMs = System.currentTimeMillis()
+        val startMs = endMs - btConfig.days * 86_400_000L
+        val tel = com.nexo.binance.core.data.network.BinanceTelemetryClient(client)
+        val funding = btConfig.symbols.associateWith { sym -> tel.fetchFundingHistory(sym, startMs, endMs) }
+        loaded to funding
+    }
+    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        com.nexo.binance.core.engine.BacktestEngine.run(btConfig, candles, fundingMap, onProgress)
+    }
 }
 
 internal suspend fun runUnifiedBacktestWithFunding(
@@ -704,20 +709,31 @@ internal suspend fun runUnifiedBacktestWithFunding(
     btConfig: BacktestConfig,
     onProgress: (Float, String) -> Unit
 ): Pair<com.nexo.binance.core.model.BacktestResult, List<com.nexo.binance.core.model.SignalAuditRecord>> {
-    val candles = loadCandlesForBacktest(localStore, btConfig, onProgress)
-    val endMs = System.currentTimeMillis()
-    val startMs = endMs - btConfig.days * 86_400_000L
-    val tel = com.nexo.binance.core.data.network.BinanceTelemetryClient(client)
-    val fundingMap = btConfig.symbols.associateWith { sym -> tel.fetchFundingHistory(sym, startMs, endMs) }
-    return com.nexo.binance.core.engine.UnifiedBacktestRunner.run(btConfig, candles, fundingMap, onProgress)
+    val (candles, fundingMap) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val loaded = loadCandlesForBacktest(localStore, btConfig, onProgress)
+        val endMs = System.currentTimeMillis()
+        val startMs = endMs - btConfig.days * 86_400_000L
+        val tel = com.nexo.binance.core.data.network.BinanceTelemetryClient(client)
+        val funding = btConfig.symbols.associateWith { sym -> tel.fetchFundingHistory(sym, startMs, endMs) }
+        loaded to funding
+    }
+    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        com.nexo.binance.core.engine.UnifiedBacktestRunner.run(btConfig, candles, fundingMap, onProgress)
+    }
 }
 
 internal suspend fun runGridSearchWithCache(
     localStore: LocalBotStore,
     btConfig: BacktestConfig,
     onProgress: (Float, String) -> Unit
-): List<com.nexo.binance.core.model.BacktestGridCandidate> =
-    com.nexo.binance.core.engine.BacktestEngine.runGridSearch(btConfig, loadCandlesForBacktest(localStore, btConfig, onProgress), onProgress)
+): List<com.nexo.binance.core.model.BacktestGridCandidate> {
+    val candles = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        loadCandlesForBacktest(localStore, btConfig, onProgress)
+    }
+    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        com.nexo.binance.core.engine.BacktestEngine.runGridSearch(btConfig, candles, onProgress)
+    }
+}
 
 internal suspend fun runBatchBenchmarkWithFunding(
     localStore: LocalBotStore,
@@ -726,19 +742,24 @@ internal suspend fun runBatchBenchmarkWithFunding(
     btConfig: BacktestConfig,
     onProgress: (Float, String) -> Unit
 ): List<com.nexo.binance.core.model.BacktestBenchmarkEntry> {
-    val candles = loadCandlesForBacktest(localStore, btConfig) { p, msg -> onProgress(p * 0.25f, msg) }
-    val endMs = System.currentTimeMillis()
-    val startMs = endMs - btConfig.days * 86_400_000L
-    val tel = com.nexo.binance.core.data.network.BinanceTelemetryClient(client)
-    val fundingMap = btConfig.symbols.associateWith { sym -> tel.fetchFundingHistory(sym, startMs, endMs) }
-    return com.nexo.binance.core.engine.BacktestEngine.runBatchBenchmark(
-        type = type,
-        baseConfig = btConfig,
-        candlesBySymbol = candles,
-        fundingRatesBySymbol = fundingMap,
-        presetMerger = ::mergeScenarioPreset,
-        onProgress = { p, msg -> onProgress(0.25f + p * 0.75f, msg) }
-    )
+    val (candles, fundingMap) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val loaded = loadCandlesForBacktest(localStore, btConfig) { p, msg -> onProgress(p * 0.25f, msg) }
+        val endMs = System.currentTimeMillis()
+        val startMs = endMs - btConfig.days * 86_400_000L
+        val tel = com.nexo.binance.core.data.network.BinanceTelemetryClient(client)
+        val funding = btConfig.symbols.associateWith { sym -> tel.fetchFundingHistory(sym, startMs, endMs) }
+        loaded to funding
+    }
+    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        com.nexo.binance.core.engine.BacktestEngine.runBatchBenchmark(
+            type = type,
+            baseConfig = btConfig,
+            candlesBySymbol = candles,
+            fundingRatesBySymbol = fundingMap,
+            presetMerger = ::mergeScenarioPreset,
+            onProgress = { p, msg -> onProgress(0.25f + p * 0.75f, msg) }
+        )
+    }
 }
 
 internal fun buildPersonaRulesInstruction(

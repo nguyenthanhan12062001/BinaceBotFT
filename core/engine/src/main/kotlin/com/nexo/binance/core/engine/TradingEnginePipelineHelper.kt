@@ -181,7 +181,10 @@ internal object TradingEnginePipelineHelper {
         if (weighted.vote != null) {
             return ResolvedVoteWithGrid(weighted.vote, weighted.regime, weighted.adaptiveRegime, weighted.skipReason, weighted.detail, null)
         }
-        if (cfg.crowdPainSignalsEnabled) {
+        val hasAnyStrategySignal = enrichedFound.values.any { it != null }
+        val hasConflict = weighted.skipReason?.contains("conflict", ignoreCase = true) == true ||
+            weighted.skipReason?.contains("xung đột", ignoreCase = true) == true
+        if (!hasConflict && cfg.crowdPainSignalsEnabled) {
             val pain = QuantAlphaEngine.detectSqueezeTrap(signalFrame, flow, cfg)
                 ?: QuantAlphaEngine.detectPostFlushSnapback(signalFrame, flow, cfg)
             if (pain != null) {
@@ -195,7 +198,7 @@ internal object TradingEnginePipelineHelper {
                 return ResolvedVoteWithGrid(painVote, weighted.regime, weighted.adaptiveRegime, null, pain.reason, null)
             }
         }
-        if (cfg.btcLeadLagEnabled) {
+        if (!hasConflict && cfg.btcLeadLagEnabled) {
             val lagSig = QuantAlphaEngine.detectBtcLeadLag(
                 symbol = symbol,
                 signalFrame = signalFrame,
@@ -215,15 +218,17 @@ internal object TradingEnginePipelineHelper {
                 return ResolvedVoteWithGrid(lagVote, weighted.regime, weighted.adaptiveRegime, null, lagSig.reason, null)
             }
         }
-        val gridSig = MicroGridRangeHelper.trySignal(symbol, signalFrame, weighted.adaptiveRegime, strategies, cfg, trend = trendFrame)
-        if (gridSig != null) {
-            val gridVote = StrategyVoteResult(
-                side = gridSig.side,
-                agreeing = listOf(gridSig.owner),
-                consensusCount = 1,
-                hadConflict = false
-            )
-            return ResolvedVoteWithGrid(gridVote, weighted.regime, weighted.adaptiveRegime, null, gridSig.detail, gridSig.plan)
+        if (!hasAnyStrategySignal) {
+            val gridSig = MicroGridRangeHelper.trySignal(symbol, signalFrame, weighted.adaptiveRegime, strategies, cfg, trend = trendFrame)
+            if (gridSig != null) {
+                val gridVote = StrategyVoteResult(
+                    side = gridSig.side,
+                    agreeing = listOf(gridSig.owner),
+                    consensusCount = 1,
+                    hadConflict = false
+                )
+                return ResolvedVoteWithGrid(gridVote, weighted.regime, weighted.adaptiveRegime, null, gridSig.detail, gridSig.plan)
+            }
         }
         return ResolvedVoteWithGrid(null, weighted.regime, weighted.adaptiveRegime, weighted.skipReason, weighted.detail, null)
     }
