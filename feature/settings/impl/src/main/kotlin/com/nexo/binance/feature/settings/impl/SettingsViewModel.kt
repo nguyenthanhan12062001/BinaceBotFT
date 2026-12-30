@@ -294,6 +294,7 @@ class SettingsViewModel(
         BotToggle.TIME_DECAY_ROI -> cur.copy(timeDecayRoiEnabled = on, activeScenarioPreset = null)
         BotToggle.LEADER_ROTATION -> cur.copy(leaderRotationEnabled = on, activeScenarioPreset = null)
         BotToggle.SMART_LADDER -> cur.copy(smartLadderEnabled = on, activeScenarioPreset = null)
+        BotToggle.INTRABAR_ENTRY -> cur.copy(intrabarEntryEnabled = on)
     }
 
     private fun saveRiskFields(e: SettingsUiEvent.UpdateRiskFields) {

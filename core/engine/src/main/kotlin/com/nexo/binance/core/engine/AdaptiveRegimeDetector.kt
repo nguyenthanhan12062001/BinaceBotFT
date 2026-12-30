@@ -80,19 +80,21 @@ object AdaptiveRegimeDetector {
         val atrPctRank = percentileRank(atrHistory, curAtr)
         val bbwPctRank = percentileRank(bbwHistory, bbwHistory.lastOrNull() ?: 0.0)
         val er = efficiencyRatio(series, period = 20)
+        val er6 = efficiencyRatio(series, period = 6)
         val trendAligned = trend?.slope?.let { s ->
             trend.candle.close > 0.0 && abs(s) / trend.candle.close >= 0.000015
         } ?: false
 
         val flatVariance = atrHistory.size >= 2 && (atrHistory.max() - atrHistory.min() < 1e-9)
-        val shockFloor = highVolCeiling * 0.78
+        val shockFloor = highVolCeiling * 0.92
         return when {
-            atrPctRank >= 0.90 && curAtr >= shockFloor -> AdaptiveRegime.VOLATILITY_SHOCK
+            atrPctRank >= 0.94 && curAtr >= shockFloor -> AdaptiveRegime.VOLATILITY_SHOCK
             bbwPctRank <= 0.15 && atrPctRank <= 0.40 -> AdaptiveRegime.SQUEEZE_COIL
             flatVariance && adx < 21.0 && curAtr < highVolCeiling * 0.6 -> AdaptiveRegime.QUIET_RANGE
             atrPctRank <= 0.28 && bbwPctRank <= 0.30 && adx < 21.0 -> AdaptiveRegime.QUIET_RANGE
             (adx >= 22.0 && er >= 0.40) || (adx >= 20.0 && er >= 0.45 && trendAligned) -> AdaptiveRegime.CLEAN_TREND
-            !flatVariance && er < 0.25 && atrPctRank > 0.35 -> AdaptiveRegime.CHOPPY_WHIPSAW
+            adx >= 22.0 && er6 >= 0.48 -> AdaptiveRegime.CLEAN_TREND
+            !flatVariance && er < 0.25 && atrPctRank > 0.35 && adx < 24.0 && er6 < 0.42 -> AdaptiveRegime.CHOPPY_WHIPSAW
             adx >= 20.0 && er >= 0.32 -> AdaptiveRegime.CLEAN_TREND
             else -> AdaptiveRegime.QUIET_RANGE
         }
@@ -106,7 +108,8 @@ object AdaptiveRegimeDetector {
                 StrategyId.PAIR_SPREAD -> 1.15
                 StrategyId.LIQUIDITY_SWEEP -> if (cfg.antiCrowdMode) 1.30 else 1.05
                 StrategyId.SQUEEZE -> 0.85
-                StrategyId.SESSION_ORB -> 0.70
+                StrategyId.SESSION_ORB -> 0.75
+                StrategyId.MOMENTUM -> 0.70
                 else -> 0.0
             }
             AdaptiveRegime.SQUEEZE_COIL -> when (strategy) {

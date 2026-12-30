@@ -674,6 +674,10 @@ internal class AiAutopilotCoordinator(
 
         val hintsSnapshot = synchronized(recentSkipHints) { recentSkipHints.toList() }
         val avgAtrPct = snaps.mapNotNull { it.atrPct }.takeIf { it.isNotEmpty() }?.average() ?: 0.0
+        val avgFormingRange = snaps.mapNotNull { it.formingRangePct }.takeIf { it.isNotEmpty() }?.average() ?: 0.0
+        val effectiveAvgVol = maxOf(avgAtrPct, avgFormingRange)
+        val scaleRatio = (cfg.activeProfile.atrScale / kotlin.math.sqrt(15.0)).coerceAtLeast(0.25)
+        val lowVolCeiling = 0.0022 * scaleRatio
         val breakdown = skipSummary.ifBlank {
             hintsSnapshot.groupingBy { it.substringAfter(':').trim().take(22) }
                 .eachCount().entries.sortedByDescending { it.value }.take(3)
@@ -682,7 +686,7 @@ internal class AiAutopilotCoordinator(
         }
         val missingSideway = StrategyId.MEAN_REVERSION !in cfg.activeStrategies ||
             StrategyId.VWAP_REVERSION !in cfg.activeStrategies
-        val isLowVol = avgAtrPct in 0.0001..0.0022
+        val isLowVol = effectiveAvgVol in 0.00005..lowVolCeiling
         val (fixLabel, fixToken, defaultDiag) = when {
             missingSideway -> Triple(
                 "Bật full chiến lược Sideway",
@@ -692,19 +696,20 @@ internal class AiAutopilotCoordinator(
             isLowVol && cfg.activeScenarioPreset != com.nexo.binance.core.model.BotScenarioPreset.ACTIVE_OVERNIGHT -> Triple(
                 "Bật Đêm/Sideway (Maker Range)",
                 "df:overnight",
-                "Thị trường đang siêu êm (ATR ${String.format(Locale.US, "%.2f%%", avgAtrPct * 100)}). Đề xuất bật chế độ Đêm/Sideway Maker Range. Skip: $breakdown"
+                "Biên độ khung ${cfg.signalInterval} đang êm (ATR ${String.format(Locale.US, "%.2f%%", avgAtrPct * 100)}, Forming ${String.format(Locale.US, "%.2f%%", avgFormingRange * 100)}). Đề xuất bật Đêm/Sideway Maker Range. Skip: $breakdown"
             )
             else -> Triple(
                 "Bật Smart Scalp 5m (Maker)",
                 "df:scalp5m",
-                "Bot >4h chưa có kèo đạt ngưỡng ($breakdown). Có thể chuyển Smart Scalp 5m Maker để bắt nhịp sóng ngắn."
+                "Bot >4h chưa có kèo đạt ngưỡng ($breakdown | ATR ${String.format(Locale.US, "%.2f%%", avgAtrPct * 100)}, Forming ${String.format(Locale.US, "%.2f%%", avgFormingRange * 100)}). Có thể chuyển Smart Scalp 5m Maker hoặc bật Intrabar."
             )
         }
 
         val finalDiag = if (gemini.isConfigured() && !gemini.quota.isBreakerTripped()) {
             val prompt = """
 You are BotFT Trade Doctor. Bot ran >4h with 0 trades.
-ATR_avg=${String.format(Locale.US, "%.2f%%", avgAtrPct * 100)}, preset=${cfg.activeScenarioPreset?.name ?: "CUSTOM"}, tf=${cfg.signalInterval}, skips=$breakdown.
+ATR_1bar_avg=${String.format(Locale.US, "%.2f%%", avgAtrPct * 100)}, FormingRange_avg=${String.format(Locale.US, "%.2f%%", avgFormingRange * 100)}, tf=${cfg.signalInterval}, lowVolCeiling=${String.format(Locale.US, "%.2f%%", lowVolCeiling * 100)}, preset=${cfg.activeScenarioPreset?.name ?: "CUSTOM"}, skips=$breakdown.
+Note: ATR_1bar_avg is per-${cfg.signalInterval}-candle ATR (do NOT call 5m ATR=0.20%+ quiet if FormingRange or lowVolCeiling indicates normal/active swings).
 Return STRICT JSON: {"diagnosis_vi": "1-2 câu tiếng Việt súc tích giải thích nguyên nhân và gợi ý '$fixLabel'"}
             """.trimIndent()
             gemini.runBriefingPrompt(prompt).getOrNull()?.optString("diagnosis_vi")?.takeIf { it.isNotBlank() } ?: defaultDiag

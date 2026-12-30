@@ -192,7 +192,9 @@ class AiControlFacade(
         _chatMessages.value = (_chatMessages.value + userMsg).takeLast(30)
         _isChatSending.value = true
         scope.launch {
-            val activeSym = activeSymbol.ifBlank { cfg.symbols.firstOrNull() ?: "BTCUSDT" }
+            val activeSym = activeSymbol.takeIf { s ->
+                s.isNotBlank() && snap.marketSnapshots.any { it.symbol == s }
+            } ?: cfg.symbols.firstOrNull() ?: "BTCUSDT"
             val mktSnap = snap.marketSnapshots.firstOrNull { it.symbol == activeSym }
             val dayStart = snap.engineState.dayStartEquity.toDouble().coerceAtLeast(1.0)
             val dayPnlPct = (snap.equity - dayStart) / dayStart * 100.0
@@ -220,7 +222,9 @@ class AiControlFacade(
                 recentLogs = recentLogs,
                 persona = _overlayPrefs.value.persona,
                 customRules = _customRules.value,
-                learningContext = learningCtx
+                learningContext = learningCtx,
+                recentCandles = snap.analyzedBySymbol[activeSym].orEmpty().takeLast(8),
+                allSnapshots = snap.marketSnapshots
             )
             res.onSuccess { (provider, reply) ->
                 _chatMessages.value = (_chatMessages.value + AiChatMessage(

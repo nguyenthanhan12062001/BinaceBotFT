@@ -328,6 +328,7 @@ data class BotConfig(
     val timeDecayRoiEnabled: Boolean = true,
     val leaderRotationEnabled: Boolean = false,
     val smartLadderEnabled: Boolean = false,
+    val intrabarEntryEnabled: Boolean = true,
     val activeScenarioPreset: BotScenarioPreset? = null,
     val version: String = "7.7.0"
 ) {
@@ -496,6 +497,7 @@ data class SymbolMarketSnapshot(
     val rsRank: Int? = null,
     val rsTotalSymbols: Int? = null,
     val obi: Double? = null,
+    val formingRangePct: Double? = null,
     val lastUpdatedMs: Long = 0L
 )
 

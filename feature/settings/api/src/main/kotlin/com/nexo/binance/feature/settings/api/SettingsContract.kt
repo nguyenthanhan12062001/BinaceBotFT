@@ -68,7 +68,8 @@ enum class BotToggle {
     MEAN_TARGET_EXIT,
     TIME_DECAY_ROI,
     LEADER_ROTATION,
-    SMART_LADDER
+    SMART_LADDER,
+    INTRABAR_ENTRY
 }
 
 data class SettingsUiState(

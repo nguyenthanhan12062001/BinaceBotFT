@@ -153,6 +153,57 @@ internal object RuntimeLoopHelper {
         }
     }
 
+    suspend fun processIntrabarEntries(
+        liveCfg: BotConfig,
+        closedAnalyzedMap: Map<String, List<AnalyzedCandle>>,
+        displayAnalyzedMap: Map<String, List<AnalyzedCandle>>,
+        trendMap: Map<String, List<TrendCandle>>,
+        marketFeed: MarketDataFeed,
+        paused: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+        onLog: (LogLevel, String, String, Boolean) -> Unit,
+        onIntrabarTrigger: suspend (String, List<AnalyzedCandle>, List<TrendCandle>) -> Unit
+    ) {
+        if (!liveCfg.intrabarEntryEnabled || paused) return
+        val strategies = com.nexo.binance.core.engine.StrategyRegistry.build(liveCfg.activeStrategies)
+        if (strategies.isEmpty()) return
+        val btcDisplay = displayAnalyzedMap["BTCUSDT"] ?: closedAnalyzedMap["BTCUSDT"]
+        val betaMap = if (liveCfg.btcLeadLagEnabled || StrategyId.PAIR_SPREAD in liveCfg.activeStrategies) {
+            com.nexo.binance.core.engine.InstitutionalRisk.computeBetaMap(
+                closedAnalyzedMap.mapValues { (_, list) -> list.map { it.candle } }
+            )
+        } else emptyMap()
+        for (sym in liveCfg.symbols) {
+            val closedSig = closedAnalyzedMap[sym].orEmpty()
+            val displaySig = displayAnalyzedMap[sym].orEmpty()
+            val trList = trendMap[sym].orEmpty()
+            val (funding, _) = marketFeed.telemetryFor(sym)
+            val candidate = com.nexo.binance.core.engine.IntrabarEntryHelper.evaluateCandidate(
+                symbol = sym,
+                closedSeries = closedSig,
+                displaySeries = displaySig,
+                trendFrame = trList,
+                cfg = liveCfg,
+                nowMs = nowMs,
+                attemptCache = marketFeed.intrabarAttemptCache,
+                strategies = strategies,
+                flow = marketFeed.orderflowFor(sym),
+                fundingRate = funding,
+                btcSignalFrame = btcDisplay,
+                betaVsBtc = betaMap[sym] ?: 1.0
+            ) ?: continue
+            val pctStr = String.format(Locale.US, "%.0f%%", candidate.progress * 100.0)
+            val impulseTag = if (candidate.strongImpulse) " | IMPULSE" else ""
+            onLog(
+                LogLevel.INFO,
+                "INTRABAR",
+                "Quét giữa nến ${liveCfg.signalInterval} ($pctStr$impulseTag) | ${candidate.symbol} ${candidate.side.id} [${candidate.strategy.shortCode}] | ${candidate.detail}",
+                false
+            )
+            onIntrabarTrigger(sym, candidate.evalSignalFrame, trList)
+        }
+    }
+
     fun formatCandleScanLog(snap: SymbolMarketSnapshot, cfg: BotConfig, paused: Boolean): String {
         val stateTag = if (paused) " [ĐÃ TẠM DỪNG]" else ""
         val feeFloorPct = SizingUtils.minAtrForFee(cfg) * 100.0

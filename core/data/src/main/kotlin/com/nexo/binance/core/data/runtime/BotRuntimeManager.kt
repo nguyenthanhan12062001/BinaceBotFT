@@ -567,6 +567,18 @@ class BotRuntimeManager(
                 RuntimeLoopHelper.processClosedCandles(liveCfg, analyzedMap, trendMap, snaps, marketFeed, _snapshot.value.pauseNewEntries, ::logEvent) { sym, sig, tr ->
                     eng.onCandleNonBlocking(sym, sig, tr, _snapshot.value.pauseNewEntries, engineMutex)
                 }
+                RuntimeLoopHelper.processIntrabarEntries(
+                    liveCfg = liveCfg,
+                    closedAnalyzedMap = analyzedMap,
+                    displayAnalyzedMap = displayAnalyzed,
+                    trendMap = trendMap,
+                    marketFeed = marketFeed,
+                    paused = _snapshot.value.pauseNewEntries,
+                    nowMs = System.currentTimeMillis() + restClient.currentOffsetMs(),
+                    onLog = ::logEvent
+                ) { sym, sig, tr ->
+                    eng.onCandleNonBlocking(sym, sig, tr, _snapshot.value.pauseNewEntries, engineMutex)
+                }
                 val (nextStreak, shouldRotate) = SmartSymbolScanner.evaluateAnchorSubFeeRotation(analyzedMap, liveCfg, anchorSubFeeStreak)
                 if (shouldRotate && !rotatePastAnchors) {
                     logEvent(LogLevel.INFO, "SCAN", "BTC/ETH ATR < sàn phí 3 chu kỳ liên tiếp -> SmartScanner mở rộng sang Top 3 cặp ATR/Cost cao nhất", false)

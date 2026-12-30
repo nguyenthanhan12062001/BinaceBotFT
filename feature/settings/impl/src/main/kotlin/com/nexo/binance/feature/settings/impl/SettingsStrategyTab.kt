@@ -69,7 +69,8 @@ internal fun SettingsStrategyTab(
         cfg.smartScannerEnabled,
         cfg.regimeRoutingEnabled,
         cfg.smartLadderEnabled,
-        cfg.leaderRotationEnabled
+        cfg.leaderRotationEnabled,
+        cfg.intrabarEntryEnabled
     ).count { it }
     val filtersOn = listOf(
         cfg.strictEntryFiltersEnabled,
@@ -180,11 +181,14 @@ internal fun SettingsStrategyTab(
         SettingsCollapsibleCard(
             icon = Icons.Filled.SwapVert,
             iconTint = BotColors.Cyan,
-            title = if (s.isVi) "Khớp lệnh & Quét thông minh ($execOn/7)" else "Execution & Scanner ($execOn/7)",
+            title = if (s.isVi) "Khớp lệnh & Quét thông minh ($execOn/8)" else "Execution & Scanner ($execOn/8)",
             expanded = execExpanded,
             onToggleExpand = { execExpanded = !execExpanded },
             testTag = "settings_strategy_exec_toggle"
         ) {
+            SettingsToggleRow(Icons.Filled.Bolt, BotColors.Profit, if (s.isVi) "Vào lệnh giữa nến (Intrabar)" else "Mid-Candle Intrabar Entry", cfg.intrabarEntryEnabled, testTag = "toggle_intrabar_entry") {
+                onEvent(SettingsUiEvent.ToggleSetting(BotToggle.INTRABAR_ENTRY, it))
+            }
             SettingsToggleRow(Icons.Filled.SwapVert, BotColors.Accent, s.makerOrderToggle, cfg.entryOrderType == EntryOrderType.LIMIT_MAKER) { checked ->
                 onEvent(SettingsUiEvent.SetEntryOrderType(if (checked) EntryOrderType.LIMIT_MAKER else EntryOrderType.MARKET))
             }

@@ -83,6 +83,7 @@ class ChartViewModel(
             combine(runtime.snapshot, runtime.configState, selectedIntervalFlow, customCandles) { snap, cfg, customTf, extraRaw ->
                 val syms = cfg.symbols.ifEmpty { listOf("BTCUSDT", "ETHUSDT") }
                 val activeSym = _state.value.selectedSymbol.takeIf { it in syms } ?: syms.first()
+                runtime.control.activeSymbol = activeSym
                 val viewTf = customTf ?: cfg.activeProfile.signalInterval
                 val candles = if (viewTf == cfg.activeProfile.signalInterval && extraRaw.isEmpty()) {
                     snap.analyzedBySymbol[activeSym].orEmpty()
@@ -128,6 +129,7 @@ class ChartViewModel(
     fun onEvent(event: ChartUiEvent) {
         when (event) {
             is ChartUiEvent.SelectSymbol -> {
+                runtime.control.activeSymbol = event.symbol
                 customCandles.value = emptyList()
                 _state.update {
                     val snap = runtime.snapshot.value

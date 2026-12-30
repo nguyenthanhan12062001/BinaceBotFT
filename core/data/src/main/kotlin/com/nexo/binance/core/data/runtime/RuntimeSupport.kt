@@ -312,7 +312,8 @@ private fun resetPresetBaseline(cur: BotConfig, preset: BotScenarioPreset): BotC
     meanTargetExitEnabled = true,
     timeDecayRoiEnabled = true,
     leaderRotationEnabled = false,
-    smartLadderEnabled = false
+    smartLadderEnabled = false,
+    intrabarEntryEnabled = true
 )
 
 fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
@@ -448,7 +449,7 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             correlationPenalty = java.math.BigDecimal("0.65"),
             activeStrategies = setOf(
                 StrategyId.MEAN_REVERSION, StrategyId.VWAP_REVERSION,
-                StrategyId.LIQUIDITY_SWEEP, StrategyId.SQUEEZE, StrategyId.TREND
+                StrategyId.LIQUIDITY_SWEEP, StrategyId.SQUEEZE, StrategyId.TREND, StrategyId.MOMENTUM
             ),
             entryOrderType = EntryOrderType.LIMIT_MAKER,
             postOnlyMakerEnabled = true,
@@ -471,7 +472,7 @@ fun mergeScenarioPreset(cur: BotConfig, preset: BotScenarioPreset): BotConfig {
             maxCostROverride = 0.30,
             minAtrPctBase = 0.0003,
             maxAtrPctBase = 0.010,
-            maxSpreadPct = 0.0005,
+            maxSpreadPct = 0.0010,
             maxFundingRateAbs = 0.0008,
             smartLadderEnabled = true,
             obiFilterEnabled = true,

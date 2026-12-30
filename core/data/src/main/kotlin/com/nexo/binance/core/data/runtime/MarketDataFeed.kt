@@ -61,6 +61,7 @@ internal class MarketDataFeed(
     private val orderflowBySymbol = ConcurrentHashMap<String, OrderflowSnapshot>()
     private val liqEventsBySymbol = mutableMapOf<String, ArrayDeque<Triple<Long, String, Double>>>()
     private val lastAtrPctBySymbol = ConcurrentHashMap<String, Double>()
+    val intrabarAttemptCache = ConcurrentHashMap<String, Long>()
     @Volatile private var lastTelemetryFetchMs: Long = 0L
     @Volatile private var lastOrderflowFetchMs: Long = 0L
     @Volatile private var lastStaleFallbackLogMs: Long = 0L
@@ -111,6 +112,7 @@ internal class MarketDataFeed(
             trendRawBySymbol.clear()
             latestCandleBySymbol.clear()
         }
+        intrabarAttemptCache.clear()
         activeWsKey = ""
         activeWsConfigKey = ""
     }
@@ -151,6 +153,7 @@ internal class MarketDataFeed(
                 signalRawBySymbol.clear()
                 trendRawBySymbol.clear()
                 latestCandleBySymbol.clear()
+                intrabarAttemptCache.clear()
             } else {
                 lastCandleBySymbol.keys.retainAll(keepSet)
                 formingCandleBySymbol.keys.retainAll(keepSet)
@@ -338,9 +341,22 @@ internal class MarketDataFeed(
                     lastStaleFallbackLogMs = now
                     onLog(LogLevel.WARN, "WS", "Closed candle overdue for $sym; synced via REST fallback", false)
                 }
-                val fetched = client.fetchKlines(sym, profile.signalInterval, limit = 180, dropForming = true)
-                synchronized(candleLock) { signalRawBySymbol[sym] = fetched.toMutableList() }
-                fetched
+                val fetched = client.fetchKlines(sym, profile.signalInterval, limit = 181, dropForming = false)
+                val lastBar = fetched.lastOrNull()
+                val closedOnly = if (lastBar != null && lastBar.closeTimeMs > now && fetched.size > 1) {
+                    synchronized(candleLock) {
+                        val existingForming = formingCandleBySymbol[sym]
+                        if (existingForming == null || existingForming.openTimeMs <= lastBar.openTimeMs) {
+                            formingCandleBySymbol[sym] = lastBar
+                            latestCandleBySymbol[sym] = lastBar
+                        }
+                    }
+                    fetched.dropLast(1)
+                } else {
+                    fetched
+                }
+                synchronized(candleLock) { signalRawBySymbol[sym] = closedOnly.toMutableList() }
+                closedOnly
             } else {
                 cachedSig
             }
@@ -375,15 +391,24 @@ internal class MarketDataFeed(
                 pct >= 0.00002 && (s > 0) == (trSide == PositionSide.LONG)
             } ?: false
 
+            val formingRangePct = forming?.let { f ->
+                val ref = if (f.open > 0.0) f.open else displayPrice
+                if (ref > 0.0) ((f.high - f.low) / ref).coerceAtLeast(0.0) else null
+            }
+            val adaptiveReg = if (analyzed.size >= 30) {
+                com.nexo.binance.core.engine.AdaptiveRegimeDetector.detect(analyzed, trLast, cfg)
+            } else null
             val scale = profile.atrScale
             val feeFloorAtr = com.nexo.binance.core.engine.SizingUtils.minAtrForFee(cfg)
             val baseMinAtr = cfg.minAtrPctBase * scale
+            val isFormingSpike = formingRangePct != null && formingRangePct >= maxOf(feeFloorAtr * 1.4, baseMinAtr * 1.4)
             val atrRegime = when (val a = last.atrPct) {
-                null -> "WAIT"
+                null -> if (isFormingSpike) "IMPULSE" else "WAIT"
                 else -> when {
+                    a > cfg.maxAtrPctBase * scale -> "HIGH VOL"
+                    isFormingSpike && a < baseMinAtr -> "IMPULSE"
                     a < feeFloorAtr -> "FEE LOW"
                     a < baseMinAtr -> "LOW VOL"
-                    a > cfg.maxAtrPctBase * scale -> "HIGH VOL"
                     (last.adx ?: 0.0) < profile.minAdx -> "SIDEWAY"
                     else -> "OK"
                 }
@@ -415,8 +440,10 @@ internal class MarketDataFeed(
                 fundingRate = funding,
                 spreadPct = spread,
                 nextFundingTimeMs = nextFundingTimeBySymbol[sym],
+                adaptiveRegime = adaptiveReg,
                 lastUpdatedMs = livePriceUpdatedMsBySymbol[sym] ?: now,
-                obi = obiBySymbol[sym]
+                obi = obiBySymbol[sym],
+                formingRangePct = formingRangePct
             )
         }
         val betaMap = com.nexo.binance.core.engine.InstitutionalRisk.computeBetaMap(

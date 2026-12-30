@@ -103,6 +103,7 @@ object RegimeRouter {
             StrategyId.LIQUIDITY_SWEEP -> if (antiCrowdMode) 1.30 else 1.15
             StrategyId.SQUEEZE -> 0.85
             StrategyId.SESSION_ORB -> 0.75
+            StrategyId.MOMENTUM -> 0.70
             else -> 0.0
         }
         MarketRegime.HIGH_VOL -> if (dangerMode) {

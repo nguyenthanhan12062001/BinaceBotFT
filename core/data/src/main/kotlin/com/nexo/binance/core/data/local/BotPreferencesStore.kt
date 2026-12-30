@@ -133,7 +133,8 @@ class BotPreferencesStore(private val context: Context) {
             meanTargetExitEnabled = prefs[KEY_MEAN_TARGET_EXIT] ?: true,
             timeDecayRoiEnabled = prefs[KEY_TIME_DECAY_ROI] ?: true,
             leaderRotationEnabled = prefs[KEY_LEADER_ROTATION] ?: false,
-            smartLadderEnabled = prefs[KEY_SMART_LADDER] ?: false
+            smartLadderEnabled = prefs[KEY_SMART_LADDER] ?: false,
+            intrabarEntryEnabled = prefs[KEY_INTRABAR_ENTRY] ?: true
         )
     }
 
@@ -309,6 +310,7 @@ class BotPreferencesStore(private val context: Context) {
             p[KEY_TIME_DECAY_ROI] = config.timeDecayRoiEnabled
             p[KEY_LEADER_ROTATION] = config.leaderRotationEnabled
             p[KEY_SMART_LADDER] = config.smartLadderEnabled
+            p[KEY_INTRABAR_ENTRY] = config.intrabarEntryEnabled
             val dtOvr = config.maxDailyTradesOverride
             if (dtOvr != null && dtOvr > 0) p[KEY_MAX_DAILY_TRADES_OVERRIDE] = dtOvr else p.remove(KEY_MAX_DAILY_TRADES_OVERRIDE)
             val cdOvr = config.cooldownMinutesOverride
@@ -440,5 +442,6 @@ class BotPreferencesStore(private val context: Context) {
         private val KEY_TIME_DECAY_ROI = booleanPreferencesKey("time_decay_roi_enabled")
         private val KEY_LEADER_ROTATION = booleanPreferencesKey("leader_rotation_enabled")
         private val KEY_SMART_LADDER = booleanPreferencesKey("smart_ladder_enabled")
+        private val KEY_INTRABAR_ENTRY = booleanPreferencesKey("intrabar_entry_enabled")
     }
 }
